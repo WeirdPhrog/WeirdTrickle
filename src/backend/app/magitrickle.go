@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	ErrListChanged          = errors.New("list changed; reload and retry")
 	ErrGroupNotFound        = errors.New("group not found")
 	ErrGroupChanged         = errors.New("group changed during the request; reload and retry")
 	ErrSubscriptionConflict = errors.New("subscription id conflict")
@@ -19,6 +20,7 @@ var (
 )
 
 type SubscriptionSyncResult struct {
+	Revision   string
 	URL        string
 	LastUpdate uint32
 	Rules      []*models.SubscriptionRule
@@ -31,13 +33,14 @@ type Main interface {
 	UserGroups() []RuleSet
 	AddGroup(groupModel *models.Group) error
 	UpdateGroupIfCurrent(groupModel, expected *models.Group) error
-	ReplaceGroups(groups []*models.Group) error
+	GroupSnapshot() ([]*models.Group, string)
+	ReplaceGroupsIfCurrent(groups []*models.Group, expected string) (string, error)
 	RemoveGroupByID(id intID.ID) (bool, error)
-	WithSubscriptions(fn func([]*models.Subscription))
-	ReplaceSubscriptions(subscriptions []*models.Subscription) error
-	AddSubscription(subscription *models.Subscription) error
-	RemoveSubscriptionByID(id intID.ID) (bool, error)
-	SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string) (result SubscriptionSyncResult, changed bool, err error)
+	WithSubscriptions(fn func([]*models.Subscription)) string
+	ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string) (string, error)
+	AddSubscriptionIfCurrent(subscription *models.Subscription, expected string) (string, error)
+	RemoveSubscriptionByID(id intID.ID, expected string) (string, error)
+	SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride, expected string) (result SubscriptionSyncResult, changed bool, err error)
 	FetchSubscriptionList(ctx context.Context, url string) (string, error)
 	SetSubscriptionFetchInterface(name string) error
 	ListInterfaces() ([]models.InterfaceInfo, error)

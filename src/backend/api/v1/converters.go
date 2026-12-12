@@ -53,26 +53,32 @@ func RuleFromReq(ruleReq types.RuleReq, existingRules []*models.Rule) (*models.R
 	return ruleFromReq(ruleReq, indexRuleIDs(existingRules))
 }
 
-func indexRuleIDs(rules []*models.Rule) map[intID.ID]struct{} {
-	ids := make(map[intID.ID]struct{}, len(rules))
+func indexRuleIDs(rules []*models.Rule) map[intID.ID]bool {
+	ids := make(map[intID.ID]bool, len(rules))
 	for _, rule := range rules {
-		ids[rule.ID] = struct{}{}
+		ids[rule.ID] = true
 	}
 	return ids
 }
 
-func ruleFromReq(ruleReq types.RuleReq, existingIDs map[intID.ID]struct{}) (*models.Rule, error) {
-	var rule *models.Rule
-	if ruleReq.ID != nil {
-		if _, exists := existingIDs[*ruleReq.ID]; exists {
-			rule = &models.Rule{ID: *ruleReq.ID}
+// true denotes an existing ID that may still be claimed once. Generated
+// IDs are reserved too, even if a later request happens to contain one.
+func claimRuleID(id *intID.ID, available map[intID.ID]bool) intID.ID {
+	if id != nil && !id.IsZero() && available[*id] {
+		available[*id] = false
+		return *id
+	}
+	for {
+		next := intID.RandomID()
+		if _, used := available[next]; !used && !next.IsZero() {
+			available[next] = false
+			return next
 		}
 	}
-	if rule == nil {
-		rule = &models.Rule{
-			ID: intID.RandomID(),
-		}
-	}
+}
+
+func ruleFromReq(ruleReq types.RuleReq, existingIDs map[intID.ID]bool) (*models.Rule, error) {
+	rule := &models.Rule{ID: claimRuleID(ruleReq.ID, existingIDs)}
 	rule.Name = ruleReq.Name
 	rule.Type = ruleReq.Type
 	rule.Rule = ruleReq.Rule

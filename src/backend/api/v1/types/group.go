@@ -9,7 +9,8 @@ type GroupsReq struct {
 }
 
 type GroupsRes struct {
-	Groups *[]GroupRes `json:"groups,omitempty"`
+	Revision string      `json:"revision,omitempty"`
+	Groups   *[]GroupRes `json:"groups,omitempty"`
 }
 
 type GroupReq struct {

@@ -9,12 +9,26 @@ import (
 	"magitrickle/utils/intID"
 )
 
+func (a *App) ReplaceGroups(groups []*models.Group) error {
+	_, r := a.GroupSnapshot()
+	_, err := a.ReplaceGroupsIfCurrent(groups, r)
+	return err
+}
+func (a *App) AddSubscription(s *models.Subscription) error {
+	_, err := a.AddSubscriptionIfCurrent(s, "")
+	return err
+}
+func (a *App) ReplaceSubscriptions(subs []*models.Subscription) error {
+	_, err := a.ReplaceSubscriptionsIfCurrent(subs, a.subscriptionRevision)
+	return err
+}
+
 func (a *App) UpdateGroup(model *models.Group) error {
 	return a.updateGroup(model, nil)
 }
 
 func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string) (app.SubscriptionSyncResult, bool, error) {
-	return a.SyncSubscriptionByIDContext(context.Background(), id, now, urlOverride)
+	return a.SyncSubscriptionByIDContext(context.Background(), id, now, urlOverride, "")
 }
 
 func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {

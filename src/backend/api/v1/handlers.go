@@ -115,12 +115,21 @@ func (h *Handler) SaveConfig(w http.ResponseWriter, r *http.Request) {
 //	@Router			/api/v1/groups [get]
 func (h *Handler) GetGroups(w http.ResponseWriter, r *http.Request) {
 	withRules := r.URL.Query().Get("with_rules") == "true"
-	appGroups := h.userGroups()
-	modelGroups := make([]*models.Group, len(appGroups))
-	for i, g := range appGroups {
-		modelGroups[i] = g.Model()
+	groups, revision := h.app.GroupSnapshot()
+	res := RespFromGroups(groups, withRules)
+	res.Revision = revision
+	utils.WriteJson(w, http.StatusOK, res)
+}
+
+func writeListError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, app.ErrListChanged) || errors.Is(err, app.ErrSubscriptionConflict) {
+		status = http.StatusConflict
 	}
-	utils.WriteJson(w, http.StatusOK, RespFromGroups(modelGroups, withRules))
+	if errors.Is(err, app.ErrSubscriptionNotFound) {
+		status = http.StatusNotFound
+	}
+	utils.WriteError(w, status, err.Error())
 }
 
 // PutGroups
@@ -135,6 +144,10 @@ func (h *Handler) GetGroups(w http.ResponseWriter, r *http.Request) {
 //	@Success		200		{object}	types.GroupsRes
 //	@Failure		400		{object}	types.ErrorRes
 //	@Failure		500		{object}	types.ErrorRes
+//
+// @Param revision query string false "Версия списка из GET"
+// @Failure 409 {object} types.ErrorRes
+//
 //	@Router			/api/v1/groups [put]
 func (h *Handler) PutGroups(w http.ResponseWriter, r *http.Request) {
 	req, err := utils.ReadJson[types.GroupsReq](r)
@@ -146,9 +159,14 @@ func (h *Handler) PutGroups(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, "no groups in request")
 		return
 	}
+	groups, revision := h.app.GroupSnapshot()
+	if want := r.URL.Query().Get("revision"); want != "" && want != revision {
+		writeListError(w, app.ErrListChanged)
+		return
+	}
 	existing := make(map[intID.ID]*models.Group)
-	for _, group := range h.userGroups() {
-		existing[group.Model().ID] = group.Model()
+	for _, group := range groups {
+		existing[group.ID] = group
 	}
 	newGroups := make([]*models.Group, len(*req.Groups))
 	ids := make(map[intID.ID]bool)
@@ -169,14 +187,17 @@ func (h *Handler) PutGroups(w http.ResponseWriter, r *http.Request) {
 		ids[group.ID] = true
 		newGroups[i] = group
 	}
-	if err := h.app.ReplaceGroups(newGroups); err != nil {
-		utils.WriteError(w, http.StatusInternalServerError, err.Error())
+	revision, err = h.app.ReplaceGroupsIfCurrent(newGroups, revision)
+	if err != nil {
+		writeListError(w, err)
 		return
 	}
 	if !h.saveIfRequested(w, r, false) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, RespFromGroups(newGroups, true))
+	res := RespFromGroups(newGroups, true)
+	res.Revision = revision
+	utils.WriteJson(w, http.StatusOK, res)
 }
 
 // CreateGroup

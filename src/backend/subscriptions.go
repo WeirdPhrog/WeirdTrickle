@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
@@ -113,12 +114,16 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 	}
 }
 
-func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string) (app.SubscriptionSyncResult, bool, error) {
+func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride, expected string) (app.SubscriptionSyncResult, bool, error) {
 	started := time.Now()
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.RLock()
+	if expected != "" && expected != a.subscriptionRevision {
+		a.stateMu.RUnlock()
+		return app.SubscriptionSyncResult{}, false, app.ErrListChanged
+	}
 	sub := findSubscriptionByID(a.subscriptions, id)
 	if sub == nil {
 		a.stateMu.RUnlock()
@@ -183,7 +188,11 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	}
 	delete(a.subscriptionRetries, id)
 
+	if urlChanged || rulesChanged {
+		a.subscriptionRevision = rand.Text()
+	}
 	return app.SubscriptionSyncResult{
+		Revision:   a.subscriptionRevision,
 		URL:        current.URL,
 		LastUpdate: current.LastUpdate,
 		Rules:      current.Rules,
@@ -324,6 +333,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 	if err := a.SaveConfig(); err != nil {
 		log.Error().Err(err).Msg("failed to save config file")
 	}
+	a.subscriptionRevision = rand.Text()
 	return true, nil
 }
 

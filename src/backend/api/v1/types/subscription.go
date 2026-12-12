@@ -6,7 +6,14 @@ type SubscriptionsReq struct {
 	Subscriptions *[]SubscriptionReq `json:"subscriptions"`
 }
 
+type SubscriptionCreatedRes struct {
+	Status       string          `json:"status"`
+	Revision     string          `json:"revision"`
+	Subscription SubscriptionRes `json:"subscription"`
+}
+
 type SubscriptionsRes struct {
+	Revision      string             `json:"revision,omitempty"`
 	Subscriptions *[]SubscriptionRes `json:"subscriptions,omitempty"`
 }
 

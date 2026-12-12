@@ -68,24 +68,16 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 	return sub, nil
 }
 
-func indexSubscriptionRuleIDs(rules []*models.SubscriptionRule) map[intID.ID]struct{} {
-	ids := make(map[intID.ID]struct{}, len(rules))
+func indexSubscriptionRuleIDs(rules []*models.SubscriptionRule) map[intID.ID]bool {
+	ids := make(map[intID.ID]bool, len(rules))
 	for _, rule := range rules {
-		ids[rule.ID] = struct{}{}
+		ids[rule.ID] = true
 	}
 	return ids
 }
 
-func subscriptionRuleFromReq(ruleReq types.SubscriptionRuleReq, existingIDs map[intID.ID]struct{}) (*models.SubscriptionRule, error) {
-	rule := &models.SubscriptionRule{}
-	if ruleReq.ID != nil {
-		if _, exists := existingIDs[*ruleReq.ID]; exists {
-			rule.ID = *ruleReq.ID
-		}
-	}
-	if rule.ID.IsZero() {
-		rule.ID = intID.RandomID()
-	}
+func subscriptionRuleFromReq(ruleReq types.SubscriptionRuleReq, existingIDs map[intID.ID]bool) (*models.SubscriptionRule, error) {
+	rule := &models.SubscriptionRule{ID: claimRuleID(ruleReq.ID, existingIDs)}
 	rule.Rule = ruleReq.Rule
 	rule.Type = ruleReq.Type
 	rule.Enable = ruleReq.Enable

@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"crypto/rand"
 	"fmt"
 
 	"magitrickle/app"
@@ -66,15 +67,30 @@ func (a *App) updateGroup(model, expected *models.Group) error {
 	return app.ErrGroupNotFound
 }
 
-// ReplaceGroups validates the whole request before touching live routing and
-// restores the previous groups if applying any replacement fails.
-func (a *App) ReplaceGroups(models []*models.Group) error {
-	if err := validateGroups(models); err != nil {
-		return err
+// GroupSnapshot captures immutable models and their revision under one lock.
+func (a *App) GroupSnapshot() ([]*models.Group, string) {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	groups := make([]*models.Group, len(a.userRuleSets))
+	for i, g := range a.userRuleSets {
+		groups[i] = g.Model()
+	}
+	return groups, a.groupRevision
+}
+
+func (a *App) ReplaceGroupsIfCurrent(groups []*models.Group, expected string) (string, error) {
+	if err := validateGroups(groups); err != nil {
+		return "", err
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	return a.replaceGroupsLocked(models)
+	if expected != a.groupRevision {
+		return "", app.ErrListChanged
+	}
+	if err := a.replaceGroupsLocked(groups); err != nil {
+		return "", err
+	}
+	return a.groupRevision, nil
 }
 
 func (a *App) replaceGroupsLocked(models []*models.Group) error {
@@ -84,6 +100,7 @@ func (a *App) replaceGroupsLocked(models []*models.Group) error {
 	next, err := a.reconcileRuleSets(a.userRuleSets, specs, false)
 	if err == nil {
 		a.userRuleSets = next
+		a.groupRevision = rand.Text()
 	}
 	return err
 }

@@ -81,6 +81,8 @@ definitions:
         items:
           $ref: '#/definitions/types.GroupRes'
         type: array
+      revision:
+        type: string
     type: object
   types.InterfaceRes:
     properties:
@@ -178,6 +180,15 @@ definitions:
         items:
           $ref: '#/definitions/types.RuleRes'
         type: array
+    type: object
+  types.SubscriptionCreatedRes:
+    properties:
+      revision:
+        type: string
+      status:
+        type: string
+      subscription:
+        $ref: '#/definitions/types.SubscriptionRes'
     type: object
   types.SubscriptionReq:
     properties:
@@ -301,6 +312,8 @@ definitions:
     type: object
   types.SubscriptionsRes:
     properties:
+      revision:
+        type: string
       subscriptions:
         items:
           $ref: '#/definitions/types.SubscriptionRes'
@@ -435,6 +448,10 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/types.GroupsReq'
+      - description: Версия списка из GET
+        in: query
+        name: revision
+        type: string
       produces:
       - application/json
       responses:
@@ -444,6 +461,10 @@ paths:
             $ref: '#/definitions/types.GroupsRes'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "500":
@@ -829,15 +850,17 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/types.SubscriptionReq'
+      - description: Версия списка из GET
+        in: query
+        name: revision
+        type: string
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
-            type: object
+            $ref: '#/definitions/types.SubscriptionCreatedRes'
         "400":
           description: Bad Request
           schema:
@@ -868,6 +891,10 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/types.SubscriptionsReq'
+      - description: Версия списка из GET
+        in: query
+        name: revision
+        type: string
       produces:
       - application/json
       responses:
@@ -879,6 +906,10 @@ paths:
             type: object
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "500":
@@ -901,6 +932,10 @@ paths:
         in: query
         name: save
         type: boolean
+      - description: Версия списка из GET
+        in: query
+        name: revision
+        type: string
       produces:
       - application/json
       responses:
@@ -916,6 +951,10 @@ paths:
             $ref: '#/definitions/types.ErrorRes'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "500":
@@ -945,6 +984,10 @@ paths:
         name: json
         schema:
           $ref: '#/definitions/types.SubscriptionSyncReq'
+      - description: Версия списка из GET
+        in: query
+        name: revision
+        type: string
       produces:
       - application/json
       responses:
@@ -959,6 +1002,10 @@ paths:
             $ref: '#/definitions/types.ErrorRes'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/types.ErrorRes'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/types.ErrorRes'
         "502":

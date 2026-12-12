@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,6 +26,8 @@ const (
 	noSkinFoundPlaceholder = "<!DOCTYPE html><html><head><title>MagiTrickle</title></head><body><h1>MagiTrickle</h1><p>Please install MagiTrickle skin before using WebUI!</p></body></html>"
 	skinsFolderLocation    = constant.AppShareDir + "/skins"
 )
+
+var versionedAsset = regexp.MustCompile(`^/assets/[^/]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg)$`)
 
 func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 	if !a.Config().HTTPWeb.Enabled {
@@ -99,14 +102,29 @@ func newHTTPHandler(a app.Main) http.Handler {
 			}
 			break
 		}
-		fileData, err := os.ReadFile(filePath)
+		file, err := os.Open(filePath)
 		if err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, fmt.Sprintf("failed to read file: %v", err))
 			return
 		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		if versionedAsset.MatchString(originalFilePath) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		ext := filepath.Ext(filePath)
 		switch strings.ToLower(ext) {
+		case ".woff2":
+			w.Header().Set("Content-Type", "font/woff2")
+		case ".json":
+			w.Header().Set("Content-Type", "application/json")
 		case ".html":
+			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "text/html")
 		case ".css":
 			w.Header().Set("Content-Type", "text/css")
@@ -121,8 +139,7 @@ func newHTTPHandler(a app.Main) http.Handler {
 		default:
 			w.Header().Set("Content-Type", "text/plain")
 		}
-		w.WriteHeader(http.StatusOK)
-		w.Write(fileData)
+		http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 	})
 
 	return r

@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,14 +34,15 @@ var (
 type App struct {
 	enabled atomic.Bool
 
-	config                 models.AppConfig
-	configSnapshot         atomic.Pointer[models.AppConfig]
-	dnsRules               atomic.Pointer[dnsRuleSnapshot]
-	configDNSRules         []rulesets.Spec // stateMu: pending full-config transaction
-	routingRestoresPending atomic.Bool
-	stateMu                sync.RWMutex
-	configFileMu           sync.Mutex
-	configLoadErr          error
+	config                              models.AppConfig
+	configSnapshot                      atomic.Pointer[models.AppConfig]
+	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
+	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
+	routingRestoresPending              atomic.Bool
+	stateMu                             sync.RWMutex
+	groupRevision, subscriptionRevision string // protected by stateMu
+	configFileMu                        sync.Mutex
+	configLoadErr                       error
 
 	subscriptionSyncMu  sync.Mutex
 	subscriptionRetries map[intID.ID]subscriptionRetry
@@ -58,7 +60,8 @@ type App struct {
 // New создаёт новый экземпляр App
 func New() *App {
 	a := &App{
-		config: constant.DefaultAppConfig,
+		config:        constant.DefaultAppConfig,
+		groupRevision: rand.Text(), subscriptionRevision: rand.Text(),
 	}
 	a.publishConfigLocked()
 	if err := a.LoadConfig(); err != nil {
@@ -130,6 +133,7 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
+	a.groupRevision = rand.Text()
 	return nil
 }
 
@@ -144,6 +148,7 @@ func (a *App) RemoveGroupByID(id intID.ID) (bool, error) {
 				return false, err
 			}
 			a.userRuleSets = append(a.userRuleSets[:idx], a.userRuleSets[idx+1:]...)
+			a.groupRevision = rand.Text()
 			return true, nil
 		}
 	}
@@ -154,71 +159,90 @@ func (a *App) RemoveGroupByID(id intID.ID) (bool, error) {
 // passed in is a stable snapshot of the live subscriptions. Callers must treat
 // the slice and its elements as read-only and must not retain references past
 // the callback.
-func (a *App) WithSubscriptions(fn func([]*models.Subscription)) {
+func (a *App) WithSubscriptions(fn func([]*models.Subscription)) string {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	fn(a.subscriptions)
+	return a.subscriptionRevision
 }
 
-// ReplaceSubscriptions replaces the subscriptions list and rebuilds subscription rule sets.
-func (a *App) ReplaceSubscriptions(subscriptions []*models.Subscription) error {
+func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
-
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
+	if expected != a.subscriptionRevision {
+		return "", app.ErrListChanged
+	}
+	// An unchanged automatic refresh advances LastCheck without changing the list.
+	checks := make(map[intID.ID]uint32, len(a.subscriptions))
+	for _, s := range a.subscriptions {
+		checks[s.ID] = s.LastCheck
+	}
+	for _, s := range subscriptions {
+		if check, ok := checks[s.ID]; ok {
+			s.LastCheck = check
+		}
+	}
 	return a.setSubscriptionsLocked(subscriptions)
 }
 
 // Caller holds subscriptionSyncMu and stateMu. next must not share its backing
 // array with the current list, so the current list remains a valid rollback.
-func (a *App) setSubscriptionsLocked(next []*models.Subscription) error {
+func (a *App) setSubscriptionsLocked(next []*models.Subscription) (string, error) {
 	previous := a.subscriptions
 	a.subscriptions = next
 	if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
 		a.subscriptions = previous
 		if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
-			return errors.Join(err, fmt.Errorf("failed to rollback subscriptions: %w", rollbackErr))
+			return "", errors.Join(err, fmt.Errorf("failed to rollback subscriptions: %w", rollbackErr))
 		}
-		return err
+		return "", err
 	}
-	return nil
+	a.subscriptionRevision = rand.Text()
+	return a.subscriptionRevision, nil
 }
 
-// AddSubscription adds a new subscription if ID is unique and rebuilds subscription rule sets.
-func (a *App) AddSubscription(subscription *models.Subscription) error {
+// AddSubscriptionIfCurrent adds a new subscription if ID is unique and rebuilds subscription rule sets.
+func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expected string) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 
+	if expected != "" && expected != a.subscriptionRevision {
+		return "", app.ErrListChanged
+	}
 	for _, sub := range a.subscriptions {
 		if sub.ID == subscription.ID {
-			return app.ErrSubscriptionConflict
+			return "", app.ErrSubscriptionConflict
 		}
 	}
 	return a.setSubscriptionsLocked(append(slices.Clip(a.subscriptions), subscription))
 }
 
 // RemoveSubscriptionByID removes a subscription by ID.
-func (a *App) RemoveSubscriptionByID(id intID.ID) (bool, error) {
+func (a *App) RemoveSubscriptionByID(id intID.ID, expected string) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 
+	if expected != "" && expected != a.subscriptionRevision {
+		return "", app.ErrListChanged
+	}
 	for idx, sub := range a.subscriptions {
 		if sub.ID == id {
-			if err := a.setSubscriptionsLocked(slices.Delete(slices.Clone(a.subscriptions), idx, idx+1)); err != nil {
-				return true, err
+			rev, err := a.setSubscriptionsLocked(slices.Delete(slices.Clone(a.subscriptions), idx, idx+1))
+			if err == nil {
+				delete(a.subscriptionRetries, id)
 			}
-			delete(a.subscriptionRetries, id)
-			return true, nil
+			return rev, err
 		}
 	}
-	return false, nil
+	return "", app.ErrSubscriptionNotFound
 }
 
 // ListInterfaces возвращает список сетевых интерфейсов, доступных для выбора в UI.

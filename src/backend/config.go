@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -210,6 +211,7 @@ func (a *App) loadConfig(filename string) (err error) {
 			return restoreSubscriptions(err)
 		}
 	}
+	a.subscriptionRevision = rand.Text()
 	// Configuration readers see the new snapshot only after routing succeeded.
 	a.config = nextConfig
 	a.publishConfigLocked()

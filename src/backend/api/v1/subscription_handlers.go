@@ -27,7 +27,7 @@ import (
 //	@Router			/api/v1/subscriptions [get]
 func (h *Handler) GetSubscriptions(w http.ResponseWriter, r *http.Request) {
 	var res types.SubscriptionsRes
-	h.app.WithSubscriptions(func(subs []*models.Subscription) {
+	res.Revision = h.app.WithSubscriptions(func(subs []*models.Subscription) {
 		res = RespFromSubscriptions(subs)
 	})
 	utils.WriteJson(w, http.StatusOK, res)
@@ -45,6 +45,10 @@ func (h *Handler) GetSubscriptions(w http.ResponseWriter, r *http.Request) {
 //	@Success		200		{object}	map[string]string
 //	@Failure		400		{object}	types.ErrorRes
 //	@Failure		500		{object}	types.ErrorRes
+//
+// @Param revision query string false "Версия списка из GET"
+// @Failure 409 {object} types.ErrorRes
+//
 //	@Router			/api/v1/subscriptions [put]
 func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 	req, err := utils.ReadJson[types.SubscriptionsReq](r)
@@ -60,7 +64,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 	newSubs := make([]*models.Subscription, len(*req.Subscriptions))
 	var buildErr error
 	var buildErrStatus int
-	h.app.WithSubscriptions(func(subs []*models.Subscription) {
+	revision := h.app.WithSubscriptions(func(subs []*models.Subscription) {
 		existingByID := make(map[intID.ID]*models.Subscription, len(subs))
 		for _, sub := range subs {
 			existingByID[sub.ID] = sub
@@ -84,6 +88,10 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 			newSubs[i] = sub
 		}
 	})
+	if want := r.URL.Query().Get("revision"); want != "" && want != revision {
+		writeListError(w, app.ErrListChanged)
+		return
+	}
 	if buildErr != nil {
 		utils.WriteError(w, buildErrStatus, buildErr.Error())
 		return
@@ -92,21 +100,15 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	for _, sub := range newSubs {
-		if err := ensureUniqueSubscriptionRuleIDs(sub); err != nil {
-			utils.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-
-	if err := h.app.ReplaceSubscriptions(newSubs); err != nil {
-		utils.WriteError(w, http.StatusInternalServerError, err.Error())
+	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, revision)
+	if err != nil {
+		writeListError(w, err)
 		return
 	}
 	if !h.saveIfRequested(w, r, true) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok"})
+	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok", "revision": revision})
 }
 
 // CreateSubscription
@@ -118,10 +120,13 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 //	@Produce		json
 //	@Param			save	query		bool					false	"Сохранить изменения в конфигурационный файл"
 //	@Param			json	body		types.SubscriptionReq	true	"Тело запроса"
-//	@Success		200		{object}	map[string]string
+//	@Success		200		{object}	types.SubscriptionCreatedRes
 //	@Failure		400		{object}	types.ErrorRes
 //	@Failure		409		{object}	types.ErrorRes
 //	@Failure		500		{object}	types.ErrorRes
+//
+// @Param revision query string false "Версия списка из GET"
+//
 //	@Router			/api/v1/subscriptions [post]
 func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 	req, err := utils.ReadJson[types.SubscriptionReq](r)
@@ -138,22 +143,15 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := ensureUniqueSubscriptionRuleIDs(sub); err != nil {
-		utils.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := h.app.AddSubscription(sub); err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, app.ErrSubscriptionConflict) {
-			status = http.StatusConflict
-		}
-		utils.WriteError(w, status, err.Error())
+	revision, err := h.app.AddSubscriptionIfCurrent(sub, r.URL.Query().Get("revision"))
+	if err != nil {
+		writeListError(w, err)
 		return
 	}
 	if !h.saveIfRequested(w, r, true) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok"})
+	utils.WriteJson(w, http.StatusOK, types.SubscriptionCreatedRes{Status: "ok", Revision: revision, Subscription: RespFromSubscription(sub, true)})
 }
 
 // SyncSubscription
@@ -170,6 +168,10 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 //	@Failure		400				{object}	types.ErrorRes
 //	@Failure		404				{object}	types.ErrorRes
 //	@Failure		502				{object}	types.ErrorRes
+//
+// @Param revision query string false "Версия списка из GET"
+// @Failure 409 {object} types.ErrorRes
+//
 //	@Router			/api/v1/subscriptions/{subscriptionID}/sync [post]
 func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "subscriptionID")
@@ -189,9 +191,11 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, changed, err := h.app.SyncSubscriptionByIDContext(r.Context(), id, time.Now(), req.URL)
+	target, changed, err := h.app.SyncSubscriptionByIDContext(r.Context(), id, time.Now(), req.URL, r.URL.Query().Get("revision"))
 	if err != nil {
 		switch {
+		case errors.Is(err, app.ErrListChanged):
+			writeListError(w, err)
 		case errors.Is(err, app.ErrSubscriptionNotFound):
 			utils.WriteError(w, http.StatusNotFound, err.Error())
 		case errors.Is(err, app.ErrSubscriptionInvalid):
@@ -214,6 +218,7 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		rules = *rulesRes.Rules
 	}
 	utils.WriteJson(w, http.StatusOK, map[string]interface{}{
+		"revision":   target.Revision,
 		"rules":      rules,
 		"lastUpdate": target.LastUpdate,
 		"url":        target.URL,
@@ -232,6 +237,10 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 //	@Failure		400				{object}	types.ErrorRes
 //	@Failure		404				{object}	types.ErrorRes
 //	@Failure		500				{object}	types.ErrorRes
+//
+// @Param revision query string false "Версия списка из GET"
+// @Failure 409 {object} types.ErrorRes
+//
 //	@Router			/api/v1/subscriptions/{subscriptionID} [delete]
 func (h *Handler) DeleteSubscription(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "subscriptionID")
@@ -245,20 +254,15 @@ func (h *Handler) DeleteSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	removed, err := h.app.RemoveSubscriptionByID(id)
+	revision, err := h.app.RemoveSubscriptionByID(id, r.URL.Query().Get("revision"))
 	if err != nil {
-		utils.WriteError(w, http.StatusInternalServerError, err.Error())
+		writeListError(w, err)
 		return
 	}
-	if !removed {
-		utils.WriteError(w, http.StatusNotFound, "subscription not found")
-		return
-	}
-
 	if !h.saveIfRequested(w, r, true) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok"})
+	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok", "revision": revision})
 }
 
 // GetSubscriptionRules
@@ -303,22 +307,6 @@ func ensureUniqueSubscriptionIDs(subs []*models.Subscription) error {
 			}
 		}
 		dup[sub.ID] = struct{}{}
-	}
-	return nil
-}
-
-func ensureUniqueSubscriptionRuleIDs(sub *models.Subscription) error {
-	dup := make(map[[4]byte]struct{})
-	for _, rule := range sub.Rules {
-		if _, exists := dup[rule.ID]; exists || rule.ID.IsZero() {
-			for {
-				rule.ID = intID.RandomID()
-				if _, exists := dup[rule.ID]; !exists {
-					break
-				}
-			}
-		}
-		dup[rule.ID] = struct{}{}
 	}
 	return nil
 }
