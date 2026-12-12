@@ -236,6 +236,11 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 	// Learn the whole alias graph before any addresses, regardless of RR order.
 	for _, rr := range records {
 		switch v := rr.(type) {
+		case *dns.A, *dns.AAAA:
+			// A former target may appear before the owner's direct answer.
+			if len(records) > 1 {
+				a.recordsCache.DetachAlias(trimFQDN(rr.Header().Name))
+			}
 		case *dns.CNAME:
 			a.recordsCache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL))
 		default:

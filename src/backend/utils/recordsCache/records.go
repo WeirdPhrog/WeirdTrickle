@@ -85,6 +85,20 @@ func (r *Records) removeReverseAlias(alias, domainName string) {
 	}
 }
 
+// DetachAlias removes a superseded CNAME without shortening existing IP lifetimes.
+func (r *Records) DetachAlias(name string) {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	r.detachAliasLocked(strings.ToLower(name))
+}
+
+func (r *Records) detachAliasLocked(name string) {
+	if a := r.aliases[name]; a != nil {
+		r.removeReverseAlias(a.Alias, name)
+		delete(r.aliases, name)
+	}
+}
+
 func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 	r.recordAddress(domainName, addr, ttl, true)
 }
@@ -99,9 +113,8 @@ func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct boo
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if a := r.aliases[name]; direct && a != nil {
-		r.removeReverseAlias(a.Alias, name)
-		delete(r.aliases, name)
+	if direct {
+		r.detachAliasLocked(name)
 	}
 	r.rememberAddressLocked(name, addr, time.Now().Add(time.Duration(ttl)*time.Second))
 }
@@ -294,7 +307,7 @@ func (r *Records) cleanupRecords() {
 	for name, addresses := range r.addresses {
 		idx := 0
 		for _, addr := range addresses {
-			if !now.After(addr.Deadline) {
+			if now.Before(addr.Deadline) {
 				addresses[idx] = addr
 				idx++
 			}

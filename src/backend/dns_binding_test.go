@@ -94,3 +94,17 @@ func TestHintsDoNotDetachCNAME(t *testing.T) {
 		t.Fatal("hint detached the CNAME or lost a target")
 	}
 }
+
+func TestDirectAnswerDetachesFormerTargetBeforeProcessingAddresses(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+	a.recordsCache.AddAlias("app.example", "old.example", 120)
+	target, _ := dns.NewRR("old.example. 60 IN A 192.0.2.3")
+	direct, _ := dns.NewRR("app.example. 60 IN A 192.0.2.2")
+	if err := a.handleMessage(dns.Msg{Answer: []dns.RR{target, direct}}, nil, "udp"); err != nil {
+		t.Fatal(err)
+	}
+	got := a.recordsCache.GetAddresses("app.example")
+	if len(got) != 1 || !got[0].Address.Equal(net.ParseIP("192.0.2.2")) {
+		t.Fatal("former target learned before direct answer")
+	}
+}

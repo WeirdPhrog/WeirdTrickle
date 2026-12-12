@@ -3,7 +3,9 @@
 package magitrickle
 
 import (
+	"net/netip"
 	"testing"
+	"time"
 
 	"magitrickle/constant"
 	"magitrickle/models"
@@ -82,6 +84,37 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 	assertSets()
 	check(g.Sync())
 	assertSets()
+	// Keep an issued address across CNAME expiry and a real set replacement.
+	answer := func(text string) {
+		t.Helper()
+		rr, err := dns.NewRR(text)
+		check(err)
+		check(a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"))
+	}
+	answer("www.example. 1 IN CNAME short.example.")
+	answer("short.example. 120 IN A 192.0.2.20")
+	time.Sleep(time.Second)
+	answer("www.example. 120 IN CNAME cdn.example.")
+	answer("cdn.example. 120 IN A 192.0.2.21")
+	answer("www.example. 120 IN A 192.0.2.22")
+	answer("cdn.example. 120 IN A 192.0.2.23")
+	assertIssued := func() {
+		t.Helper()
+		current, err := g.ListSubnets()
+		check(err)
+		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32"} {
+			if current[netip.MustParsePrefix(host)] == nil {
+				t.Fatalf("missing issued address %s in %v", host, current)
+			}
+		}
+		if _, ok := current[netip.MustParsePrefix("192.0.2.23/32")]; ok {
+			t.Fatalf("unexpected address of former target in %v", current)
+		}
+	}
+	assertIssued()
+	check(g.Sync())
+	assertIssued()
+
 	// Simulate a kernel/ipset failure, then ensure the client never receives
 	// a successful DNS answer containing an address we failed to route.
 	check(nh.CleanIPTables())
