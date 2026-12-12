@@ -95,26 +95,23 @@ func subscriptionRuleFromReq(ruleReq types.SubscriptionRuleReq, existingIDs map[
 func RespFromSubscriptions(subs []*models.Subscription) types.SubscriptionsRes {
 	list := make([]types.SubscriptionRes, len(subs))
 	for i, sub := range subs {
-		list[i] = RespFromSubscription(sub, true)
+		list[i] = RespFromSubscription(sub)
 	}
 	return types.SubscriptionsRes{Subscriptions: &list}
 }
 
-func RespFromSubscription(sub *models.Subscription, withRules bool) types.SubscriptionRes {
-	res := types.SubscriptionRes{
-		ID:            sub.ID,
-		Name:          sub.Name,
-		Interface:     sub.Interface,
-		Enable:        sub.Enable,
-		URL:           sub.URL,
-		Interval:      sub.Interval,
-		LastUpdate:    sub.LastUpdate,
-		RulesRevision: sub.RulesRevision,
+func RespFromSubscription(sub *models.Subscription) types.SubscriptionRes {
+	return types.SubscriptionRes{
+		ID:                   sub.ID,
+		Name:                 sub.Name,
+		Interface:            sub.Interface,
+		Enable:               sub.Enable,
+		URL:                  sub.URL,
+		Interval:             sub.Interval,
+		LastUpdate:           sub.LastUpdate,
+		RulesRevision:        sub.RulesRevision,
+		SubscriptionRulesRes: RespFromSubscriptionRules(sub.Rules),
 	}
-	if withRules {
-		res.SubscriptionRulesRes = RespFromSubscriptionRules(sub.Rules)
-	}
-	return res
 }
 
 func RespFromSubscriptionRules(rules []*models.SubscriptionRule) types.SubscriptionRulesRes {

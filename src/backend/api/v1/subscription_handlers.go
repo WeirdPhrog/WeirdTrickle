@@ -108,10 +108,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, buildErrStatus, buildErr.Error())
 		return
 	}
-	if err := ensureUniqueSubscriptionIDs(newSubs); err != nil {
-		utils.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	ensureUniqueSubscriptionIDs(newSubs)
 	want.Value = revision
 	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, want, edits)
 	if err != nil {
@@ -126,7 +123,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		sent := (*req.Subscriptions)[i]
 		refreshed := sent.RulesRevision != nil && *sent.RulesRevision != sub.RulesRevision
 		if refreshed || sent.Rules != nil || sent.ID == nil || *sent.ID != sub.ID {
-			saved.Updated[i] = RespFromSubscription(sub, true)
+			saved.Updated[i] = RespFromSubscription(sub)
 		}
 	}
 	utils.WriteJson(w, http.StatusOK, saved)
@@ -171,7 +168,7 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The scheduler can update sub as soon as the app accepts it.
-	created := RespFromSubscription(sub, true)
+	created := RespFromSubscription(sub)
 	revision, err := h.app.AddSubscriptionIfCurrent(sub, actionRevision(r))
 	if err != nil {
 		writeListError(w, err)
@@ -204,14 +201,8 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 //
 //	@Router			/api/v1/subscriptions/{subscriptionID}/sync [post]
 func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "subscriptionID")
-	if idStr == "" {
-		utils.WriteError(w, http.StatusBadRequest, "subscription id is required")
-		return
-	}
-	id, err := intID.ParseID(idStr)
-	if err != nil {
-		utils.WriteError(w, http.StatusBadRequest, "invalid subscription id")
+	id, ok := subscriptionID(w, r)
+	if !ok {
 		return
 	}
 
@@ -275,14 +266,8 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 //
 //	@Router			/api/v1/subscriptions/{subscriptionID} [delete]
 func (h *Handler) DeleteSubscription(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "subscriptionID")
-	if idStr == "" {
-		utils.WriteError(w, http.StatusBadRequest, "subscription id is required")
-		return
-	}
-	id, err := intID.ParseID(idStr)
-	if err != nil {
-		utils.WriteError(w, http.StatusBadRequest, "invalid subscription id")
+	id, ok := subscriptionID(w, r)
+	if !ok {
 		return
 	}
 
@@ -327,18 +312,26 @@ func (h *Handler) GetSubscriptionRules(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJson(w, http.StatusOK, RespFromSubscriptionRules(rules))
 }
 
-func ensureUniqueSubscriptionIDs(subs []*models.Subscription) error {
-	dup := make(map[[4]byte]struct{})
-	for _, sub := range subs {
-		if _, exists := dup[sub.ID]; exists || sub.ID.IsZero() {
-			for {
-				sub.ID = intID.RandomID()
-				if _, exists := dup[sub.ID]; !exists {
-					break
-				}
-			}
-		}
-		dup[sub.ID] = struct{}{}
+func subscriptionID(w http.ResponseWriter, r *http.Request) (intID.ID, bool) {
+	idStr := chi.URLParam(r, "subscriptionID")
+	if idStr == "" {
+		utils.WriteError(w, http.StatusBadRequest, "subscription id is required")
+		return intID.ID{}, false
 	}
-	return nil
+	id, err := intID.ParseID(idStr)
+	if err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "invalid subscription id")
+		return intID.ID{}, false
+	}
+	return id, true
+}
+
+func ensureUniqueSubscriptionIDs(subs []*models.Subscription) {
+	seen := make(map[intID.ID]bool, len(subs))
+	for _, sub := range subs {
+		for sub.ID.IsZero() || seen[sub.ID] {
+			sub.ID = intID.RandomID()
+		}
+		seen[sub.ID] = true
+	}
 }
