@@ -13,10 +13,10 @@ export class GroupsPage {
     // Select the wrapper that contains the tooltip text "Add Group", then find the button inside it.
     this.addGroupButton = page.locator('[data-value="Add Group"]').locator("button");
     this.searchContainer = page.locator(
-      '[data-tabs-content][data-state="active"] .group-controls-search .search-container',
+      '[data-tabs-content][data-state="active"] .page-controls-search .search-container',
     );
     this.searchInput = page.locator(
-      '[data-tabs-content][data-state="active"] .group-controls-search .search-input',
+      '[data-tabs-content][data-state="active"] .page-controls-search .search-input',
     );
   }
 

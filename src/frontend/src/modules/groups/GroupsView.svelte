@@ -7,7 +7,6 @@
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
   import GroupPanel from "./components/GroupPanel.svelte";
-  import Search from "./components/Search.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
   import {
@@ -212,11 +211,9 @@
       onSave={() => store.saveChanges()}
       saveButtonId="save-changes"
       saveLabel={t("Save Changes")}
-    >
-      {#snippet search()}
-        <Search />
-      {/snippet}
-    </PageControls>
+      bind:searchValue={store.searchValue}
+      searchPlaceholder={t("Search groups and rules...")}
+    />
   {/if}
 
   {#if store.fetchError}

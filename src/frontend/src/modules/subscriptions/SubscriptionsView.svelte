@@ -8,7 +8,6 @@
   import { t } from "../../data/locale.svelte";
   import SubscriptionFetchSettings from "./components/SubscriptionFetchSettings.svelte";
   import SubscriptionPanel from "./components/SubscriptionPanel.svelte";
-  import SubscriptionSearch from "./components/SubscriptionSearch.svelte";
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
   import {
     SUBSCRIPTIONS_STORE_CONTEXT,
@@ -79,11 +78,9 @@
       onSave={() => store.saveChanges()}
       saveButtonId="save-subscriptions"
       saveLabel={t("Save Changes")}
-    >
-      {#snippet search()}
-        <SubscriptionSearch />
-      {/snippet}
-    </PageControls>
+      bind:searchValue={store.searchValue}
+      searchPlaceholder={t("Search subscriptions and rules...")}
+    />
   {/if}
 
   <SubscriptionFetchSettings />

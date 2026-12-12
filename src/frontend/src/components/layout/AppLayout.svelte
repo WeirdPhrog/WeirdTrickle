@@ -5,8 +5,6 @@
   import GroupsView from "../../modules/groups/GroupsView.svelte";
   import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
   import { persistedState } from "../../utils/persisted-state.svelte";
-  // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
-  // import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import Overlay from "../feedback/Overlay.svelte";
   import RoutingWarning from "../feedback/RoutingWarning.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
@@ -27,7 +25,13 @@
   const closeMenu = () => (isMenuOpen = false);
 
   function handlePageShortcut(event: KeyboardEvent) {
-    if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.shiftKey ||
+      !(event.ctrlKey || event.metaKey)
+    ) {
       return;
     }
 
@@ -40,7 +44,7 @@
         ?.click();
       return;
     }
-    if (event.code !== "KeyF") return;
+    if (event.code !== "KeyF" && event.key.toLowerCase() !== "f") return;
     if (document.querySelector('[data-dialog-content][data-state="open"]')) return;
 
     const searchInput = document.querySelector<HTMLInputElement>(
@@ -88,11 +92,6 @@
               <span class="tab-icon"><RSS size={24} strokeWidth={3} /></span>
               {t("Subscriptions")}
             </Tabs.Trigger>
-
-            <!--
-            <Tabs.Trigger value="settings" onclick={closeMenu}>Settings</Tabs.Trigger>
-            <Tabs.Trigger value="logs" onclick={closeMenu}>Logs</Tabs.Trigger>
-            -->
           </Tabs.List>
         </div>
       </div>
@@ -110,7 +109,6 @@
       <Tabs.Content value="subscriptions">
         <SubscriptionsView />
       </Tabs.Content>
-      <!-- <Tabs.Content value="settings">...</Tabs.Content> -->
     </article>
   </Tabs.Root>
 </main>

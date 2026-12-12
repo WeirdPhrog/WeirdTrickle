@@ -42,8 +42,11 @@ for (const tab of ["Groups", "Subscriptions"]) {
     await search.fill("query");
     await search.blur();
     await expect(search).toHaveCSS("opacity", "1");
-    await search.fill("");
-    await search.blur();
+    await page.keyboard.press("Control+f");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(search).not.toBeFocused();
     await expect(wrapper).toHaveCSS("width", "0px");
   });
 }

@@ -1,13 +1,13 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
-
   import Button from "../ui/Button.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import PageSearch from "./PageSearch.svelte";
 
   import { Add, Export, Import, Save } from "../ui/icons";
 
   type Props = {
-    search: Snippet;
+    searchValue: string;
+    searchPlaceholder: string;
     addLabel: string;
     canSave: boolean;
     controlsClass?: string;
@@ -24,7 +24,8 @@
   };
 
   let {
-    search,
+    searchValue = $bindable(),
+    searchPlaceholder,
     addLabel,
     actionsClass = "",
     canSave,
@@ -47,7 +48,7 @@
 
 <div class={`page-controls ${controlsClass}`} style:--actions-reserve-size={actionsReserve}>
   <div class="page-controls-search">
-    {@render search()}
+    <PageSearch bind:value={searchValue} placeholder={searchPlaceholder} />
   </div>
 
   <div class={`page-controls-actions ${actionsClass}`}>
