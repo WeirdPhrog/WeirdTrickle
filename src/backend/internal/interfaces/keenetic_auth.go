@@ -11,12 +11,15 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 // Never probe the HTTP RCI endpoint to discover whether it needs a token.
 // ndmc talks to the firmware locally. Only a recognized pre-5.2 title can
 // opt into the legacy behavior. Component versions in the output may differ.
-func legacyKeeneticFirmware() bool {
+func legacyKeeneticFirmware() (legacy, known bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), keeneticRCITimeout)
 	defer cancel()
 	for _, path := range []string{"/bin/ndmc", "/usr/bin/ndmc", "/sbin/ndmc", "/usr/sbin/ndmc"} {
@@ -24,12 +27,15 @@ func legacyKeeneticFirmware() bool {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		return err == nil && legacyKeeneticTitle(string(out))
+		if err != nil {
+			return false, false
+		}
+		return legacyKeeneticTitle(string(out))
 	}
-	return false
+	return false, false
 }
 
-func legacyKeeneticTitle(output string) bool {
+func legacyKeeneticTitle(output string) (legacy, known bool) {
 	for line := range strings.SplitSeq(output, "\n") {
 		key, value, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(key) != "title" {
@@ -37,26 +43,45 @@ func legacyKeeneticTitle(output string) bool {
 		}
 		fields := strings.Fields(value)
 		if len(fields) == 0 {
-			return false
+			return false, false
 		}
 		parts := strings.Split(fields[0], ".")
 		if len(parts) < 2 {
-			return false
+			return false, false
 		}
 		for _, p := range parts {
 			if len(p) == 0 || strings.Trim(p, "0123456789") != "" {
-				return false
+				return false, false
 			}
 		}
 		switch parts[0] {
 		case "2", "3", "4":
-			return true
+			return true, true
 		case "5":
-			return parts[1] == "0" || parts[1] == "1" || parts[1] == "00" || parts[1] == "01"
+			return parts[1] == "0" || parts[1] == "1" || parts[1] == "00" || parts[1] == "01", true
 		}
-		return false
+		return false, true
 	}
-	return false
+	return false, false
+}
+
+// GetIfaceAliases serializes calls. Cache only a recognized firmware version.
+// A failed local probe must never trigger an anonymous HTTP request.
+func cachedLegacyFirmware(probe func() (legacy, known bool)) func() bool {
+	var legacy, known bool
+	var retryAfter time.Time
+	return func() bool {
+		if !known && !time.Now().Before(retryAfter) {
+			legacy, known = probe()
+			if !known {
+				if retryAfter.IsZero() {
+					log.Warn().Msg("cannot determine Keenetic firmware; skipping anonymous RCI and retrying on a later interface listing")
+				}
+				retryAfter = time.Now().Add(time.Minute)
+			}
+		}
+		return known && legacy
+	}
 }
 
 // The token is deliberately outside config.yaml, the UI and installer backups.

@@ -64,7 +64,7 @@ func NewKeeneticRouterSpecificAPI() *KeeneticRouterSpecificAPI {
 			},
 		},
 		tokenPath: "/opt/etc/weirdtrickle/rci-token",
-		legacy:    sync.OnceValue(legacyKeeneticFirmware),
+		legacy:    cachedLegacyFirmware(legacyKeeneticFirmware),
 	}
 }
 

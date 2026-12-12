@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -31,9 +32,51 @@ func TestKeeneticFirmwareTitle(t *testing.T) {
 		"title: 5.2 Beta 1": false, "title: 5.02.1": false, "title: 5.10": false,
 		"title: 6.0": false, "title: 5.1bad": false, "release: 5.1.1": false, "version: 4.1": false, "title:": false, "": false,
 	} {
-		if got := legacyKeeneticTitle(input); got != want {
+		if got, known := legacyKeeneticTitle(input); got != want || (got && !known) {
 			t.Errorf("%q: got %v", input, got)
 		}
+	}
+}
+
+func TestKeeneticFirmwareProbeRetry(t *testing.T) {
+	for _, tc := range []struct {
+		title  string
+		legacy bool
+	}{{"title: 4.3.1", true}, {"title: 5.2.0", false}} {
+		t.Run(tc.title, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				legacy := cachedLegacyFirmware(func() (bool, bool) {
+					calls++
+					switch calls {
+					case 1:
+						return false, false // ndmc failed or timed out
+					case 2:
+						return legacyKeeneticTitle("title: 5.1bad")
+					}
+					return legacyKeeneticTitle(tc.title)
+				})
+				if legacy() {
+					t.Fatal("anonymous RCI after failed probe")
+				}
+				time.Sleep(time.Minute - time.Second)
+				if legacy() || calls != 1 {
+					t.Fatal("retry before cooldown")
+				}
+				time.Sleep(time.Second)
+				if legacy() || calls != 2 {
+					t.Fatal("unknown title allowed RCI or skipped retry")
+				}
+				time.Sleep(time.Minute)
+				if legacy() != tc.legacy || calls != 3 {
+					t.Fatal("failed to recover")
+				}
+				time.Sleep(time.Hour)
+				if legacy() != tc.legacy || calls != 3 {
+					t.Fatal("did not cache recognized firmware")
+				}
+			})
+		})
 	}
 }
 
@@ -111,10 +154,15 @@ func TestKeeneticAccessToken(t *testing.T) {
 			api := testKeeneticAPI(t, server, false)
 			api.legacy = func() bool { t.Fatal("token must take precedence"); return false }
 			writeTestToken(t, api, "oldToken\r\n")
+			start := time.Now()
 			for range 2 {
 				if _, err := api.GetIfaceAliases(); err == nil || strings.Contains(err.Error(), "oldToken") {
 					t.Fatalf("unexpected error %v", err)
 				}
+			}
+			const pause = 15 * time.Minute
+			if api.retryAfter.Before(start.Add(pause)) || api.retryAfter.After(time.Now().Add(pause)) {
+				t.Fatalf("unexpected RCI retry deadline: %v", api.retryAfter)
 			}
 			want := int32(1)
 			if test.path == "/rci/" {
