@@ -57,10 +57,7 @@ func TestKeeneticRouterSpecificAPIGetIfaceAliasesUsesBatchRCI(t *testing.T) {
 	}))
 	defer server.Close()
 
-	api := &KeeneticRouterSpecificAPI{
-		BaseURL: server.URL,
-		Client:  server.Client(),
-	}
+	api := testKeeneticAPI(t, server, true)
 	aliases, err := api.GetIfaceAliases()
 	if err != nil {
 		t.Fatalf("GetIfaceAliases returned error: %v", err)
@@ -99,7 +96,7 @@ func TestKeeneticRouterSpecificAPIPrefersDescriptionOverPortLabel(t *testing.T) 
 	}))
 	defer server.Close()
 
-	api := &KeeneticRouterSpecificAPI{BaseURL: server.URL, Client: server.Client()}
+	api := testKeeneticAPI(t, server, true)
 	for range 20 { // map iteration order used to make this flaky
 		aliases, err := api.GetIfaceAliases()
 		if err != nil {
