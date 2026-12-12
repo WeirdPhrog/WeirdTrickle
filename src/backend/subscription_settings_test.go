@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
 
 func TestSubscriptionFetchSettingsPersistence(t *testing.T) {
-	a := &App{}
+	a := &App{config: constant.DefaultAppConfig}
 	filename := filepath.Join(t.TempDir(), "config.yaml")
 	for _, name := range []string{"nwg1", ""} {
 		if err := a.setSubscriptionFetchInterface(name, filename); err != nil {
@@ -59,7 +60,7 @@ func TestSubscriptionFetchSettingsPersistence(t *testing.T) {
 }
 
 func TestConcurrentSubscriptionFetchSettings(t *testing.T) {
-	a := &App{}
+	a := &App{config: constant.DefaultAppConfig}
 	filename := filepath.Join(t.TempDir(), "config.yaml")
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {

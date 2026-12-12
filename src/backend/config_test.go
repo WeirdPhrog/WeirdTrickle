@@ -88,6 +88,7 @@ func TestInvalidConfigLeavesExistingGroupsIntact(t *testing.T) {
 	for _, data := range []string{
 		"configVersion: 1.0.0\ngroups: []\n",
 		"configVersion: 0.7.0\ngroups: [null]\n",
+		"configVersion: 0.7.0\napp: {dnsProxy: {maxConcurrent: 0}}\n",
 		"configVersion: 0.7.0\nsubscriptions: [null]\n",
 		"configVersion: 0.7.0\ngroups:\n  - rules:\n      - {type: subnet, rule: 203.0.113.1/33, enable: true}\n",
 		"configVersion: 0.7.0\nsubscriptions:\n  - rules:\n      - {type: subnet6, rule: 203.0.113.0/24, enable: true}\n",

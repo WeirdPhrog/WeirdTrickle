@@ -125,6 +125,9 @@ func (a *App) loadConfig(filename string) (err error) {
 			applyIfSet(&nextConfig.DNSProxy.DisableFakePTR, cfg.App.DNSProxy.DisableFakePTR)
 			applyIfSet(&nextConfig.DNSProxy.DisableDropAAAA, cfg.App.DNSProxy.DisableDropAAAA)
 			applyIfSet(&nextConfig.DNSProxy.MaxIdleConns, cfg.App.DNSProxy.MaxIdleConns)
+			if n := cfg.App.DNSProxy.MaxConcurrent; n != nil && (*n == 0 || *n > ^uint(0)/4) {
+				return fmt.Errorf("invalid dnsProxy.maxConcurrent: expected a positive request limit that fits the TCP connection pool")
+			}
 			applyIfSet(&nextConfig.DNSProxy.MaxConcurrent, cfg.App.DNSProxy.MaxConcurrent)
 			if cfg.App.DNSProxy.Timeout != nil {
 				// Preserve legacy configs that stored a bare millisecond count.
