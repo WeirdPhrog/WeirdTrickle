@@ -138,6 +138,43 @@ valid.com`);
     await expect(page.locator(".rule")).toContainText("Wildcard");
   });
 
+  test("auto import ignores comments before splitting on commas", async ({ page }) => {
+    const dialog = await openImportDialog(page);
+    const input = dialog.locator("textarea");
+    await input.fill(
+      "# excluded, 198.51.100.0/24\nreal.example # note, fake.example\nok.example,192.0.2.0/24",
+    );
+    await input.blur();
+    await expect(dialog.locator(".results-view .badge")).toHaveText([
+      "namespace",
+      "namespace",
+      "IPv4",
+    ]);
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    const patterns = page.locator(".rule .pattern-input");
+    await expect(patterns).toHaveCount(3);
+    await expect(patterns.nth(0)).toHaveValue("real.example");
+    await expect(patterns.nth(1)).toHaveValue("ok.example");
+    await expect(patterns.nth(2)).toHaveValue("192.0.2.0/24");
+  });
+
+  test("auto import rejects malformed IPv4 instead of treating it as a namespace", async ({
+    page,
+  }) => {
+    const dialog = await openImportDialog(page);
+    const input = dialog.locator("textarea");
+    await input.fill("203.0.113.999\n203.0.113.1\n203.0.113.999.example");
+    await input.blur();
+    await expect(dialog.locator(".results-view .badge")).toHaveText([
+      "INVALID",
+      "IPv4",
+      "namespace",
+    ]);
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(page.locator(".rule .pattern-input")).toHaveCount(2);
+    await expect(page.locator(".rule .pattern-input").first()).toHaveValue("203.0.113.1");
+  });
+
   test("auto import skips unsupported syntax", async ({ page }) => {
     const dialog = await openImportDialog(page);
     await dialog.locator("textarea").fill("example.com\n^(.+)+\\.example\\.com$");

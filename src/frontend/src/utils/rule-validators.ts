@@ -49,7 +49,7 @@ export function isValidSubnet6(pattern: string): boolean {
   return pattern === pattern.trim() && validPrefix(parts, 128) && isValidIPv6(parts[0]);
 }
 
-export const VALIDATOP_MAP: Record<string, (pattern: string) => boolean> = {
+export const VALIDATOR_MAP: Record<string, (pattern: string) => boolean> = {
   wildcard: isValidWildcard,
   domain: isValidDomain,
   namespace: isValidNamespace,
@@ -67,7 +67,7 @@ export function isValidRule(rule: { type: string; rule: string }): boolean {
   const cached = ruleValidity.get(rule);
   if (cached?.type === type && cached.pattern === pattern) return cached.valid;
   const valid =
-    pattern.length > 0 && Object.hasOwn(VALIDATOP_MAP, type) && VALIDATOP_MAP[type](pattern);
+    pattern.length > 0 && Object.hasOwn(VALIDATOR_MAP, type) && VALIDATOR_MAP[type](pattern);
   ruleValidity.set(rule, { type, pattern, valid });
   return valid;
 }

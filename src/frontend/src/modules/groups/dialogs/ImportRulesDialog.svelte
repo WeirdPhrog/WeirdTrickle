@@ -11,12 +11,11 @@
   import { RULE_TYPES, type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
   import {
-    isValidDomain,
     isValidNamespace,
     isValidSubnet,
     isValidSubnet6,
     isValidWildcard,
-    VALIDATOP_MAP,
+    VALIDATOR_MAP,
   } from "../../../utils/rule-validators";
 
   let { open = $bindable(false), group_index = null } = $props();
@@ -139,18 +138,20 @@
     }
   }
 
-  function detectRuleType(pattern: string): keyof typeof VALIDATOP_MAP | null {
+  function detectRuleType(pattern: string): keyof typeof VALIDATOR_MAP | null {
     const p = pattern.trim();
     if (isValidSubnet6(p)) return "subnet6";
     if (isValidSubnet(p)) return "subnet";
+    // Match the subscription parser. A malformed IPv4 host isn't a namespace.
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(p)) return null;
     if (isValidNamespace(p)) return "namespace";
-    if (isValidDomain(p)) return "domain";
     if (isValidWildcard(p)) return "wildcard";
     return null;
   }
 
   function getParsedData(text: string, ruleType: RuleTypeValue): ParsedLine[] {
-    const lines = text.split(/[\n,]+/);
+    // Strip the entire comment before splitting a line into rules.
+    const lines = text.replace(/#[^\r\n]*/g, "").split(/[\r\n,]+/);
     return lines.map((line) => {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) {
@@ -161,7 +162,7 @@
       if (ruleType === "auto") {
         type = detectRuleType(trimmed);
       } else {
-        const validator = VALIDATOP_MAP[ruleType];
+        const validator = VALIDATOR_MAP[ruleType];
         if (validator && validator(trimmed)) {
           type = ruleType;
         }
