@@ -18,7 +18,7 @@ type SubscriptionsRes struct {
 }
 
 type SubscriptionRulesReq struct {
-	Rules *[]SubscriptionRuleReq `json:"rules"`
+	Rules *[]*SubscriptionRuleReq `json:"rules"`
 }
 
 type SubscriptionRulesRes struct {

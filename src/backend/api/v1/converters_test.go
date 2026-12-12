@@ -77,16 +77,16 @@ func TestEnabledUnsupportedRuleTypesAreRejected(t *testing.T) {
 func bulkRuleFixture(count int) (*models.Group, types.GroupReq, *models.Subscription, types.SubscriptionReq) {
 	group := &models.Group{ID: intID.ID{1}, Rules: make([]*models.Rule, count)}
 	subscription := &models.Subscription{ID: intID.ID{2}, Rules: make([]*models.SubscriptionRule, count), LastCheck: 123, LastUpdate: 100}
-	groupRules := make([]types.RuleReq, count)
-	subscriptionRules := make([]types.SubscriptionRuleReq, count)
+	groupRules := make([]*types.RuleReq, count)
+	subscriptionRules := make([]*types.SubscriptionRuleReq, count)
 	for i := 0; i < count; i++ {
 		var id intID.ID
 		binary.BigEndian.PutUint32(id[:], uint32(i+1))
 		group.Rules[i] = &models.Rule{ID: id, Type: models.RuleTypeSubnet, Rule: "192.0.2.0/24", Enable: true}
 		subscription.Rules[i] = &models.SubscriptionRule{ID: id, Type: models.RuleTypeSubnet, Rule: "192.0.2.0/24", Enable: true}
 		// Reverse the incoming order, and change content and enabled state.
-		groupRules[count-i-1] = types.RuleReq{ID: &id, Type: models.RuleTypeDomain, Rule: "example.com", Enable: false}
-		subscriptionRules[count-i-1] = types.SubscriptionRuleReq{ID: &id, Type: models.RuleTypeDomain, Rule: "example.com", Enable: false}
+		groupRules[count-i-1] = &types.RuleReq{ID: &id, Type: models.RuleTypeDomain, Rule: "example.com", Enable: false}
+		subscriptionRules[count-i-1] = &types.SubscriptionRuleReq{ID: &id, Type: models.RuleTypeDomain, Rule: "example.com", Enable: false}
 	}
 	return group, types.GroupReq{ID: &group.ID, RulesReq: types.RulesReq{Rules: &groupRules}}, subscription, types.SubscriptionReq{ID: &subscription.ID, URL: "https://example.com/list", SubscriptionRulesReq: types.SubscriptionRulesReq{Rules: &subscriptionRules}}
 }

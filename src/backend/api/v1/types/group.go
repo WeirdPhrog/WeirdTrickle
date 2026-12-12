@@ -5,7 +5,7 @@ import (
 )
 
 type GroupsReq struct {
-	Groups *[]GroupReq `json:"groups"`
+	Groups *[]*GroupReq `json:"groups"`
 }
 
 type GroupsRes struct {

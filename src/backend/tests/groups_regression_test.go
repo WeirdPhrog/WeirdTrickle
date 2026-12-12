@@ -49,12 +49,23 @@ func TestGroupEditsKeepSnapshots(t *testing.T) {
 	if group.Rules[0] != old || !old.IsMatch("old.example") {
 		t.Fatal("published model mutated")
 	}
+	for path, body := range map[string]any{
+		"/groups/" + id.String():                               nil,
+		"/groups/" + id.String() + "/rules":                    map[string]any{"rules": []any{nil}},
+		"/groups/" + id.String() + "/rules/" + ruleID.String(): nil,
+		"/subscriptions":                                       map[string]any{"subscriptions": []any{map[string]any{"url": "https://example.org", "rules": []any{nil}}}},
+	} {
+		w = request(path, body)
+		if w.Code != http.StatusBadRequest || a.UserGroups()[0].Model().Rules[0] != updated {
+			t.Fatalf("invalid input to %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
 	wrong := intID.ID{9}
 	w = request("/groups/"+id.String(), types.GroupReq{ID: &wrong, Name: "bad"})
 	if w.Code != http.StatusBadRequest || a.UserGroups()[0].Model().Name != "old" {
 		t.Fatal("invalid edit changed existing group")
 	}
-	w = request("/groups", types.GroupsReq{Groups: &[]types.GroupReq{{ID: &id, Name: "first"}, {ID: &id, Name: "duplicate"}}})
+	w = request("/groups", types.GroupsReq{Groups: &[]*types.GroupReq{{ID: &id, Name: "first"}, {ID: &id, Name: "duplicate"}}})
 	if w.Code != http.StatusBadRequest || len(a.UserGroups()) != 1 || a.UserGroups()[0].Model().Name != "old" {
 		t.Fatal("invalid bulk edit replaced groups")
 	}

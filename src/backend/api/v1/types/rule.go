@@ -5,7 +5,7 @@ import (
 )
 
 type RulesReq struct {
-	Rules *[]RuleReq `json:"rules"`
+	Rules *[]*RuleReq `json:"rules"`
 }
 
 type RulesRes struct {

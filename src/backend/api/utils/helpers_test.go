@@ -10,7 +10,7 @@ import (
 )
 
 func TestReadJSONRequiresOneCompleteValue(t *testing.T) {
-	for _, body := range []string{`{} {}`, `{} garbage`, `{"value":`, `{"value":"x"} {`} {
+	for _, body := range []string{"null", `{} {}`, `{} garbage`, `{"value":`, `{"value":"x"} {`} {
 		_, err := ReadJson[map[string]any](httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
 		if err == nil {
 			t.Fatalf("accepted invalid body %q", body)

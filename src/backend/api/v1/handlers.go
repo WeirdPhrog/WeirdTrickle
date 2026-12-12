@@ -171,11 +171,15 @@ func (h *Handler) PutGroups(w http.ResponseWriter, r *http.Request) {
 	newGroups := make([]*models.Group, len(*req.Groups))
 	ids := make(map[intID.ID]bool)
 	for i, req := range *req.Groups {
+		if req == nil {
+			utils.WriteError(w, http.StatusBadRequest, "null group")
+			return
+		}
 		var previous *models.Group
 		if req.ID != nil {
 			previous = existing[*req.ID]
 		}
-		group, err := GroupFromReq(req, previous)
+		group, err := GroupFromReq(*req, previous)
 		if err != nil {
 			utils.WriteError(w, http.StatusBadRequest, err.Error())
 			return
@@ -356,13 +360,17 @@ func (h *Handler) PutRules(w http.ResponseWriter, r *http.Request) {
 	existingIDs := indexRuleIDs(updated.Rules)
 	newRules := make([]*models.Rule, len(*req.Rules))
 	for i, rr := range *req.Rules {
+		if rr == nil {
+			utils.WriteError(w, http.StatusBadRequest, "null rule")
+			return
+		}
 		if rr.ID != nil {
 			if _, found := existingIDs[*rr.ID]; !found {
 				utils.WriteError(w, http.StatusNotFound, "rule not found")
 				return
 			}
 		}
-		newRules[i], err = ruleFromReq(rr, existingIDs)
+		newRules[i], err = ruleFromReq(*rr, existingIDs)
 		if err != nil {
 			utils.WriteError(w, http.StatusBadRequest, err.Error())
 			return

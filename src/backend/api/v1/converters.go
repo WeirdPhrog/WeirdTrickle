@@ -38,7 +38,10 @@ func GroupFromReq(req types.GroupReq, existing *models.Group) (*models.Group, er
 		existingIDs := indexRuleIDs(group.Rules)
 		newRules := make([]*models.Rule, len(*req.Rules))
 		for i, ruleReq := range *req.Rules {
-			r, err := ruleFromReq(ruleReq, existingIDs)
+			if ruleReq == nil {
+				return nil, fmt.Errorf("null rule")
+			}
+			r, err := ruleFromReq(*ruleReq, existingIDs)
 			if err != nil {
 				return nil, err
 			}

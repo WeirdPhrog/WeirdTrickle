@@ -29,8 +29,13 @@ func WriteError(w http.ResponseWriter, httpCode int, e string) {
 func ReadJson[T any](r *http.Request) (T, error) {
 	var req T
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxJSONBody))
-	if err := decoder.Decode(&req); err != nil {
+	// Decode through a pointer so JSON null cannot become a zero-value edit.
+	target := &req
+	if err := decoder.Decode(&target); err != nil {
 		return req, fmt.Errorf("failed to parse request: %w", err)
+	}
+	if target == nil {
+		return req, fmt.Errorf("expected a JSON object")
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {

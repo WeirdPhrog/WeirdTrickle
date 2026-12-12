@@ -54,7 +54,10 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 		existingIDs := indexSubscriptionRuleIDs(existingRules)
 		newRules := make([]*models.SubscriptionRule, len(*req.Rules))
 		for i, ruleReq := range *req.Rules {
-			r, err := subscriptionRuleFromReq(ruleReq, existingIDs)
+			if ruleReq == nil {
+				return nil, fmt.Errorf("null rule")
+			}
+			r, err := subscriptionRuleFromReq(*ruleReq, existingIDs)
 			if err != nil {
 				return nil, err
 			}
