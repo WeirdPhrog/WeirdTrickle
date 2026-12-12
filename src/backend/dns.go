@@ -292,7 +292,11 @@ func (a *App) processAAAARecord(record dns.AAAA, idStr, client, network string) 
 func (a *App) processDNSAddress(header dns.RR_Header, ip net.IP, idStr, client, network string) error {
 	name := trimFQDN(header.Name)
 	ttl := routingTTL(header.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL)
-	a.recordsCache.AddAddress(name, ip, ttl)
+	if header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB {
+		a.recordsCache.AddHint(name, ip, ttl)
+	} else {
+		a.recordsCache.AddAddress(name, ip, ttl)
+	}
 	if event := log.Debug(); event.Enabled() {
 		event.Str("id", idStr).Str("name", name).Str("address", ip.String()).
 			Str("clientAddr", client).Str("network", network).Msg("processing DNS address")

@@ -46,15 +46,11 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 
 	// Удаляем старый reverse alias если был
 	if oldAlias, ok := r.aliases[domainName]; ok {
-		if oldAlias.Alias == alias && oldAlias.Deadline.After(deadline) {
-			deadline = oldAlias.Deadline
-		}
-		if oldAlias.Alias != alias && time.Now().Before(oldAlias.Deadline) {
-			// Keep already returned IPs until their original deadlines, but
-			// stop following future changes at the previous target.
-			for _, addr := range r.addressesLocked(oldAlias.Alias) {
-				r.addAddressLocked(domainName, addr.Address, addr.Deadline)
+		if oldAlias.Alias == alias && time.Now().Before(oldAlias.Deadline) {
+			if deadline.After(oldAlias.Deadline) {
+				oldAlias.Deadline = deadline
 			}
+			return
 		}
 		r.removeReverseAlias(oldAlias.Alias, domainName)
 	}
@@ -66,6 +62,12 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 
 	// Добавляем reverse alias
 	r.reverseAliases[alias] = append(r.reverseAliases[alias], domainName)
+	if ttl > 0 {
+		// The target may have been cached before its CNAME arrived.
+		for _, addr := range r.addressesLocked(alias) {
+			r.rememberAddressLocked(domainName, addr.Address, addr.Deadline)
+		}
+	}
 }
 
 func (r *Records) removeReverseAlias(alias, domainName string) {
@@ -84,11 +86,36 @@ func (r *Records) removeReverseAlias(alias, domainName string) {
 }
 
 func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
-	domainName = strings.ToLower(domainName)
+	r.recordAddress(domainName, addr, ttl, true)
+}
+
+// A service hint can coexist with a CNAME. Only a direct A/AAAA replaces it.
+func (r *Records) AddHint(domainName string, addr net.IP, ttl uint32) {
+	r.recordAddress(domainName, addr, ttl, false)
+}
+
+func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct bool) {
+	name = strings.ToLower(name)
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	r.addAddressLocked(domainName, addr, time.Now().Add(time.Duration(ttl)*time.Second))
+	if a := r.aliases[name]; direct && a != nil {
+		r.removeReverseAlias(a.Alias, name)
+		delete(r.aliases, name)
+	}
+	r.rememberAddressLocked(name, addr, time.Now().Add(time.Duration(ttl)*time.Second))
+}
+
+// Retain each issued IP with its own deadline. Once a CNAME expires or
+// changes, its former target must neither add new IPs nor extend old ones.
+func (r *Records) rememberAddressLocked(name string, addr net.IP, deadline time.Time) {
+	r.addAddressLocked(name, addr, deadline)
+	if len(r.reverseAliases[name]) == 0 {
+		return
+	}
+	for _, owner := range r.aliasesLocked(name, false)[1:] {
+		r.addAddressLocked(owner, addr, deadline)
+	}
 }
 
 func (r *Records) addAddressLocked(domainName string, addr net.IP, deadline time.Time) {
@@ -138,15 +165,17 @@ func (r *Records) GetAliases(domainName string) []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
+	return r.aliasesLocked(domainName, true)
+}
+
+func (r *Records) aliasesLocked(domainName string, includeBindings bool) []string {
 	result := []string{domainName}
-	queue := []string{domainName}
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
 	now := time.Now()
 
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
+	for i := 0; i < len(result); i++ {
+		current := result[i]
 
 		for _, pointing := range r.reverseAliases[current] {
 			if alias := r.aliases[pointing]; alias == nil || !now.Before(alias.Deadline) {
@@ -157,7 +186,9 @@ func (r *Records) GetAliases(domainName string) []string {
 			}
 			seen[pointing] = struct{}{}
 			result = append(result, pointing)
-			queue = append(queue, pointing)
+		}
+		if !includeBindings {
+			continue
 		}
 		for owner, deadline := range r.reverseBindings[current] {
 			if !now.Before(deadline) {
@@ -166,7 +197,6 @@ func (r *Records) GetAliases(domainName string) []string {
 			if _, ok := seen[owner]; !ok {
 				seen[owner] = struct{}{}
 				result = append(result, owner)
-				queue = append(queue, owner)
 			}
 		}
 	}
@@ -188,6 +218,7 @@ func (r *Records) addressesLocked(domainName string) []*Address {
 
 	queue := []string{domainName}
 	var result []*Address
+	byIP := make(map[string]*Address)
 	for len(queue) > 0 {
 		domainName, queue = queue[0], queue[1:]
 		for target, deadline := range r.bindings[domainName] {
@@ -200,12 +231,20 @@ func (r *Records) addressesLocked(domainName string) []*Address {
 		// switches to a CNAME. Walk both paths, including chained aliases.
 		for _, addr := range r.addresses[domainName] {
 			if now.Before(addr.Deadline) {
-				result = append(result, &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline})
+				if prior := byIP[string(addr.Address)]; prior != nil {
+					if addr.Deadline.After(prior.Deadline) {
+						prior.Deadline = addr.Deadline
+					}
+					continue
+				}
+				copy := &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline}
+				byIP[string(addr.Address)] = copy
+				result = append(result, copy)
 			}
 		}
 
 		alias, ok := r.aliases[domainName]
-		if !ok || now.After(alias.Deadline) {
+		if !ok || !now.Before(alias.Deadline) {
 			continue
 		}
 
@@ -270,7 +309,7 @@ func (r *Records) cleanupRecords() {
 
 	// Очистка алиасов
 	for name, alias := range r.aliases {
-		if now.After(alias.Deadline) {
+		if !now.Before(alias.Deadline) {
 			r.removeReverseAlias(alias.Alias, name)
 			delete(r.aliases, name)
 		}

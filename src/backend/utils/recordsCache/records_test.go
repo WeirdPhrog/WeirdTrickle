@@ -5,6 +5,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -360,4 +361,63 @@ func TestGetAliasesUnknownDomain(t *testing.T) {
 	if len(aliases) != 1 || aliases[0] != "unknown.com" {
 		t.Fatal("unknown domain should return only itself")
 	}
+}
+
+func TestDirectAnswerStopsLearningOldCNAMETarget(t *testing.T) {
+	r := New()
+	r.AddAlias("app.example", "old.cdn.example", 3601)
+	first := net.IP{192, 0, 2, 1}
+	r.AddAddress("old.cdn.example", first, 7200)
+	r.AddAddress("app.example", net.IP{192, 0, 2, 2}, 3660)
+	r.AddAddress("old.cdn.example", net.IP{192, 0, 2, 3}, 3660)
+	got := r.GetAddresses("app.example")
+	if slices.Contains(r.GetAliases("old.cdn.example"), "app.example") {
+		t.Error("new answers for former CNAME target are still routed for owner")
+	}
+	if len(got) != 2 || !slices.ContainsFunc(got, func(a *Address) bool { return a.Address.Equal(first) }) {
+		t.Errorf("expected only the two addresses already issued for app.example, got %v", got)
+	}
+}
+
+func TestIssuedAddressOutlivesShorterCNAME(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := New()
+		first := net.IP{192, 0, 2, 1}
+		r.AddAlias("app.example", "old.cdn.example", 3610)
+		r.AddAddress("old.cdn.example", first, 10800)
+		received := r.GetAddresses("app.example")
+		if len(received) != 1 || !received[0].Address.Equal(first) {
+			t.Fatal("expected initial A record")
+		}
+
+		time.Sleep(3611 * time.Second)
+		r.cleanupRecords()
+		r.AddAlias("app.example", "new.cdn.example", 3660)
+		r.AddAddress("new.cdn.example", net.IP{192, 0, 2, 2}, 3660)
+		r.AddAddress("old.cdn.example", net.IP{192, 0, 2, 3}, 3660)
+		got := r.GetAddresses("app.example")
+		if len(got) != 2 || !slices.ContainsFunc(got, func(a *Address) bool {
+			return a.Address.Equal(first) && a.Deadline.Equal(received[0].Deadline)
+		}) {
+			t.Fatalf("rebuilding an unchanged domain lost the live A record: %v", got)
+		}
+	})
+}
+
+func TestExpiredCNAMEStopsLearningBeforeCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := New()
+		r.AddAddress("target", net.IP{192, 0, 2, 1}, 90)
+		r.AddAlias("app", "middle", 1)
+		r.AddAlias("middle", "target", 10)
+		time.Sleep(time.Second)
+		r.AddAddress("target", net.IP{192, 0, 2, 2}, 120)
+		if len(r.GetAddresses("app")) != 1 || len(r.GetAddresses("middle")) != 2 {
+			t.Fatal("expired owner followed new target data, or lost its old address")
+		}
+		time.Sleep(89 * time.Second)
+		if len(r.GetAddresses("app")) != 0 {
+			t.Fatal("old address survived its TTL")
+		}
+	})
 }

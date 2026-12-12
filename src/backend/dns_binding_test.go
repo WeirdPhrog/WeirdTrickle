@@ -73,3 +73,24 @@ func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {
 		t.Fatal("out-of-order CNAME chain lost its address")
 	}
 }
+
+func TestHintsDoNotDetachCNAME(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+	for _, text := range []string{
+		"app.example. 60 IN CNAME edge.example.",
+		"app.example. 30 IN HTTPS 1 . ipv4hint=192.0.2.1",
+		"app.example. 30 IN SVCB 1 . ipv6hint=2001:db8::1",
+		"edge.example. 60 IN A 192.0.2.2",
+	} {
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(a.recordsCache.GetAddresses("app.example")) != 3 {
+		t.Fatal("hint detached the CNAME or lost a target")
+	}
+}
