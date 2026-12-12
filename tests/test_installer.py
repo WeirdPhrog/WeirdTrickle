@@ -62,7 +62,10 @@ elif name == 'opkg':
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('package defaults\n')
         if os.environ.get('FAKE_PARTIAL_INSTALL_FAIL'): sys.exit(1)
-    elif command != 'update':
+    elif command == 'update':
+        if os.environ.get('FAKE_EDIT_DURING_UPDATE'):
+            (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+    else:
         raise SystemExit('Unexpected opkg command: ' + command)
 elif name == 'S99magitrickle':
     pass
@@ -152,6 +155,15 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('arch mipsel-3.4_kn 250', (self.opt / 'etc/opkg/magitrickle-fork.conf').read_text())
         self.assertIn('S99magitrickle check', calls)
 
+    def test_edit_during_index_update_survives_install(self):
+        config = self.existing_config()
+        self.env['FAKE_EDIT_DURING_UPDATE'] = '1'
+        self.run_installer()
+        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+        backup, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
+        with tarfile.open(backup) as archive:
+            self.assertEqual(archive.extractfile('var/lib/magitrickle/config.yaml').read(), config.read_bytes())
+
     def test_update_backs_up_and_preserves_config(self):
         config = self.existing_config()
         before = config.read_bytes()
@@ -216,7 +228,7 @@ class InstallerTests(unittest.TestCase):
         self.existing_config()
         old = self.seed_backups(2)
         self.executable(self.opt / 'bin/tar', '#!/bin/sh\nprintf partial > "$2"\nexit 1\n')
-        self.assertNotIn('opkg update', self.run_installer(success=False))
+        self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
         self.assertEqual(set(old[0].parent.iterdir()), set(old))
         self.assertEqual([path.read_bytes() for path in old], [b'previous backup 0', b'previous backup 1'])
         self.assertFalse((self.root / 'magitrickle-update.lock').exists())
@@ -225,7 +237,7 @@ class InstallerTests(unittest.TestCase):
         self.existing_config()
         old = self.seed_backups(2)
         self.executable(self.opt / 'bin/mv', '#!/bin/sh\nexit 1\n')
-        self.assertNotIn('opkg update', self.run_installer(success=False))
+        self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
         self.assertEqual(set(old[0].parent.iterdir()), set(old))
 
     def test_failed_install_retains_new_backup_with_two_archive_limit(self):

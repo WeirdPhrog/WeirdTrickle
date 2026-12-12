@@ -142,7 +142,11 @@ main() {
     printf '%s  %s\n' "$checksum" "$package" > "$mt_tmp/checksum"
     (cd "$mt_tmp" && sha256sum -c checksum) || die 'Package checksum mismatch; nothing installed.'
 
-    # Back up state before invoking opkg. Conffiles also preserve config.yaml.
+    mkdir -p /opt/etc/opkg
+    printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
+    "$opkg" update
+
+    # Capture edits made while opkg was refreshing its package indexes.
     set --
     [ ! -d /opt/var/lib/magitrickle ] || set -- "$@" var/lib/magitrickle
     [ ! -d /opt/etc/magitrickle ] || set -- "$@" etc/magitrickle
@@ -158,9 +162,6 @@ main() {
     if [ -f /opt/var/lib/magitrickle/config.yaml ]; then
         cp -p /opt/var/lib/magitrickle/config.yaml "$mt_tmp/config.yaml"
     fi
-    mkdir -p /opt/etc/opkg
-    printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
-    "$opkg" update
     # Prevent a general opkg upgrade from replacing WeirdTrickle with the original MagiTrickle.
     if [ -n "$installed" ]; then "$opkg" flag ok magitrickle; fi
     set -- --force-downgrade
