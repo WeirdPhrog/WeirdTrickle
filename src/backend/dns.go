@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -86,29 +87,30 @@ func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
 
 // dnsRequestHook обрабатывает входящие DNS-запросы
 func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string) (*dns.Msg, *dns.Msg, error) {
-	var clientAddrStr string
-	if clientAddr != nil {
-		clientAddrStr = clientAddr.String()
-	}
-	idStr := formatID(reqMsg.Id)
+	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
+		var clientAddrStr string
+		if clientAddr != nil {
+			clientAddrStr = clientAddr.String()
+		}
+		idStr := formatID(reqMsg.Id)
 
-	log.Debug().
-		Str("id", idStr).
-		Str("clientAddr", clientAddrStr).
-		Str("network", network).
-		Msg("request received")
-
-	for _, q := range reqMsg.Question {
 		log.Debug().
 			Str("id", idStr).
-			Str("name", q.Name).
-			Int("qtype", int(q.Qtype)).
-			Int("qclass", int(q.Qclass)).
 			Str("clientAddr", clientAddrStr).
 			Str("network", network).
-			Msg("requested record")
-	}
+			Msg("request received")
 
+		for _, q := range reqMsg.Question {
+			log.Debug().
+				Str("id", idStr).
+				Str("name", q.Name).
+				Int("qtype", int(q.Qtype)).
+				Int("qclass", int(q.Qclass)).
+				Str("clientAddr", clientAddrStr).
+				Str("network", network).
+				Msg("requested record")
+		}
+	}
 	if a.Config().DNSProxy.DisableFakePTR {
 		return nil, nil, nil
 	}
@@ -223,10 +225,12 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 	if msg.Rcode != dns.RcodeSuccess {
 		return nil
 	}
-	idStr := formatID(msg.Id)
-	client := ""
-	if clientAddr != nil {
-		client = clientAddr.String()
+	var idStr, client string
+	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
+		idStr = formatID(msg.Id)
+		if clientAddr != nil {
+			client = clientAddr.String()
+		}
 	}
 	records := append(append([]dns.RR(nil), msg.Answer...), msg.Extra...)
 	// Learn the whole alias graph before any addresses, regardless of RR order.
@@ -289,8 +293,10 @@ func (a *App) processDNSAddress(header dns.RR_Header, ip net.IP, idStr, client, 
 	name := trimFQDN(header.Name)
 	ttl := routingTTL(header.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL)
 	a.recordsCache.AddAddress(name, ip, ttl)
-	log.Debug().Str("id", idStr).Str("name", name).Str("address", ip.String()).
-		Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
+	if event := log.Debug(); event.Enabled() {
+		event.Str("id", idStr).Str("name", name).Str("address", ip.String()).
+			Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
+	}
 	return a.routeDNSAddress(a.recordsCache.GetAliases(name), ip, ttl)
 }
 
@@ -312,7 +318,7 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 		matched, err := group.addDNSAddress(names, ip, ttl)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
-		} else if matched {
+		} else if matched && zerolog.GlobalLevel() <= zerolog.DebugLevel {
 			log.Debug().Str("address", ip.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}

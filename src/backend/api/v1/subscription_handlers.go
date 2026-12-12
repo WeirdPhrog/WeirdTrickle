@@ -143,6 +143,8 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// The scheduler can update sub as soon as the app accepts it.
+	created := RespFromSubscription(sub, true)
 	revision, err := h.app.AddSubscriptionIfCurrent(sub, r.URL.Query().Get("revision"))
 	if err != nil {
 		writeListError(w, err)
@@ -151,7 +153,7 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 	if !h.saveIfRequested(w, r, true) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, types.SubscriptionCreatedRes{Status: "ok", Revision: revision, Subscription: RespFromSubscription(sub, true)})
+	utils.WriteJson(w, http.StatusOK, types.SubscriptionCreatedRes{Status: "ok", Revision: revision, Subscription: created})
 }
 
 // SyncSubscription

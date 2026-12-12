@@ -233,3 +233,38 @@ func TestSyncSubscriptionByIDUsesOverrideURLAndPersistsURL(t *testing.T) {
 		}
 	})
 }
+
+func TestAutoRefreshPublishesRevisionWithRules(t *testing.T) {
+	sub := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://example.test", Interval: 60}
+	a := &App{subscriptionRevision: "initial", subscriptions: []*models.Subscription{sub},
+		subscriptionFetch: func(context.Context, string, string) (string, error) { return "fresh.example", nil },
+		configLoadErr:     errors.New("test: skip writing configuration")}
+	now := time.Unix(1800000000, 0)
+	// Hold the save lock so the new list is readable before persistence.
+	a.configFileMu.Lock()
+	done := make(chan error, 1)
+	go func() { _, err := a.SyncDueSubscriptions(now); done <- err }()
+	var revision string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ready := false
+		revision = a.WithSubscriptions(func(subs []*models.Subscription) { ready = len(subs[0].Rules) == 1 })
+		if ready {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	a.configFileMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if revision == "" || revision == "initial" {
+		t.Fatal("new rules became visible under old revision")
+	}
+	if _, err := a.ReplaceSubscriptionsIfCurrent(nil, "initial"); !errors.Is(err, app.ErrListChanged) {
+		t.Fatalf("stale edit: %v", err)
+	}
+	if changed, err := a.SyncDueSubscriptions(now.Add(time.Minute)); err != nil || changed || a.subscriptionRevision != revision {
+		t.Fatal("unchanged feed should not invalidate edits")
+	}
+}

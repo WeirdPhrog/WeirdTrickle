@@ -328,12 +328,12 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 	for _, p := range plans {
 		delete(a.subscriptionRetries, p.id)
 	}
+	a.subscriptionRevision = rand.Text()
 	a.stateMu.Unlock()
 
 	if err := a.SaveConfig(); err != nil {
 		log.Error().Err(err).Msg("failed to save config file")
 	}
-	a.subscriptionRevision = rand.Text()
 	return true, nil
 }
 

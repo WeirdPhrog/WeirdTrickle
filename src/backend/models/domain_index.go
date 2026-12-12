@@ -1,8 +1,6 @@
 package models
 
-import (
-	"strings"
-)
+import "strings"
 
 // DomainIndex is immutable after construction. A namespace also covers the
 // exact name, so it wins when both kinds of rule use the same key.
