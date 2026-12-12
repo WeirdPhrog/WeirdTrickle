@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,7 +10,7 @@ import (
 )
 
 func TestParseRulesNormalizesPlainDomainLists(t *testing.T) {
-	list := "\ufeffExample.COM. # comment, not-a-rule\r\n.ua\rпример.рф\n192.0.2.0/24,2001:db8::/32\n*.EXAMPLE.org\nexample.com\n# comment\n"
+	list := "\ufeffExample.COM. # comment, not-a-rule\r\n.ua\rпример.рф\n192.0.2.0/24,2001:db8::/32\n*.EXAMPLE.org\nexample.com\n::ffff:192.0.2.1,::FFFF:192.0.2.1\n192.0.2.0/24\n# comment\n"
 	want := []struct{ pattern, kind string }{
 		{"example.com", models.RuleTypeNamespace},
 		{"ua", models.RuleTypeNamespace},
@@ -17,6 +18,7 @@ func TestParseRulesNormalizesPlainDomainLists(t *testing.T) {
 		{"192.0.2.0/24", models.RuleTypeSubnet},
 		{"2001:db8::/32", models.RuleTypeSubnet6},
 		{"*.example.org", models.RuleTypeWildcard},
+		{"::ffff:192.0.2.1", models.RuleTypeSubnet6},
 	}
 	rules := ParseRules(list)
 	if len(rules) != len(want) {
@@ -198,5 +200,26 @@ func TestIdenticalSubscriptionPatternsWithOppositeOverrides(t *testing.T) {
 	next, changed, err := PlanRefresh(existing, "example.com")
 	if err == nil || changed || next != nil {
 		t.Fatalf("opposing overrides silently resolved: changed=%v, next=%v, err=%v", changed, next, err)
+	}
+}
+
+func BenchmarkParseRules(b *testing.B) {
+	for _, tc := range []struct{ name, format string }{
+		{"IPv4", "10.%d.%d.0/24\n"},
+		{"Domains", "site%d.zone%d.example\n"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var input strings.Builder
+			for i := 0; i < 1<<16; i++ {
+				fmt.Fprintf(&input, tc.format, i>>8, i&255)
+			}
+			list := input.String()
+			b.ReportAllocs()
+			for b.Loop() {
+				if len(ParseRules(list)) != 1<<16 {
+					b.Fatal("unexpected rule count")
+				}
+			}
+		})
 	}
 }

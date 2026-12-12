@@ -24,7 +24,7 @@ func isValidWildcard(pattern string) bool {
 	return wildcardCharRe.MatchString(pattern)
 }
 
-func isValidDomain(pattern string) bool {
+func isValidNamespace(pattern string) bool {
 	if pattern == "" {
 		return false
 	}
@@ -35,20 +35,6 @@ func isValidDomain(pattern string) bool {
 		return false
 	}
 	return domainCharRe.MatchString(pattern)
-}
-
-func isValidNamespace(pattern string) bool {
-	return isValidDomain(pattern)
-}
-
-func isValidSubnet(pattern string) bool {
-	addr, ok := parseSubnetAddress(pattern)
-	return ok && addr.Is4()
-}
-
-func isValidSubnet6(pattern string) bool {
-	addr, ok := parseSubnetAddress(pattern)
-	return ok && addr.Is6()
 }
 
 func parseSubnetAddress(pattern string) (netip.Addr, bool) {

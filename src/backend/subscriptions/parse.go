@@ -29,17 +29,15 @@ func ParseRules(list string) []*models.SubscriptionRule {
 				continue
 			}
 
-			ruleType := detectSubscriptionRuleType(pattern)
-			key := ruleType + "|" + pattern
-			if _, exists := seenRules[key]; exists {
+			if _, exists := seenRules[pattern]; exists {
 				continue
 			}
-			seenRules[key] = struct{}{}
+			seenRules[pattern] = struct{}{}
 
 			rules = append(rules, &models.SubscriptionRule{
 				ID:     nextUniqueRuleID(usedRuleIDs),
 				Rule:   pattern,
-				Type:   ruleType,
+				Type:   detectSubscriptionRuleType(pattern),
 				Enable: true,
 			})
 		}
@@ -51,13 +49,13 @@ func ParseRules(list string) []*models.SubscriptionRule {
 func normalizeSubscriptionRule(pattern string) string {
 	pattern = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pattern), "\ufeff"))
 	original := pattern
-	domainNotation := !strings.ContainsAny(pattern, "*?") && (strings.HasPrefix(pattern, ".") || strings.HasSuffix(pattern, "."))
 	// A leading dot denotes a namespace in plain domain lists. Do not strip
 	// it from wildcard/unsupported expressions and change their meaning.
 	if !strings.ContainsAny(pattern, "*?") {
 		pattern = strings.TrimPrefix(pattern, ".")
 		pattern = strings.TrimSuffix(pattern, ".")
 	}
+	domainNotation := pattern != original
 	for i := 0; i < len(pattern); i++ {
 		if pattern[i] >= utf8.RuneSelf {
 			ascii, err := idna.Lookup.ToASCII(pattern)
@@ -70,11 +68,11 @@ func normalizeSubscriptionRule(pattern string) string {
 	}
 	// Domain notation must not turn malformed IP/CIDR input into a network
 	// routing rule, or reinterpret an ambiguous numeric domain as an IP.
-	if domainNotation && (!isValidNamespace(pattern) || isValidSubnet(pattern)) {
-		return original
-	}
-	if pattern != original && detectSubscriptionRuleType(pattern) == "" {
-		return original
+	if pattern != original {
+		kind := detectSubscriptionRuleType(pattern)
+		if kind == "" || (domainNotation && kind != models.RuleTypeNamespace) {
+			return original
+		}
 	}
 	return strings.ToLower(pattern)
 }
@@ -206,24 +204,21 @@ func sameRules(left, right []*models.SubscriptionRule) bool {
 func detectSubscriptionRuleType(pattern string) string {
 	p := strings.TrimSpace(pattern)
 
-	if isValidSubnet6(p) {
-		return "subnet6"
-	}
-	if isValidSubnet(p) {
-		return "subnet"
+	if addr, ok := parseSubnetAddress(p); ok {
+		if addr.Is4() {
+			return models.RuleTypeSubnet
+		}
+		return models.RuleTypeSubnet6
 	}
 	// Do not silently convert a mistyped IPv4 host into a domain.
 	if strings.Count(p, ".") == 3 && strings.Trim(p, "0123456789.") == "" {
 		return ""
 	}
 	if isValidNamespace(p) {
-		return "namespace"
-	}
-	if isValidDomain(p) {
-		return "domain"
+		return models.RuleTypeNamespace
 	}
 	if isValidWildcard(p) {
-		return "wildcard"
+		return models.RuleTypeWildcard
 	}
 
 	return ""
@@ -232,7 +227,7 @@ func detectSubscriptionRuleType(pattern string) string {
 func nextUniqueRuleID(used map[[4]byte]struct{}) intID.ID {
 	for {
 		candidate := intID.RandomID()
-		if _, exists := used[candidate]; exists {
+		if _, exists := used[candidate]; exists || candidate.IsZero() {
 			continue
 		}
 		used[candidate] = struct{}{}
