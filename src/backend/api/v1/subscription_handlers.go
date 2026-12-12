@@ -64,9 +64,8 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 	newSubs := make([]*models.Subscription, len(*req.Subscriptions))
 	var buildErr error
 	var buildErrStatus int
-	want := r.URL.Query().Get("revision")
+	want := app.SubscriptionRevision{Value: r.URL.Query().Get("revision"), Scoped: len(*req.Subscriptions) > 0}
 	edits := make(map[intID.ID]bool)
-	requireExact := false
 	revision := h.app.WithSubscriptions(func(subs []*models.Subscription) {
 		existingByID := make(map[intID.ID]*models.Subscription, len(subs))
 		for _, sub := range subs {
@@ -82,11 +81,12 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 			if subReq.ID != nil {
 				existing = existingByID[*subReq.ID]
 			}
+			if subReq.RulesRevision == nil {
+				want.Scoped = false
+			}
 			if existing != nil && (subReq.Rules != nil || subReq.LastUpdate != nil || subReq.URL != existing.URL) {
 				edits[existing.ID] = true
-				if subReq.RulesRevision == nil {
-					requireExact = true // older clients only know the list revision
-				} else if want != "" && *subReq.RulesRevision != existing.RulesRevision {
+				if want.Value != "" && subReq.RulesRevision != nil && *subReq.RulesRevision != existing.RulesRevision {
 					buildErr, buildErrStatus = app.ErrListChanged, http.StatusConflict
 					return
 				}
@@ -100,7 +100,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 			newSubs[i] = sub
 		}
 	})
-	if want != "" && want != revision && (requireExact || app.SubscriptionSettingsRevision(want) != app.SubscriptionSettingsRevision(revision)) {
+	if want.Value != "" && !want.Matches(revision) {
 		writeListError(w, app.ErrListChanged)
 		return
 	}
@@ -112,7 +112,8 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, revision, edits)
+	want.Value = revision
+	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, want, edits)
 	if err != nil {
 		writeListError(w, err)
 		return
@@ -121,6 +122,11 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok", "revision": revision})
+}
+
+func actionRevision(r *http.Request) app.SubscriptionRevision {
+	q := r.URL.Query()
+	return app.SubscriptionRevision{Value: q.Get("revision"), Scoped: q.Get("scoped") == "true"}
 }
 
 // CreateSubscription
@@ -138,6 +144,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 //	@Failure		500		{object}	types.ErrorRes
 //
 // @Param revision query string false "Версия списка из GET"
+// @Param scoped query bool false "Клиент проверяет rulesRevision при сохранении правил"
 //
 //	@Router			/api/v1/subscriptions [post]
 func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +164,7 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	// The scheduler can update sub as soon as the app accepts it.
 	created := RespFromSubscription(sub, true)
-	revision, err := h.app.AddSubscriptionIfCurrent(sub, r.URL.Query().Get("revision"))
+	revision, err := h.app.AddSubscriptionIfCurrent(sub, actionRevision(r))
 	if err != nil {
 		writeListError(w, err)
 		return
@@ -184,6 +191,7 @@ func (h *Handler) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 //	@Failure		502				{object}	types.ErrorRes
 //
 // @Param revision query string false "Версия списка из GET"
+// @Param scoped query bool false "Клиент проверяет rulesRevision при сохранении правил"
 // @Failure 409 {object} types.ErrorRes
 //
 //	@Router			/api/v1/subscriptions/{subscriptionID}/sync [post]
@@ -205,7 +213,7 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, changed, err := h.app.SyncSubscriptionByIDContext(r.Context(), id, time.Now(), req.URL, r.URL.Query().Get("revision"))
+	target, changed, err := h.app.SyncSubscriptionByIDContext(r.Context(), id, time.Now(), req.URL, actionRevision(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, app.ErrListChanged):
@@ -254,6 +262,7 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 //	@Failure		500				{object}	types.ErrorRes
 //
 // @Param revision query string false "Версия списка из GET"
+// @Param scoped query bool false "Клиент проверяет rulesRevision при сохранении правил"
 // @Failure 409 {object} types.ErrorRes
 //
 //	@Router			/api/v1/subscriptions/{subscriptionID} [delete]
@@ -269,7 +278,7 @@ func (h *Handler) DeleteSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	revision, err := h.app.RemoveSubscriptionByID(id, r.URL.Query().Get("revision"))
+	revision, err := h.app.RemoveSubscriptionByID(id, actionRevision(r))
 	if err != nil {
 		writeListError(w, err)
 		return

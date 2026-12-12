@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -263,7 +264,7 @@ func TestAutoRefreshPublishesRevisionWithRules(t *testing.T) {
 	if revision == "" || revision == "initial" {
 		t.Fatal("new rules became visible under old revision")
 	}
-	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{{ID: sub.ID}}, "initial", map[intID.ID]bool{sub.ID: true}); !errors.Is(err, app.ErrListChanged) {
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{{ID: sub.ID}}, app.SubscriptionRevision{Value: "initial", Scoped: true}, map[intID.ID]bool{sub.ID: true}); !errors.Is(err, app.ErrListChanged) {
 		t.Fatalf("stale edit: %v", err)
 	}
 	if changed, err := a.SyncDueSubscriptions(now.Add(time.Minute)); err != nil || changed || a.subscriptionRevision != revision {
@@ -302,6 +303,7 @@ func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, "a.example", "new.example", 1), 409)
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, `"name":"A"`, `"lastUpdate":1`, 1), 409)
 	send(t, a, "PUT", "", "initial", strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 409)
+	send(t, a, "PUT", "", "initial", strings.Replace(draft, `,"rulesRevision":""`, "", 1), 409)
 	send(t, a, "PUT", "", "initial", draft, 200)
 	first := a.subscriptions[0]
 	if a.subscriptions[1].Name != "renamed" || len(first.Rules) != 1 || first.Rules[0].Rule != "fresh.example" || first.LastUpdate != uint32(now.Unix()) || first.LastCheck != first.LastUpdate {
@@ -323,9 +325,14 @@ func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
 	send(t, newApp(t), "PUT", "", "initial", strings.Replace(draft, `"name":"renamed"`, `"rules":[{"rule":"b.example","type":"domain","enable":true}]`, 1), 200)
 	legacy := newApp(t)
 	send(t, legacy, "PUT", "", legacy.subscriptionRevision, strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 200)
-	send(t, newApp(t), "DELETE", "/02000000", "initial", "", 200)
-	send(t, newApp(t), "POST", "/02000000/sync", "initial", "{}", 200)
-	send(t, newApp(t), "POST", "", "initial", `{"name":"C","url":"https://c.example"}`, 200)
+	for _, action := range []struct{ method, path, body string }{
+		{"DELETE", "/02000000", ""},
+		{"POST", "/02000000/sync", "{}"},
+		{"POST", "", `{"name":"C","url":"https://c.example"}`},
+	} {
+		send(t, newApp(t), action.method, action.path, "initial", action.body, 409)
+		send(t, newApp(t), action.method, action.path, "initial&scoped=true", action.body, 200)
+	}
 }
 
 func TestRefreshBetweenSubscriptionReadAndWrite(t *testing.T) {
@@ -333,10 +340,46 @@ func TestRefreshBetweenSubscriptionReadAndWrite(t *testing.T) {
 		Rules: []*models.SubscriptionRule{{Rule: "fresh.example", Type: "domain", Enable: true}}}
 	a := &App{subscriptionRevision: "initial.fresh", subscriptions: []*models.Subscription{live}}
 	draft := &models.Subscription{ID: live.ID, URL: live.URL, Name: "renamed"}
-	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{draft}, "initial", nil); err != nil {
+	expected := app.SubscriptionRevision{Value: "initial"}
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{draft}, expected, nil); !errors.Is(err, app.ErrListChanged) {
+		t.Fatalf("legacy write lost the concurrent refresh: %v", err)
+	}
+	expected.Scoped = true
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{draft}, expected, nil); err != nil {
 		t.Fatal(err)
 	}
 	if draft.RulesRevision != "fresh" || draft.LastCheck != 2 || draft.LastUpdate != 2 || len(draft.Rules) != 1 || draft.Rules[0] != live.Rules[0] {
 		t.Fatalf("lost concurrent update: %#v", draft)
+	}
+}
+
+func TestLegacyMetadataSaveDoesNotAuthorizeStaleRules(t *testing.T) {
+	a := &App{subscriptionRevision: "initial", subscriptions: []*models.Subscription{
+		{ID: intID.ID{1}, Name: "A", Enable: true, Interval: 60, URL: "https://a.example",
+			Rules: []*models.SubscriptionRule{{ID: intID.ID{3}, Type: "namespace", Rule: "old.example", Enable: true}}},
+		{ID: intID.ID{2}, Name: "B", Enable: true, URL: "https://b.example"},
+	}, subscriptionFetch: func(context.Context, string, string) (string, error) { return "fresh.example", nil },
+		configLoadErr: errors.New("test: skip writing configuration")}
+	if changed, err := a.SyncDueSubscriptions(time.Unix(1800000000, 0)); err != nil || !changed {
+		t.Fatalf("refresh: changed=%t, err=%v", changed, err)
+	}
+	put := func(revision, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest("PUT", "/subscriptions?save=false&revision="+revision, strings.NewReader(body)))
+		return w
+	}
+	const draft = `{"subscriptions":[{"id":"01000000","name":"A","url":"https://a.example"},{"id":"02000000","name":"renamed","url":"https://b.example"}]}`
+	w := put("initial", draft)
+	if w.Code == http.StatusConflict {
+		return
+	}
+	var saved struct{ Revision string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.Revision == "" {
+		t.Fatalf("unexpected metadata response: %d %s", w.Code, w.Body.String())
+	}
+	stale := strings.Replace(draft, `"name":"A"`, `"name":"A","rules":[{"id":"03000000","rule":"old.example","type":"namespace","enable":false}]`, 1)
+	w = put(saved.Revision, stale)
+	if w.Code != http.StatusConflict || len(a.subscriptions[0].Rules) != 1 || a.subscriptions[0].Rules[0].Rule != "fresh.example" {
+		t.Fatalf("metadata-only save enabled stale write: %d %s", w.Code, w.Body.String())
 	}
 }

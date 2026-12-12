@@ -167,12 +167,12 @@ func (a *App) WithSubscriptions(fn func([]*models.Subscription)) string {
 	return a.subscriptionRevision
 }
 
-func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string, edits map[intID.ID]bool) (string, error) {
+func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected app.SubscriptionRevision, edits map[intID.ID]bool) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	if app.SubscriptionSettingsRevision(expected) != app.SubscriptionSettingsRevision(a.subscriptionRevision) {
+	if !expected.Matches(a.subscriptionRevision) {
 		return "", app.ErrListChanged
 	}
 	// A refresh can finish between request conversion and taking the write lock.
@@ -215,14 +215,14 @@ func (a *App) setSubscriptionsLocked(next []*models.Subscription) (string, error
 }
 
 // AddSubscriptionIfCurrent adds a new subscription if ID is unique and rebuilds subscription rule sets.
-func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expected string) (string, error) {
+func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expected app.SubscriptionRevision) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 
-	if expected != "" && app.SubscriptionSettingsRevision(expected) != app.SubscriptionSettingsRevision(a.subscriptionRevision) {
+	if expected.Value != "" && !expected.Matches(a.subscriptionRevision) {
 		return "", app.ErrListChanged
 	}
 	for _, sub := range a.subscriptions {
@@ -234,14 +234,14 @@ func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expect
 }
 
 // RemoveSubscriptionByID removes a subscription by ID.
-func (a *App) RemoveSubscriptionByID(id intID.ID, expected string) (string, error) {
+func (a *App) RemoveSubscriptionByID(id intID.ID, expected app.SubscriptionRevision) (string, error) {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 
-	if expected != "" && app.SubscriptionSettingsRevision(expected) != app.SubscriptionSettingsRevision(a.subscriptionRevision) {
+	if expected.Value != "" && !expected.Matches(a.subscriptionRevision) {
 		return "", app.ErrListChanged
 	}
 	for idx, sub := range a.subscriptions {

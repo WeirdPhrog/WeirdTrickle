@@ -113,6 +113,13 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     return subscriptions;
   }
 
+  private actionURL(path: string) {
+    const url = this.versioned(path);
+    return this.revision && this.data.every((sub) => sub.rulesRevision !== undefined)
+      ? url + "&scoped=true"
+      : url;
+  }
+
   performSearch() {
     const query = this.normalizedSearch;
     this.resetForcedVisibility(query);
@@ -197,7 +204,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         rulesRevision?: string;
         lastUpdate: number;
         url?: string;
-      }>(this.versioned(`/subscriptions/${subscription.id}/sync`), { url: normalizedUrl });
+      }>(this.actionURL(`/subscriptions/${subscription.id}/sync`), { url: normalizedUrl });
       this.revision = updated.revision;
 
       this.tracker.acknowledgeUpdate(subscription, {
@@ -228,7 +235,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     overlay.show(t("deleting subscription..."));
     try {
       const saved = await fetcher.delete<{ revision?: string }>(
-        this.versioned(`/subscriptions/${removed.id}`),
+        this.actionURL(`/subscriptions/${removed.id}`),
       );
       this.revision = saved.revision;
       this.data.splice(index, 1);
@@ -262,7 +269,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     overlay.show(t("Adding..."));
     try {
       const saved = await fetcher.post<{ revision?: string; subscription?: Subscription }>(
-        this.versioned("/subscriptions"),
+        this.actionURL("/subscriptions"),
         nextSubscription,
       );
       this.revision = saved.revision;

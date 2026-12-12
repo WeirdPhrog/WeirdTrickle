@@ -9,6 +9,7 @@ const group = {
   rules: [{ id: "11223344", name: "a", rule: "app.example", type: "domain", enable: true }],
 };
 const sub = {
+  rulesRevision: "",
   id: "bb000001",
   name: "original",
   enable: true,
@@ -99,7 +100,9 @@ test("a rename after adding must preserve the order applied by POST", async ({ p
   await page.route(/\/api\/v1\/subscriptions(\?.*)?$/, (route) => {
     const req = route.request();
     if (req.method() === "GET") return route.fallback();
-    revisions.push(new URL(req.url()).searchParams.get("revision"));
+    const params = new URL(req.url()).searchParams;
+    expect(params.get("scoped")).toBe(req.method() === "POST" ? "true" : null);
+    revisions.push(params.get("revision"));
     if (req.method() !== "POST") return route.fallback();
     const subscription = req.postDataJSON();
     saved.push(subscription.id);

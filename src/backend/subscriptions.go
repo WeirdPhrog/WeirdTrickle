@@ -114,13 +114,13 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 	}
 }
 
-func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride, expected string) (app.SubscriptionSyncResult, bool, error) {
+func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string, expected app.SubscriptionRevision) (app.SubscriptionSyncResult, bool, error) {
 	started := time.Now()
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.RLock()
-	if expected != "" && app.SubscriptionSettingsRevision(expected) != app.SubscriptionSettingsRevision(a.subscriptionRevision) {
+	if expected.Value != "" && !expected.Matches(a.subscriptionRevision) {
 		a.stateMu.RUnlock()
 		return app.SubscriptionSyncResult{}, false, app.ErrListChanged
 	}

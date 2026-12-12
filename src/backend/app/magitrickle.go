@@ -27,6 +27,16 @@ func SubscriptionSettingsRevision(revision string) string {
 	return settings
 }
 
+// Scoped clients protect rule edits with a separate revision per subscription.
+type SubscriptionRevision struct {
+	Value  string
+	Scoped bool
+}
+
+func (r SubscriptionRevision) Matches(current string) bool {
+	return r.Value == current || r.Scoped && SubscriptionSettingsRevision(r.Value) == SubscriptionSettingsRevision(current)
+}
+
 type SubscriptionSyncResult struct {
 	RulesRevision string
 	Revision      string
@@ -46,10 +56,10 @@ type Main interface {
 	ReplaceGroupsIfCurrent(groups []*models.Group, expected string) (string, error)
 	RemoveGroupByID(id intID.ID) (bool, error)
 	WithSubscriptions(fn func([]*models.Subscription)) string
-	ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string, edits map[intID.ID]bool) (string, error)
-	AddSubscriptionIfCurrent(subscription *models.Subscription, expected string) (string, error)
-	RemoveSubscriptionByID(id intID.ID, expected string) (string, error)
-	SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride, expected string) (result SubscriptionSyncResult, changed bool, err error)
+	ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected SubscriptionRevision, edits map[intID.ID]bool) (string, error)
+	AddSubscriptionIfCurrent(subscription *models.Subscription, expected SubscriptionRevision) (string, error)
+	RemoveSubscriptionByID(id intID.ID, expected SubscriptionRevision) (string, error)
+	SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string, expected SubscriptionRevision) (result SubscriptionSyncResult, changed bool, err error)
 	FetchSubscriptionList(ctx context.Context, url string) (string, error)
 	SetSubscriptionFetchInterface(name string) error
 	ListInterfaces() ([]models.InterfaceInfo, error)

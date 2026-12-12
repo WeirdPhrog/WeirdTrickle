@@ -15,7 +15,7 @@ func (a *App) ReplaceGroups(groups []*models.Group) error {
 	return err
 }
 func (a *App) AddSubscription(s *models.Subscription) error {
-	_, err := a.AddSubscriptionIfCurrent(s, "")
+	_, err := a.AddSubscriptionIfCurrent(s, app.SubscriptionRevision{})
 	return err
 }
 func (a *App) ReplaceSubscriptions(subs []*models.Subscription) error {
@@ -25,7 +25,7 @@ func (a *App) ReplaceSubscriptions(subs []*models.Subscription) error {
 			edits[s.ID] = true
 		}
 	}
-	_, err := a.ReplaceSubscriptionsIfCurrent(subs, a.subscriptionRevision, edits)
+	_, err := a.ReplaceSubscriptionsIfCurrent(subs, app.SubscriptionRevision{Value: a.subscriptionRevision}, edits)
 	return err
 }
 
@@ -34,7 +34,7 @@ func (a *App) UpdateGroup(model *models.Group) error {
 }
 
 func (a *App) SyncSubscriptionByID(id intID.ID, now time.Time, urlOverride string) (app.SubscriptionSyncResult, bool, error) {
-	return a.SyncSubscriptionByIDContext(context.Background(), id, now, urlOverride, "")
+	return a.SyncSubscriptionByIDContext(context.Background(), id, now, urlOverride, app.SubscriptionRevision{})
 }
 
 func (a *App) SyncDueSubscriptions(now time.Time) (bool, error) {
