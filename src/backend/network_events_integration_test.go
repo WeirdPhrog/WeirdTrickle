@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -50,6 +51,21 @@ func TestRealRuleSetSyncDNSRemapAddresses(t *testing.T) {
 	a.dnsOverrider = nh.PortRemap("DNSOR", 53, 3553, addresses)
 	check(a.dnsOverrider.Enable())
 	defer a.dnsOverrider.Disable()
+
+	// An unrelated netlink event must not queue a writer behind a running
+	// transaction when the normalized LAN address set is unchanged.
+	a.stateMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- a.refreshDNSRemap() }()
+	select {
+	case err := <-done:
+		a.stateMu.Unlock()
+		check(err)
+	case <-time.After(2 * time.Second):
+		a.stateMu.Unlock()
+		<-done
+		t.Fatal("unchanged DNS remap waited for the global lock")
+	}
 	readRules := func(command string) string {
 		t.Helper()
 		out, err := exec.Command(command, "-t", "nat", "-S", "DN_DNSOR").CombinedOutput()

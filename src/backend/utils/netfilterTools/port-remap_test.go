@@ -48,16 +48,26 @@ func TestDNSRemapUpdatesAddressesAndPreservesPreviousOnFailure(t *testing.T) {
 	}
 	v4Before, v6Before := v4.commits, v6.commits
 	// Reordering, duplicate IPs and differing masks do not rebuild rules.
-	if err := r.UpdateAddresses([]netlink.Addr{initial[1], initial[0], initial[0]}); err != nil {
+	same := []netlink.Addr{initial[1], initial[0], initial[0]}
+	if !r.MatchesAddresses(same) {
+		t.Fatal("equivalent addresses require an update")
+	}
+	if err := r.UpdateAddresses(same); err != nil {
 		t.Fatal(err)
 	}
 	if v4.commits != v4Before || v6.commits != v6Before {
 		t.Fatal("unchanged addresses caused commits")
 	}
 	next := []netlink.Addr{initial[0], remapAddr("2001:db8::2")}
+	if r.MatchesAddresses(next) || r.MatchesAddresses(next[:1]) {
+		t.Fatal("changed or removed LAN address was missed")
+	}
 	v6.failNext = true
 	if err := r.UpdateAddresses(next); err == nil {
 		t.Fatal("expected kernel failure")
+	}
+	if !r.MatchesAddresses(initial) || r.MatchesAddresses(next) {
+		t.Fatal("failed commit incorrectly acknowledged new addresses")
 	}
 	if v4.commits != v4Before {
 		t.Fatal("IPv6 change rebuilt healthy IPv4 rules")

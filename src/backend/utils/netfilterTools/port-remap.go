@@ -62,6 +62,17 @@ func sameRemapFamily(previous, next []netlink.Addr, proto iptables.Protocol) boo
 	return slices.Equal(family(previous), family(next))
 }
 
+// MatchesAddresses is a read-only check for the network event loop. Release
+// the remap lock before the caller acquires the routing transaction lock.
+func (r *PortRemap) MatchesAddresses(addresses []netlink.Addr) bool {
+	next := normalizeRemapAddresses(addresses)
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	return slices.EqualFunc(r.addresses, next, func(a, b netlink.Addr) bool {
+		return a.IP.Equal(b.IP)
+	})
+}
+
 // Replace live DNS destinations without unlinking PREROUTING. If either family
 // fails, restore the previous desired rules so later hook commits cannot publish
 // a partially prepared replacement. The event loop retries failed repairs.
