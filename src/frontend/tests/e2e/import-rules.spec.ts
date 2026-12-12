@@ -138,6 +138,21 @@ valid.com`);
     await expect(page.locator(".rule")).toContainText("Wildcard");
   });
 
+  test("pasting rules opens a preview and edits update the submitted values", async ({ page }) => {
+    const dialog = await openImportDialog(page);
+    const input = dialog.locator("textarea");
+    await input.evaluate((node: HTMLTextAreaElement) => {
+      node.value = "old.example";
+      node.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
+    });
+    await expect(dialog.locator(".line-text")).toHaveText("old.example");
+    await dialog.locator(".results-view").click();
+    await input.fill("new.example\nnew.example");
+    await page.keyboard.press("Control+Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(".rule .pattern-input")).toHaveValue("new.example");
+  });
+
   test("auto import ignores comments before splitting on commas", async ({ page }) => {
     const dialog = await openImportDialog(page);
     const input = dialog.locator("textarea");

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import { createEventDispatcher, tick } from "svelte";
   import { slide } from "svelte/transition";
 
@@ -24,7 +23,6 @@
 
   let import_rules_text = $state("");
   let triedSubmit = $state(false);
-  let isParsing = $state(false);
   let isEditing = $state(true);
   let textAreaRef = $state<HTMLTextAreaElement | null>(null);
   let editorHeight = $state(200);
@@ -84,28 +82,30 @@
     });
   }
 
-  type ParsedLine = {
-    text: string;
-    type: string | null;
-    isValid: boolean;
-  };
-
-  let previewLines = $state<ParsedLine[]>([]);
-  let parsedCount = $state(0);
-  let parseRevision = 0;
-  let stats = $state<Record<string, number>>({});
-
   const RULE_TYPE_SELECT = [{ value: "auto", label: "Auto" }, ...RULE_TYPES];
   type RuleTypeValue = (typeof RULE_TYPE_SELECT)[number]["value"];
   let selectedRuleType = $state<RuleTypeValue>("auto");
 
   let isEmpty = $derived(!import_rules_text.trim());
 
-  $effect(() => {
-    const type = selectedRuleType;
-    if (!isEditing && import_rules_text.trim()) {
-      parseRules(true);
+  // Read lazily for preview or submit, never on every keystroke.
+  const parsed = $derived.by(() => {
+    const lines: { text: string; type: string }[] = [];
+    const stats: Record<string, number> = {};
+    // Remove each comment before splitting its line into comma-separated rules.
+    for (const token of import_rules_text.replace(/#[^\r\n]*/g, "").split(/[\r\n,]+/)) {
+      const text = token.trim();
+      if (!text) continue;
+      const type =
+        selectedRuleType === "auto"
+          ? detectRuleType(text)
+          : VALIDATOR_MAP[selectedRuleType]?.(text)
+            ? selectedRuleType
+            : "INVALID";
+      lines.push({ text, type });
+      stats[type] = (stats[type] ?? 0) + 1;
     }
+    return { lines, stats };
   });
 
   $effect(() => {
@@ -138,70 +138,14 @@
     }
   }
 
-  function detectRuleType(pattern: string): keyof typeof VALIDATOR_MAP | null {
-    const p = pattern.trim();
+  function detectRuleType(p: string): string {
     if (isValidSubnet6(p)) return "subnet6";
     if (isValidSubnet(p)) return "subnet";
     // Match the subscription parser. A malformed IPv4 host isn't a namespace.
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(p)) return null;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(p)) return "INVALID";
     if (isValidNamespace(p)) return "namespace";
     if (isValidWildcard(p)) return "wildcard";
-    return null;
-  }
-
-  function getParsedData(text: string, ruleType: RuleTypeValue): ParsedLine[] {
-    // Strip the entire comment before splitting a line into rules.
-    const lines = text.replace(/#[^\r\n]*/g, "").split(/[\r\n,]+/);
-    return lines.map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        return { text: line, type: null, isValid: false };
-      }
-
-      let type: string | null = null;
-      if (ruleType === "auto") {
-        type = detectRuleType(trimmed);
-      } else {
-        const validator = VALIDATOR_MAP[ruleType];
-        if (validator && validator(trimmed)) {
-          type = ruleType;
-        }
-      }
-
-      return {
-        text: line,
-        type: type || "INVALID",
-        isValid: !!type,
-      };
-    });
-  }
-
-  async function parseRules(force = false) {
-    if (!open || (!force && (!import_rules_text.trim() || isParsing))) return;
-
-    const revision = ++parseRevision;
-    const text = import_rules_text;
-    const type = selectedRuleType;
-
-    isParsing = true;
-    isEditing = false;
-
-    await new Promise((r) => setTimeout(r, 400));
-    if (revision !== parseRevision || !open) return;
-    const lines = getParsedData(text, type);
-    previewLines = lines.slice(0, ROWS_LIMIT);
-    parsedCount = lines.length;
-
-    const c: Record<string, number> = {};
-    lines.forEach((l) => {
-      if (l.text.trim() && !l.text.trim().startsWith("#")) {
-        const type = l.type || "INVALID";
-        c[type] = (c[type] || 0) + 1;
-      }
-    });
-    stats = c;
-
-    isParsing = false;
+    return "INVALID";
   }
 
   function submit() {
@@ -209,65 +153,27 @@
     triedSubmit = true;
     if (group_index === null) return;
 
-    // The preview may still be parsing a previous type selection.
-    const currentParsed = getParsedData(import_rules_text, selectedRuleType);
-
     const rules: Rule[] = [];
     const seen = new Set<string>();
-
-    currentParsed.forEach((l) => {
-      const trimmed = l.text.trim();
-      if (l.isValid && l.type && l.type !== "INVALID" && trimmed && !trimmed.startsWith("#")) {
-        const key = `${l.type}|${trimmed}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          rules.push({
-            ...defaultRule(),
-            rule: trimmed,
-            type: l.type as any,
-          });
-        }
-      }
-    });
-
-    if (rules.length === 0) return;
-    finishImport(rules);
-  }
-
-  function finishImport(rules: Rule[]) {
+    for (const { text, type } of parsed.lines) {
+      if (type === "INVALID" || seen.has(text)) continue;
+      seen.add(text);
+      rules.push({ ...defaultRule(), rule: text, type });
+    }
+    if (!rules.length) return;
     dispatch("import", { group_index, rules });
     close();
   }
 
   function close() {
-    parseRevision++;
-    isParsing = false;
     import_rules_text = "";
-    previewLines = [];
-    parsedCount = 0;
-    stats = {};
     triedSubmit = false;
     isEditing = true;
     selectedRuleType = "auto";
     dispatch("close");
   }
 
-  function onPaste() {
-    const revision = parseRevision;
-    setTimeout(() => {
-      if (revision === parseRevision) parseRules();
-    }, 50);
-  }
-
-  function onBlur() {
-    if (import_rules_text.trim()) {
-      parseRules();
-    }
-  }
-
   async function switchToEdit() {
-    parseRevision++;
-    isParsing = false;
     isEditing = true;
     await tick();
     textAreaRef?.focus();
@@ -287,24 +193,26 @@
   <div slot="body" class="dialog-body">
     <div
       class="editor-container"
-      class:parsing={isParsing}
       style={`--editor-height: ${editorHeight}px; --editor-min-height: ${editorMinHeight}px; --editor-max-height: ${editorMaxHeight}px`}
     >
-      {#if isEditing || isParsing}
+      {#if isEditing}
         <textarea
           bind:this={textAreaRef}
           bind:value={import_rules_text}
           placeholder={t("Insert a list of IPs or domains, one per line")}
           class:invalid={triedSubmit && isEmpty}
-          disabled={isParsing}
-          onpaste={onPaste}
-          onblur={onBlur}
+          oninput={(event) => {
+            if (
+              event instanceof InputEvent &&
+              event.inputType === "insertFromPaste" &&
+              event.currentTarget.value.trim()
+            )
+              isEditing = false;
+          }}
+          onblur={() => {
+            if (!isEmpty) isEditing = false;
+          }}
         ></textarea>
-        {#if isParsing}
-          <div class="parsing-overlay">
-            <span class="spin"><LoaderCircle size={30} /></span>
-          </div>
-        {/if}
       {:else}
         <div
           class="results-view"
@@ -313,23 +221,21 @@
           role="button"
           tabindex="0"
         >
-          {#if previewLines.length === 0}
+          {#if parsed.lines.length === 0}
             <div class="empty-state">{t("No rules found")}</div>
           {/if}
-          {#each previewLines as line}
-            <div class="line-row" class:invalid={!line.isValid && line.text.trim().length > 0}>
+          {#each parsed.lines.slice(0, ROWS_LIMIT) as line}
+            <div class="line-row" class:invalid={line.type === "INVALID"}>
               <span class="line-text">{line.text}</span>
-              {#if line.text.trim() && !line.text.trim().startsWith("#")}
-                <span
-                  class="badge"
-                  style="--badge-color: {TYPE_COLORS[line.type || 'INVALID'] || 'var(--text-2)'}"
-                >
-                  {TYPE_LABELS[line.type || "INVALID"] || line.type}
-                </span>
-              {/if}
+              <span
+                class="badge"
+                style="--badge-color: {TYPE_COLORS[line.type] || 'var(--text-2)'}"
+              >
+                {TYPE_LABELS[line.type] || line.type}
+              </span>
             </div>
           {/each}
-          {#if parsedCount > ROWS_LIMIT}
+          {#if parsed.lines.length > ROWS_LIMIT}
             <div class="line-row ellipsis-row">
               <span class="line-text">...</span>
             </div>
@@ -338,9 +244,9 @@
       {/if}
     </div>
 
-    {#if !isEditing && !isParsing && Object.keys(stats).length > 0}
+    {#if !isEditing && parsed.lines.length > 0}
       <div class="counts" transition:slide={{ duration: 160 }}>
-        {#each Object.entries(stats) as [type, count]}
+        {#each Object.entries(parsed.stats) as [type, count]}
           <span
             class="badge count-badge"
             style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
@@ -354,9 +260,7 @@
 
   <div slot="actions" class="rule-type-select">
     <Select options={RULE_TYPE_SELECT} bind:selected={selectedRuleType} />
-    <Button type="submit" onclick={submit} style="color: var(--text); font-size: 1rem;"
-      >{t("Import")}</Button
-    >
+    <Button type="submit" style="color: var(--text); font-size: 1rem;">{t("Import")}</Button>
   </div>
 </GenericDialog>
 
@@ -454,49 +358,6 @@
     font-size: 1.5rem;
     line-height: 1;
     user-select: none;
-  }
-
-  .parsing-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(3px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 0.5rem;
-    color: var(--text);
-    font-weight: 600;
-    animation: pulse 1.5s infinite;
-  }
-
-  .spin {
-    color: var(--accent);
-    display: inline-flex;
-    transform-origin: 50% 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  @keyframes placeholder-fade {
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes pulse {
-    0%,
-    100% {
-      opacity: 0.6;
-    }
-    50% {
-      opacity: 1;
-    }
   }
 
   .badge {

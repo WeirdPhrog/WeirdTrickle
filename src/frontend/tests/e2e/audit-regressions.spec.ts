@@ -208,7 +208,7 @@ test("import immediately after a type change uses the current type", async ({ pa
   await expect(page.locator(".rule .type")).toContainText("Wildcard");
 });
 
-test("closing an import during parsing leaves the next dialog empty", async ({ page }) => {
+test("closing an import preview leaves the next dialog empty", async ({ page }) => {
   await setup(page, [group([])]);
   const importButton = page.locator('[data-value="Import Rule List"] button');
   await importButton.click();
