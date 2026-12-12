@@ -85,7 +85,7 @@ func subscriptionRuleFromReq(ruleReq types.SubscriptionRuleReq, existingIDs map[
 	rule.Type = ruleReq.Type
 	rule.Enable = ruleReq.Enable
 	if rule.Enable {
-		if err := models.ValidateRuleType(rule.Type); err != nil {
+		if err := models.ValidateRule(rule.Type, rule.Rule); err != nil {
 			return nil, err
 		}
 	}

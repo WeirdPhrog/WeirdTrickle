@@ -76,7 +76,7 @@ func TestRefreshRulesPreservesOverridesAcrossNormalization(t *testing.T) {
 
 func TestPlanRefreshRetainsPreviousRulesOnEmptyOrUnsupportedResponse(t *testing.T) {
 	existing := []*models.SubscriptionRule{{ID: intID.ID{1}, Rule: "old.example", Type: models.RuleTypeNamespace, Enable: true}}
-	for _, list := range []string{"", " \r\n\t", "# comment\n# another", "valid.example\nnot a domain"} {
+	for _, list := range []string{"", " \r\n\t", "# comment\n# another", "valid.example\nnot a domain", "203.0.113.999", "203.0.113.1/33"} {
 		refreshed, changed, err := PlanRefresh(existing, list)
 		if err == nil || changed || refreshed != nil || existing[0].Rule != "old.example" {
 			t.Fatalf("invalid refresh %q erased or replaced rules: %+v, %t, %v", list, refreshed, changed, err)

@@ -212,6 +212,10 @@ func detectSubscriptionRuleType(pattern string) string {
 	if isValidSubnet(p) {
 		return "subnet"
 	}
+	// Do not silently convert a mistyped IPv4 host into a domain.
+	if strings.Count(p, ".") == 3 && strings.Trim(p, "0123456789.") == "" {
+		return ""
+	}
 	if isValidNamespace(p) {
 		return "namespace"
 	}

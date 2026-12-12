@@ -3,7 +3,6 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -338,43 +337,19 @@ func (g *RuleSet) syncRules(rules []*models.Rule, domains models.DomainIndex, re
 	return nil
 }
 
-// subnetPrefixes parses a subnet/subnet6 rule with net.ParseCIDR semantics; a
-// plain address is a host route. Rules of the other family are ignored.
 func subnetPrefixes(rule string, ipv6 bool) []netip.Prefix {
-	bits := 32
-	if ipv6 {
-		bits = 128
-	}
-	_, ipNet, err := net.ParseCIDR(rule)
-	if err != nil {
-		ip := net.ParseIP(rule)
-		if ip == nil {
-			return nil
-		}
-		ipNet = &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}
-	}
-	ones, maskBits := ipNet.Mask.Size()
-	if maskBits != bits {
-		return nil
-	}
-	masked := ipNet.IP.Mask(ipNet.Mask)
-	if ipv6 {
-		masked = masked.To16()
-	} else {
-		masked = masked.To4()
-	}
-	addr, ok := netip.AddrFromSlice(masked)
+	prefix, ok := models.SubnetPrefix(rule, ipv6)
 	if !ok {
 		return nil
 	}
-	if ones == 0 {
-		// TODO: Fix (remove dirty hack) after resolving https://github.com/vishvananda/netlink/issues/1091
-		upper := make([]byte, len(masked))
+	if prefix.Bits() == 0 {
+		// Split /0 until https://github.com/vishvananda/netlink/issues/1091 is resolved.
+		upper := prefix.Addr().AsSlice()
 		upper[0] = 0x80
 		upperAddr, _ := netip.AddrFromSlice(upper)
-		return []netip.Prefix{netip.PrefixFrom(addr, 1), netip.PrefixFrom(upperAddr, 1)}
+		return []netip.Prefix{netip.PrefixFrom(prefix.Addr(), 1), netip.PrefixFrom(upperAddr, 1)}
 	}
-	return []netip.Prefix{netip.PrefixFrom(addr, ones)}
+	return []netip.Prefix{prefix}
 }
 
 func retainSubnets(next, old map[netip.Prefix]netfilterTools.IPSetTimeout) {

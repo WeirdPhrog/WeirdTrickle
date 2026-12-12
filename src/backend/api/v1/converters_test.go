@@ -152,3 +152,17 @@ func BenchmarkBulkRuleConversion(b *testing.B) {
 		})
 	}
 }
+
+func TestEnabledSubnetRequiresUsablePrefix(t *testing.T) {
+	for _, raw := range []string{"203.0.113.1/33", "2001:db8::1/64"} {
+		if _, err := RuleFromReq(types.RuleReq{Type: models.RuleTypeSubnet, Enable: true, Rule: raw}, nil); err == nil {
+			t.Errorf("accepted unusable IPv4 rule %q", raw)
+		}
+		if _, err := subscriptionRuleFromReq(types.SubscriptionRuleReq{Type: "subnet", Rule: raw, Enable: true}, nil); err == nil {
+			t.Errorf("accepted unusable subscription subnet %q", raw)
+		}
+		if _, err := RuleFromReq(types.RuleReq{Type: "subnet", Rule: raw}, nil); err != nil {
+			t.Errorf("disabled subnet blocked save: %v", err)
+		}
+	}
+}

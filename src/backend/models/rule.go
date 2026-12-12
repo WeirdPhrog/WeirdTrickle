@@ -2,6 +2,7 @@ package models
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"magitrickle/utils/intID"
@@ -85,4 +86,37 @@ func matchWildcard(pattern, name string) bool {
 		p++
 	}
 	return p == len(pattern)
+}
+
+// SubnetPrefix is shared by validation and ipset construction. A plain IP
+// represents one host. Preserve mapped IPv4 hosts from legacy IPv4 rules.
+func SubnetPrefix(pattern string, ipv6 bool) (netip.Prefix, bool) {
+	var prefix netip.Prefix
+	if strings.Contains(pattern, "/") {
+		var err error
+		prefix, err = netip.ParsePrefix(pattern)
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+	} else {
+		addr, err := netip.ParseAddr(pattern)
+		if err != nil || addr.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		if !ipv6 {
+			addr = addr.Unmap()
+		}
+		prefix = netip.PrefixFrom(addr, addr.BitLen())
+	}
+	return prefix.Masked(), prefix.Addr().Is6() == ipv6
+}
+
+func ValidateRule(kind, pattern string) error {
+	if kind == RuleTypeSubnet || kind == RuleTypeSubnet6 {
+		if _, ok := SubnetPrefix(pattern, kind == RuleTypeSubnet6); !ok {
+			return fmt.Errorf("invalid %s address or network", kind)
+		}
+		return nil
+	}
+	return ValidateRuleType(kind)
 }

@@ -26,7 +26,7 @@ func validateGroups(groups []*models.Group) error {
 				return fmt.Errorf("null rule in group %s", group.ID)
 			}
 			if rule.Enable {
-				if err := models.ValidateRuleType(rule.Type); err != nil {
+				if err := models.ValidateRule(rule.Type, rule.Rule); err != nil {
 					return fmt.Errorf("group %s: %w", group.ID, err)
 				}
 			}

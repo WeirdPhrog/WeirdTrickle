@@ -14,7 +14,7 @@ func ValidateRules(rules []*models.SubscriptionRule) error {
 			return fmt.Errorf("null subscription rule")
 		}
 		if rule.Enable {
-			if err := models.ValidateRuleType(rule.Type); err != nil {
+			if err := models.ValidateRule(rule.Type, rule.Rule); err != nil {
 				return fmt.Errorf("subscription rule %d: %w", i+1, err)
 			}
 		}

@@ -89,7 +89,7 @@ func ruleFromReq(ruleReq types.RuleReq, existingIDs map[intID.ID]bool) (*models.
 	rule.Rule = ruleReq.Rule
 	rule.Enable = ruleReq.Enable
 	if rule.Enable {
-		if err := models.ValidateRuleType(rule.Type); err != nil {
+		if err := models.ValidateRule(rule.Type, rule.Rule); err != nil {
 			return nil, err
 		}
 	}
