@@ -70,30 +70,15 @@ test.describe("Groups Management", () => {
     await groupsPage.setRuleName(0, 0, "Valid Rule");
     await groupsPage.setRulePattern(0, 0, "domain.com");
 
-    // Wait for validation to update (debounced check might happen)
-    // The code does: setTimeout(checkRulesValidityState, 10) on some events,
-    // and input events trigger it.
-    // Wait for the button to become active
     await expect(groupsPage.saveButton).not.toHaveClass(/inactive/);
 
-    // Mock save request
-    let saveRequestReceived = false;
-    await page.route("**/groups?save=true", async (route) => {
-      saveRequestReceived = true;
-      const body = route.request().postDataJSON();
-      // Verify body has the group
-      expect(body.groups).toHaveLength(1);
-      expect(body.groups[0].name).toBe("Valid Group");
-      await route.fulfill({ status: 200, json: {} });
-    });
-
+    await page.route("**/groups?save=true", (route) => route.fulfill({ json: {} }));
+    const saved = page.waitForRequest("**/groups?save=true");
     await groupsPage.save();
-
-    expect(saveRequestReceived).toBe(true);
-
-    // Wait for toast or success indication
+    const request = await saved;
+    expect(request.method()).toBe("PUT");
+    expect(request.postDataJSON().groups).toMatchObject([{ name: "Valid Group" }]);
     await expect(page.getByText("Saved")).toBeVisible();
-    expect(saveRequestReceived).toBe(true);
   });
 
   test("should enable save after switching rule type to IPv6 for IPv6 pattern", async ({

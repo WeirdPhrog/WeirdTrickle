@@ -37,7 +37,7 @@ async function mount(page: Page, fail = false, revision?: string) {
       "/system/routing": { suspended: [] },
       "/system/interfaces": { interfaces: [{ id: "wg0" }] },
       "/groups": { groups: [group], revision },
-      "/subscriptions": { subscriptions: [sub] },
+      "/subscriptions": { subscriptions: [sub], revision },
       "/subscriptions/settings": { fetchInterface: "" },
       "/subscriptions/bb000001/sync": sub,
     };
@@ -90,15 +90,20 @@ test("renaming a subscription must not resubmit stale rules", async ({ page }) =
 });
 
 test("a rename after adding must preserve the order applied by POST", async ({ page }) => {
-  const puts = await mount(page);
+  const puts = await mount(page, false, "rev1");
   const saved = [sub.id];
   await page.route("**/subscriptions/rules?url=**", (route) =>
     route.fulfill({ json: { rules: sub.rules } }),
   );
-  await page.route("**/subscriptions", (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    saved.push(route.request().postDataJSON().id);
-    return route.fulfill({ json: { status: "ok" } });
+  const revisions: (string | null)[] = [];
+  await page.route(/\/api\/v1\/subscriptions(\?.*)?$/, (route) => {
+    const req = route.request();
+    if (req.method() === "GET") return route.fallback();
+    revisions.push(new URL(req.url()).searchParams.get("revision"));
+    if (req.method() !== "POST") return route.fallback();
+    const subscription = req.postDataJSON();
+    saved.push(subscription.id);
+    return route.fulfill({ json: { status: "ok", subscription, revision: "rev2" } });
   });
   await page.getByRole("tab", { name: "Subscriptions" }).click();
   await expect(page.locator(".subscription-name")).toHaveValue("original");
@@ -115,6 +120,30 @@ test("a rename after adding must preserve the order applied by POST", async ({ p
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   const order = puts[0].subscriptions.map((item: any) => item.id);
   expect(order).toEqual(saved);
+  expect(revisions).toEqual(["rev1", "rev2"]);
+});
+
+test("subscription saves use the latest revision and keep the draft on conflict", async ({
+  page,
+}) => {
+  await mount(page, false, "rev1");
+  await page.route("**/subscriptions?revision=rev1", (route) =>
+    route.fulfill({ json: { status: "ok", revision: "rev2" } }),
+  );
+  await page.route("**/subscriptions?revision=rev2", (route) =>
+    route.fulfill({ status: 409, json: { error: "list changed; reload and retry" } }),
+  );
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  const name = page.locator(".subscription-name");
+  const save = page.locator("#save-subscriptions");
+  await name.fill("first edit");
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await name.fill("draft");
+  await save.click();
+  await expect(page.getByText("List changed. Reload the page before saving again.")).toBeVisible();
+  await expect(name).toHaveValue("draft");
+  await expect(save).not.toHaveClass(/inactive/);
 });
 
 test("stale group saves keep the draft and show a conflict", async ({ page }) => {

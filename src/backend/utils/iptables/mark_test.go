@@ -17,8 +17,10 @@ func TestKeeneticMarkRendering(t *testing.T) {
 		{"-j CONNMARK --save-mark", "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff", true},
 		{"-j CONNMARK --save-mark", "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xff", false},
 	} {
-		if equivalentMark(rule(tt.want), rule(tt.got)) != tt.equal {
-			t.Errorf("unexpected comparison for %+v", tt)
+		chain := chainOverride{rules: []Rule{rule(tt.want)}}
+		commands, _, err := chain.Compile([]byte("MT_CHECK"), []Rule{rule(tt.got)})
+		if err != nil || (len(commands) == 0) != tt.equal {
+			t.Errorf("Compile(%+v) returned %d commands, err=%v", tt, len(commands), err)
 		}
 	}
 }

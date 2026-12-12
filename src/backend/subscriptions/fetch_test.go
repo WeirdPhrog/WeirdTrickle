@@ -15,16 +15,25 @@ func fetchTestList(rawURL string) (string, error) {
 }
 
 func TestRejectPartialList(t *testing.T) {
-	for _, status := range []int{http.StatusOK, http.StatusPartialContent} {
+	for _, tc := range []struct {
+		status       int
+		contentRange bool
+	}{
+		{http.StatusPartialContent, false},
+		{http.StatusPartialContent, true},
+		{http.StatusOK, true},
+	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Range", "bytes 0-12/29")
-			w.WriteHeader(status)
+			if tc.contentRange {
+				w.Header().Set("Content-Range", "bytes 0-12/29")
+			}
+			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte("192.0.2.0/24\n"))
 		}))
 		list, err := fetchTestList(server.URL)
 		server.Close()
 		if err == nil || list != "" {
-			t.Fatalf("HTTP %d: accepted a partial list", status)
+			t.Errorf("HTTP %d, Content-Range=%t: accepted a partial list", tc.status, tc.contentRange)
 		}
 	}
 }
