@@ -189,3 +189,14 @@ func TestSameRulesIgnoresOrder(t *testing.T) {
 		t.Fatal("expected rule comparison to ignore order for equal content")
 	}
 }
+
+func TestIdenticalSubscriptionPatternsWithOppositeOverrides(t *testing.T) {
+	existing := []*models.SubscriptionRule{
+		{ID: intID.ID{1}, Rule: "example.com", Type: models.RuleTypeNamespace, Enable: false},
+		{ID: intID.ID{2}, Rule: "example.com", Type: models.RuleTypeNamespace, Enable: true},
+	}
+	next, changed, err := PlanRefresh(existing, "example.com")
+	if err == nil || changed || next != nil {
+		t.Fatalf("opposing overrides silently resolved: changed=%v, next=%v, err=%v", changed, next, err)
+	}
+}
