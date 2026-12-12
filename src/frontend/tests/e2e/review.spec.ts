@@ -157,3 +157,16 @@ test("stale group saves keep the draft and show a conflict", async ({ page }) =>
   await expect(page.locator("input.group-name")).toHaveValue("draft");
   await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
 });
+
+test("Ctrl+S saves only the visible page", async ({ page }) => {
+  const puts = await mount(page, false, "rev1");
+  await page.locator("input.group-name").fill("unfinished");
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await page.locator(".subscription-name").fill("ready");
+  await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  await page.keyboard.press("Control+s");
+  await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+  await page.getByRole("tab", { name: "Groups" }).click();
+  expect(puts.map((p) => Object.keys(p))).toEqual([["subscriptions"]]);
+  await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
+});

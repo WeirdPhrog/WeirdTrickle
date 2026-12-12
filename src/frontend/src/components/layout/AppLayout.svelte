@@ -26,17 +26,21 @@
   const toggleMenu = () => (isMenuOpen = !isMenuOpen);
   const closeMenu = () => (isMenuOpen = false);
 
-  function handleSearchShortcut(event: KeyboardEvent) {
-    if (
-      event.isComposing ||
-      event.altKey ||
-      event.shiftKey ||
-      !(event.ctrlKey || event.metaKey) ||
-      event.code !== "KeyF"
-    ) {
+  function handlePageShortcut(event: KeyboardEvent) {
+    if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) {
       return;
     }
 
+    if (event.code === "KeyS") {
+      event.preventDefault();
+      if (event.repeat || document.querySelector('[data-dialog-content][data-state="open"]'))
+        return;
+      document
+        .getElementById(active_tab === "groups" ? "save-changes" : "save-subscriptions")
+        ?.click();
+      return;
+    }
+    if (event.code !== "KeyF") return;
     if (document.querySelector('[data-dialog-content][data-state="open"]')) return;
 
     const searchInput = document.querySelector<HTMLInputElement>(
@@ -50,7 +54,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleSearchShortcut} />
+<svelte:window onkeydown={handlePageShortcut} />
 
 <Toast />
 <Overlay />

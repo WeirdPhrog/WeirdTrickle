@@ -190,10 +190,6 @@ export abstract class ListStore<T extends ListItem> {
   }
 
   destroy() {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("keydown", this.handleSaveShortcut);
-    }
-
     if (this.#dispose) {
       this.#dispose();
       this.#dispose = null;
@@ -218,23 +214,6 @@ export abstract class ListStore<T extends ListItem> {
       console.error(`Failed to load ${this.itemsName}:`, error);
     } finally {
       this.afterLoad();
-    }
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("keydown", this.handleSaveShortcut);
-    }
-  };
-
-  handleSaveShortcut = (event: KeyboardEvent) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-      if (!this.ready || this.saving) {
-        event.preventDefault();
-        return;
-      }
-      if (this.canSave) {
-        event.preventDefault();
-        this.saveChanges();
-      }
     }
   };
 
