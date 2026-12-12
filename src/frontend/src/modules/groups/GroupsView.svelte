@@ -198,29 +198,32 @@
 </script>
 
 <div class="groups-page">
-  <PageControls
-    actionsClass="group-controls-actions"
-    controlsClass="group-controls"
-    addLabel={t("Add Group")}
-    canSave={store.canSave}
-    exportLabel={t("Export Config")}
-    importLabel={t("Import Config")}
-    onAdd={() => store.addGroup()}
-    onExport={exportConfig}
-    onImport={importConfig}
-    onSave={() => store.saveChanges()}
-    saveButtonId="save-changes"
-    saveLabel={t("Save Changes")}
-  >
-    {#snippet search()}
-      <Search />
-    {/snippet}
-  </PageControls>
+  {#if store.ready}
+    <PageControls
+      actionsClass="group-controls-actions"
+      controlsClass="group-controls"
+      addLabel={t("Add Group")}
+      canSave={store.canSave}
+      exportLabel={t("Export Config")}
+      importLabel={t("Import Config")}
+      onAdd={() => store.addGroup()}
+      onExport={exportConfig}
+      onImport={importConfig}
+      onSave={() => store.saveChanges()}
+      saveButtonId="save-changes"
+      saveLabel={t("Save Changes")}
+    >
+      {#snippet search()}
+        <Search />
+      {/snippet}
+    </PageControls>
+  {/if}
 
   {#if store.fetchError}
     <Placeholder variant="error" minHeight="auto" subtitle={t("Check connection or try again")}>
       {t("Failed to load groups")}
     </Placeholder>
+    <button class="retry-load" onclick={store.mount}>{t("Retry")}</button>
   {:else if isImportingConfig || isImportingRules || !store.isAllRendered}
     <Placeholder variant="loading" minHeight="auto">
       {t("Loading groups...")}

@@ -141,6 +141,8 @@ test.describe("Drag and Drop", () => {
   test("should highlight only group slots that change the order", async ({ page }) => {
     for (let i = 0; i < 3; i++) await groupsPage.createGroup();
     const groups = page.locator(".group-wrapper");
+    // Wait for the newly inserted panels to finish moving before measuring the drop slots.
+    await groups.nth(2).locator(".group-grip").hover({ trial: true });
     const grip = await groups.nth(1).locator(".group-grip").boundingBox();
     if (!grip) throw new Error("Grip not found");
     await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);

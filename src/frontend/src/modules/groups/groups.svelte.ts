@@ -84,7 +84,7 @@ type SearchHighlightSegment = {
 };
 
 export class GroupsStore extends ListStore<Group> {
-  canSave = $derived(this.tracker.isDirty && this.valid_rules);
+  canSave = $derived(this.ready && !this.saving && this.tracker.isDirty && this.valid_rules);
 
   searchMatchedGroupIds = $state<Set<string>>(new Set());
   searchRuleMatchMaskById = $state<Map<string, number>>(new Map());
@@ -114,11 +114,20 @@ export class GroupsStore extends ListStore<Group> {
   }
 
   protected async fetchItems() {
-    return (await fetcher.get<{ groups: Group[] }>("/groups?with_rules=true"))?.groups ?? [];
+    const response = await fetcher.get<{ groups: Group[]; revision?: string }>(
+      "/groups?with_rules=true",
+    );
+    this.revision = response.revision;
+    return response.groups;
   }
 
-  protected persist(groups: Group[]) {
-    return fetcher.put("/groups?save=true", { groups });
+  protected async persist(groups: Group[]) {
+    const saved = await fetcher.put<{ groups?: Group[]; revision?: string }>(
+      this.versioned("/groups?save=true"),
+      { groups },
+    );
+    this.revision = saved.revision;
+    return saved.groups ?? groups;
   }
 
   protected afterLoad() {
@@ -681,6 +690,7 @@ export class GroupsStore extends ListStore<Group> {
   async addRuleToGroup(group_index: number, rule: Rule, focus = false) {
     const group = this.data[group_index];
     if (!group) return;
+    while (group.rules.some((item) => item.id === rule.id)) rule.id = randomId();
     group.rules.unshift(rule);
     this.markDataRevision();
     if (!isValidRule(rule)) {
@@ -789,6 +799,7 @@ export class GroupsStore extends ListStore<Group> {
 
   async addGroup() {
     const group = defaultGroup();
+    while (this.data.some((item) => item.id === group.id)) group.id = randomId();
     this.data.unshift(group);
     this.open_state[group.id] = true;
     this.markDataRevision();

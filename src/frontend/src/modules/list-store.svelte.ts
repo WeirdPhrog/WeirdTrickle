@@ -53,6 +53,16 @@ export abstract class ListStore<T extends ListItem> {
   finishedCount = $state(0);
   fetchError = $state(false);
   dataLoaded = $state(false);
+  ready = $derived(this.dataLoaded && !this.fetchError);
+  saving = $state(false);
+  protected revision?: string;
+
+  protected versioned(path: string) {
+    if (!this.revision) return path;
+    return (
+      path + (path.includes("?") ? "&" : "?") + "revision=" + encodeURIComponent(this.revision)
+    );
+  }
 
   isAllRendered = $derived(
     this.dataLoaded &&
@@ -80,7 +90,7 @@ export abstract class ListStore<T extends ListItem> {
   /** Plural noun used in load error logs. */
   protected abstract readonly itemsName: string;
   protected abstract fetchItems(): Promise<T[]>;
-  protected abstract persist(items: T[]): Promise<unknown>;
+  protected abstract persist(items: T[]): Promise<T[]>;
   abstract performSearch(): void;
 
   /** Called when the search is cleared, before all items become visible. */
@@ -192,9 +202,13 @@ export abstract class ListStore<T extends ListItem> {
 
   mount = async () => {
     this.finishedCount = 0;
+    this.dataLoaded = false;
     this.fetchError = false;
     try {
-      this.tracker = new ChangeTracker(await this.fetchItems());
+      const items = await this.fetchItems();
+      if (!Array.isArray(items)) throw new Error("Invalid list response");
+      this.tracker = new ChangeTracker(items);
+      this.dataLoaded = true;
       this.dataRevision = 0;
       if (typeof window !== "undefined") {
         setTimeout(() => this.checkRulesValidityState(), 10);
@@ -204,7 +218,6 @@ export abstract class ListStore<T extends ListItem> {
       console.error(`Failed to load ${this.itemsName}:`, error);
     } finally {
       this.afterLoad();
-      this.dataLoaded = true;
     }
 
     if (typeof window !== "undefined") {
@@ -214,6 +227,10 @@ export abstract class ListStore<T extends ListItem> {
 
   handleSaveShortcut = (event: KeyboardEvent) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      if (!this.ready || this.saving) {
+        event.preventDefault();
+        return;
+      }
       if (this.canSave) {
         event.preventDefault();
         this.saveChanges();
@@ -221,22 +238,24 @@ export abstract class ListStore<T extends ListItem> {
     }
   };
 
-  saveChanges() {
+  async saveChanges() {
+    if (!this.ready || this.saving) return;
     this.checkRulesValidityState();
     if (!this.canSave) return;
+    this.saving = true;
     overlay.show(t("saving changes..."));
-
-    const rawData = this.snapshotForSave();
-
-    this.persist(rawData)
-      .then(() => {
-        this.tracker.reset(rawData);
-        overlay.hide();
-        toast.success(t("Saved"));
-      })
-      .catch(() => {
-        overlay.hide();
-      });
+    try {
+      const saved = await this.persist(this.snapshotForSave());
+      this.tracker.reset(saved);
+      this.markDataRevision();
+      toast.success(t("Saved"));
+    } catch (error) {
+      // fetcher reports errors. Leave local changes available on conflict.
+      console.error(error);
+    } finally {
+      this.saving = false;
+      overlay.hide();
+    }
   }
 
   checkRulesValidityState = () => {

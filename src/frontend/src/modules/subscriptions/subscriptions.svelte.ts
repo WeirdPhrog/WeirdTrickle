@@ -72,7 +72,13 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     return errors;
   });
   valid_subscription_urls = $derived(this.subscriptionUrlErrors.size === 0);
-  canSave = $derived(this.tracker.isDirty && this.valid_rules && this.valid_subscription_urls);
+  canSave = $derived(
+    this.ready &&
+      !this.saving &&
+      this.tracker.isDirty &&
+      this.valid_rules &&
+      this.valid_subscription_urls,
+  );
 
   protected readonly itemsName = "subscriptions";
 
@@ -82,9 +88,11 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   }
 
   protected async fetchItems() {
-    return (
-      (await fetcher.get<{ subscriptions: Subscription[] }>("/subscriptions"))?.subscriptions ?? []
+    const response = await fetcher.get<{ subscriptions: Subscription[]; revision?: string }>(
+      "/subscriptions",
     );
+    this.revision = response.revision;
+    return response.subscriptions;
   }
 
   protected snapshotForSave() {
@@ -94,8 +102,15 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     }));
   }
 
-  protected persist(subscriptions: Subscription[]) {
-    return fetcher.put("/subscriptions", { subscriptions });
+  protected async persist(subscriptions: Subscription[]) {
+    const payload = subscriptions.map(({ rules, lastUpdate, ...fields }, i) =>
+      this.tracker.hasChangesIn(this.data[i].rules) ? { ...fields, rules } : fields,
+    );
+    const saved = await fetcher.put<{ revision?: string }>(this.versioned("/subscriptions"), {
+      subscriptions: payload,
+    });
+    this.revision = saved.revision;
+    return subscriptions;
   }
 
   performSearch() {
@@ -160,6 +175,11 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     const subscription = this.data[index];
     if (!subscription) return;
 
+    if (!this.ready || this.saving) return;
+    if (this.tracker.hasChangesIn(subscription.rules)) {
+      toast.warning(t("Save rule changes before syncing"));
+      return;
+    }
     this.normalizeSubscriptionUrl(index);
     const normalizedUrl = normalizeSubscriptionUrl(subscription.url);
     const urlError = this.subscriptionUrlErrors.get(subscription.id);
@@ -168,13 +188,16 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       return;
     }
 
+    this.saving = true;
     overlay.show(t("syncing..."));
     try {
       const updated = await fetcher.post<{
         rules: SubscriptionRule[];
+        revision?: string;
         lastUpdate: number;
         url?: string;
-      }>(`/subscriptions/${subscription.id}/sync`, { url: normalizedUrl });
+      }>(this.versioned(`/subscriptions/${subscription.id}/sync`), { url: normalizedUrl });
+      this.revision = updated.revision;
 
       this.tracker.acknowledgeUpdate(subscription, {
         url: updated.url ?? normalizedUrl,
@@ -186,21 +209,26 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       toast.success(t("Synced"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to sync"));
     } finally {
+      this.saving = false;
       overlay.hide();
     }
   }
 
   async deleteSubscription(index: number, confirmed = false) {
+    if (!this.ready || this.saving) return;
     if (!confirmed && !confirm(t("Delete this subscription?"))) return;
 
     const removed = this.data[index];
     if (!removed) return;
 
+    this.saving = true;
     overlay.show(t("deleting subscription..."));
     try {
-      await fetcher.delete(`/subscriptions/${removed.id}`);
+      const saved = await fetcher.delete<{ revision?: string }>(
+        this.versioned(`/subscriptions/${removed.id}`),
+      );
+      this.revision = saved.revision;
       this.data.splice(index, 1);
       this.tracker.acknowledgeDelete(this.data, removed.id);
       delete this.open_state[removed.id];
@@ -209,13 +237,14 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       toast.success(t("Deleted"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to delete subscription"));
     } finally {
+      this.saving = false;
       overlay.hide();
     }
   }
 
   async addSubscription(payload: AddSubscriptionPayload) {
+    if (!this.ready || this.saving) return;
     const nextSubscription: Subscription = {
       id: randomId(),
       name: payload.name,
@@ -227,21 +256,27 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       interval: payload.interval,
     };
 
+    this.saving = true;
     overlay.show(t("Adding..."));
     try {
-      await fetcher.post("/subscriptions", nextSubscription);
-      this.data.unshift(nextSubscription);
-      this.tracker.acknowledgeNewItem(this.data, nextSubscription, "start");
-      this.open_state[nextSubscription.id] = true;
+      const saved = await fetcher.post<{ revision?: string; subscription?: Subscription }>(
+        this.versioned("/subscriptions"),
+        nextSubscription,
+      );
+      this.revision = saved.revision;
+      const item = saved.subscription ?? nextSubscription;
+      this.data.push(item);
+      this.tracker.acknowledgeNewItem(this.data, item, "end");
+      this.open_state[item.id] = true;
       if (this.searchActive) {
-        this.forceVisibleGroup(nextSubscription.id);
+        this.forceVisibleGroup(item.id);
       }
       this.markDataRevision();
       toast.success(t("Added"));
     } catch (error) {
       console.error(error);
-      toast.error(t("Failed to add subscription"));
     } finally {
+      this.saving = false;
       overlay.hide();
     }
   }

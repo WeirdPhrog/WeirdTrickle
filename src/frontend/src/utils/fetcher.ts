@@ -47,7 +47,9 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
       let errorMessage = t("Request failed");
       try {
         const resBody = JSON.parse((e as Error).message);
-        if (resBody?.error) {
+        if (resBody?.error === "list changed; reload and retry") {
+          errorMessage = t("List changed. Reload the page before saving again.");
+        } else if (resBody?.error) {
           errorMessage = `${errorMessage}: ${resBody.error}`;
         }
       } catch {}

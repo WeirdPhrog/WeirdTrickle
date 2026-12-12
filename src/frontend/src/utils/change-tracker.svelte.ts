@@ -140,12 +140,10 @@ export class ChangeTracker<T extends object> {
   private checkArrayStructure(array: any) {
     if (!this.originalArrays.has(array)) return;
     const originals = this.originalArrays.get(array)!;
-    const currentIds = array.map((item: any) => this.targetOf(item));
-
-    let dirty = originals.length !== currentIds.length;
+    let dirty = originals.length !== array.length;
     if (!dirty) {
       for (let i = 0; i < originals.length; i++) {
-        if (originals[i] !== currentIds[i]) {
+        if (originals[i] !== this.targetOf(array[i])) {
           dirty = true;
           break;
         }
@@ -251,6 +249,14 @@ export class ChangeTracker<T extends object> {
   get data() {
     const _ = this.version;
     return this.proxy;
+  }
+
+  hasChangesIn(items: object[]) {
+    const array = this.targetOf(items);
+    return (
+      this.dirtyArrays.has(array) ||
+      array.some((item: object) => this.dirtyObjectProps.has(this.targetOf(item)))
+    );
   }
 
   get isDirty() {

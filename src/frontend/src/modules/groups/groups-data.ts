@@ -1,25 +1,17 @@
 import { type Group, type Rule } from "../../types";
+import { randomId, reserveId } from "../../utils/ids";
 import { sortRules, type SortDirection, type SortField } from "../../utils/rule-sorter";
 
 export type YieldToMain = () => Promise<void>;
 
-function randomId(length = 8) {
-  const characters = "0123456789abcdef";
-  let result = "";
-  for (let i = 0; i < length; i++) {
-    const randomIndex = Math.floor(Math.random() * characters.length);
-    result += characters[randomIndex];
-  }
-  return result;
-}
-
 export function cloneGroupWithNewIds(group: Group): Group {
+  const ids = new Set<string>();
   return {
     ...group,
     id: randomId(),
     rules: group.rules.map((rule) => ({
       ...rule,
-      id: randomId(),
+      id: reserveId(ids),
     })),
   };
 }
@@ -30,6 +22,7 @@ export async function cloneGroupsWithNewIds(
   chunkSize = 20,
 ) {
   const cloned: Group[] = [];
+  const groupIds = new Set<string>();
   const now =
     typeof performance !== "undefined" && typeof performance.now === "function"
       ? () => performance.now()
@@ -48,11 +41,12 @@ export async function cloneGroupsWithNewIds(
     for (let index = i; index < end; index++) {
       const source = groups[index];
       const clonedRules: Rule[] = [];
+      const ruleIds = new Set<string>();
 
       for (let ruleIndex = 0; ruleIndex < source.rules.length; ruleIndex++) {
         clonedRules.push({
           ...source.rules[ruleIndex],
-          id: randomId(),
+          id: reserveId(ruleIds),
         });
         if (ruleIndex < source.rules.length - 1) {
           await maybeYield();
@@ -61,7 +55,7 @@ export async function cloneGroupsWithNewIds(
 
       cloned.push({
         ...source,
-        id: randomId(),
+        id: reserveId(groupIds),
         rules: clonedRules,
       });
 
@@ -84,6 +78,8 @@ export async function prependGroups(
   yieldToMain?: YieldToMain,
   chunkSize = 25,
 ) {
+  const used = new Set(target.map((g) => g.id));
+  for (const group of groups) group.id = reserveId(used, group.id);
   for (let end = groups.length; end > 0; end -= chunkSize) {
     const start = Math.max(0, end - chunkSize);
     const chunk = groups.slice(start, end);
@@ -105,6 +101,8 @@ export async function prependRules(
   yieldToMain?: YieldToMain,
   chunkSize = 300,
 ) {
+  const used = new Set(group.rules.map((r) => r.id));
+  for (const rule of rules) rule.id = reserveId(used, rule.id);
   for (let end = rules.length; end > 0; end -= chunkSize) {
     const start = Math.max(0, end - chunkSize);
     const chunk = rules.slice(start, end);

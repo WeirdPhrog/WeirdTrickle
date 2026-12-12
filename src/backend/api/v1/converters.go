@@ -71,7 +71,9 @@ func claimRuleID(id *intID.ID, available map[intID.ID]bool) intID.ID {
 	for {
 		next := intID.RandomID()
 		if _, used := available[next]; !used && !next.IsZero() {
-			available[next] = false
+			if available != nil {
+				available[next] = false
+			}
 			return next
 		}
 	}

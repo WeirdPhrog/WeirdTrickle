@@ -158,24 +158,17 @@
     if (!group) return [];
     let rulesToRender: { rule: Rule; originalIndex: number }[] = [];
 
-    let sourceIndices: number[] = [];
-    if (searchActive && Array.isArray(visibleRuleIndices)) {
-      sourceIndices = visibleRuleIndices;
-    } else {
-      sourceIndices = new Array(group.rules.length);
-      for (let i = 0; i < group.rules.length; i++) sourceIndices[i] = i;
-    }
-
+    const sourceIndices = searchActive ? visibleRuleIndices : null;
     let startIndex = 0;
-    let endIndex = sourceIndices.length;
+    let endIndex = totalRulesCount;
 
     if (usePagination) {
       startIndex = (currentPage - 1) * PAGE_SIZE;
-      endIndex = Math.min(startIndex + PAGE_SIZE, sourceIndices.length);
+      endIndex = Math.min(startIndex + PAGE_SIZE, totalRulesCount);
     }
 
     for (let i = startIndex; i < endIndex; i++) {
-      const idx = sourceIndices[i];
+      const idx = sourceIndices?.[i] ?? i;
       if (group.rules[idx]) {
         rulesToRender.push({ rule: group.rules[idx], originalIndex: idx });
       }

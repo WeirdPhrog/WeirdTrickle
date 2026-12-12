@@ -33,7 +33,9 @@ for (const kind of ["groups", "subscriptions"] as const) {
       kind === "groups" ? "**/groups?save=true" : "**/subscriptions",
       async (route) => {
         if (route.request().method() === "PUT") saved = route.request().postDataJSON()[kind];
-        await route.fulfill({ json: { [kind]: items } });
+        await route.fulfill({
+          json: { [kind]: route.request().method() === "PUT" ? saved : items },
+        });
       },
     );
     await page.route("**/subscriptions/*", async (route) => {

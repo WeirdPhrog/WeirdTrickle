@@ -2,6 +2,7 @@ import { interfaces } from "../data/interfaces.svelte";
 
 import type { Group, Rule } from "../types";
 import { randomDarkishColor } from "./colors";
+import { randomId } from "./ids";
 
 export function defaultGroup(): Group {
   return {
@@ -24,14 +25,4 @@ export function defaultRule(): Rule {
   };
 }
 
-export function randomId(length = 8) {
-  const characters = "0123456789abcdef";
-  let result = "";
-
-  for (let i = 0; i < length; i++) {
-    const randomIndex = Math.floor(Math.random() * characters.length);
-    result += characters[randomIndex];
-  }
-
-  return result;
-}
+export { randomId } from "./ids";

@@ -228,6 +228,6 @@ test.describe("Subscriptions", () => {
     await page.locator("#save-subscriptions").click();
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
     expect(state.savedBody?.subscriptions[0].rules[0].enable).toBe(false);
-    expect(state.savedBody?.subscriptions[1].rules[0].rule).toBe("synced.example.com");
+    expect(state.savedBody?.subscriptions[1].rules).toBeUndefined();
   });
 });

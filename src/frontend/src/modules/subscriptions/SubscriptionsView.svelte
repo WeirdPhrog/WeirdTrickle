@@ -69,20 +69,22 @@
 </script>
 
 <div class="subscriptions-page">
-  <PageControls
-    actionsClass="subscription-controls-actions"
-    controlsClass="subscription-controls"
-    addLabel={t("Add Subscription")}
-    canSave={store.canSave}
-    onAdd={() => (addSubscriptionModal = true)}
-    onSave={() => store.saveChanges()}
-    saveButtonId="save-subscriptions"
-    saveLabel={t("Save Changes")}
-  >
-    {#snippet search()}
-      <SubscriptionSearch />
-    {/snippet}
-  </PageControls>
+  {#if store.ready}
+    <PageControls
+      actionsClass="subscription-controls-actions"
+      controlsClass="subscription-controls"
+      addLabel={t("Add Subscription")}
+      canSave={store.canSave}
+      onAdd={() => (addSubscriptionModal = true)}
+      onSave={() => store.saveChanges()}
+      saveButtonId="save-subscriptions"
+      saveLabel={t("Save Changes")}
+    >
+      {#snippet search()}
+        <SubscriptionSearch />
+      {/snippet}
+    </PageControls>
+  {/if}
 
   <SubscriptionFetchSettings />
 
@@ -90,6 +92,7 @@
     <Placeholder variant="error" minHeight="auto" subtitle={t("Check connection or try again")}>
       {t("Failed to load subscriptions")}
     </Placeholder>
+    <button class="retry-load" onclick={store.mount}>{t("Retry")}</button>
   {:else if !store.isAllRendered}
     <Placeholder variant="loading" minHeight="auto">
       {t("Loading subscriptions...")}

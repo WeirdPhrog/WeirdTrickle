@@ -3,6 +3,8 @@
   "System default": "Системный маршрут",
   "No VPN": "Без VPN",
   "System route": "Системный маршрут",
+  "Save rule changes before syncing": "Сохраните изменения правил перед синхронизацией",
+  "List changed. Reload the page before saving again.": "Список изменился. Перед повторным сохранением обновите страницу.",
   "Retry": "Повторить",
   "For all subscriptions. Saves automatically. If unavailable, retries via the system default route.": "Для всех подписок. Сохраняется автоматически. При недоступности — повторная попытка через системный маршрут.",
   "Save Changes": "Сохранить изменения",
