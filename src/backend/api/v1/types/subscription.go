@@ -12,6 +12,13 @@ type SubscriptionCreatedRes struct {
 	Subscription SubscriptionRes `json:"subscription"`
 }
 
+type SubscriptionsSavedRes struct {
+	Status   string `json:"status"`
+	Revision string `json:"revision"`
+	// Changed subscriptions keyed by their position in the submitted list.
+	Updated map[int]SubscriptionRes `json:"updated,omitempty"`
+}
+
 type SubscriptionsRes struct {
 	Revision      string             `json:"revision,omitempty"`
 	Subscriptions *[]SubscriptionRes `json:"subscriptions,omitempty"`

@@ -323,6 +323,19 @@ definitions:
           $ref: '#/definitions/types.SubscriptionRes'
         type: array
     type: object
+  types.SubscriptionsSavedRes:
+    properties:
+      revision:
+        type: string
+      status:
+        type: string
+      updated:
+        additionalProperties:
+          $ref: '#/definitions/types.SubscriptionRes'
+        description: Changed subscriptions keyed by their position in the submitted
+          list.
+        type: object
+    type: object
 info:
   contact: {}
   description: |-
@@ -909,9 +922,7 @@ paths:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
-            type: object
+            $ref: '#/definitions/types.SubscriptionsSavedRes'
         "400":
           description: Bad Request
           schema:

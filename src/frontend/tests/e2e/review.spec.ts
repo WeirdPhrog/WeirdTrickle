@@ -173,3 +173,30 @@ test("Ctrl+S saves only the visible page", async ({ page }) => {
   expect(puts.map((p) => Object.keys(p))).toEqual([["subscriptions"]]);
   await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
 });
+
+test("a metadata save adopts refreshed rules and their server IDs", async ({ page }) => {
+  const puts = await mount(page, false, "rev1");
+  const fresh = {
+    ...sub,
+    name: "renamed",
+    rulesRevision: "fresh",
+    rules: [{ ...sub.rules[0], id: "abcdef12", rule: "fresh.example" }],
+  };
+  await page.route("**/subscriptions?revision=rev1", (route) =>
+    route.fulfill({ json: { status: "ok", revision: "rev2", updated: { 0: fresh } } }),
+  );
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await page.locator(".subscription-name").fill(fresh.name);
+  const save = page.locator("#save-subscriptions");
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.locator(".action.collapse button").click();
+  await expect(page.locator(".subscription-rule-value")).toHaveText("fresh.example");
+  await page.locator(".subscription-rule [role=switch]").click();
+  await save.click();
+  await expect.poll(() => puts.length).toBe(1);
+  expect(puts[0].subscriptions[0]).toMatchObject({
+    rulesRevision: "fresh",
+    rules: [{ id: "abcdef12", rule: "fresh.example", enable: false }],
+  });
+});

@@ -106,11 +106,12 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     const payload = subscriptions.map(({ rules, lastUpdate, ...fields }, i) =>
       this.tracker.hasChangesIn(this.data[i].rules) ? { ...fields, rules } : fields,
     );
-    const saved = await fetcher.put<{ revision?: string }>(this.versioned("/subscriptions"), {
-      subscriptions: payload,
-    });
+    const saved = await fetcher.put<{
+      revision?: string;
+      updated?: Record<number, Subscription>;
+    }>(this.versioned("/subscriptions"), { subscriptions: payload });
     this.revision = saved.revision;
-    return subscriptions;
+    return subscriptions.map((sub, i) => saved.updated?.[i] ?? sub);
   }
 
   private actionURL(path: string) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"magitrickle/api/v1"
+	"magitrickle/api/v1/types"
 	"magitrickle/app"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
@@ -304,7 +305,15 @@ func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, `"name":"A"`, `"lastUpdate":1`, 1), 409)
 	send(t, a, "PUT", "", "initial", strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 409)
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, `,"rulesRevision":""`, "", 1), 409)
-	send(t, a, "PUT", "", "initial", draft, 200)
+	body := send(t, a, "PUT", "", "initial", draft, 200)
+	var saved types.SubscriptionsSavedRes
+	if err := json.Unmarshal([]byte(body), &saved); err != nil {
+		t.Fatal(err)
+	}
+	updated := saved.Updated[0]
+	if len(saved.Updated) != 1 || updated.Rules == nil || len(*updated.Rules) != 1 || (*updated.Rules)[0].Rule != "fresh.example" || updated.RulesRevision != a.subscriptions[0].RulesRevision || updated.LastUpdate != uint32(now.Unix()) {
+		t.Fatalf("expected only the refreshed subscription in response: %s", body)
+	}
 	first := a.subscriptions[0]
 	if a.subscriptions[1].Name != "renamed" || len(first.Rules) != 1 || first.Rules[0].Rule != "fresh.example" || first.LastUpdate != uint32(now.Unix()) || first.LastCheck != first.LastUpdate {
 		t.Fatalf("lost edit or automatic refresh: %#v", first)
@@ -381,5 +390,28 @@ func TestLegacyMetadataSaveDoesNotAuthorizeStaleRules(t *testing.T) {
 	w = put(saved.Revision, stale)
 	if w.Code != http.StatusConflict || len(a.subscriptions[0].Rules) != 1 || a.subscriptions[0].Rules[0].Rule != "fresh.example" {
 		t.Fatalf("metadata-only save enabled stale write: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSubscriptionSaveReturnsOnlyCanonicalChanges(t *testing.T) {
+	a := &App{subscriptionRevision: "current", subscriptions: []*models.Subscription{{ID: intID.ID{1}, URL: "https://a.example", Rules: []*models.SubscriptionRule{{ID: intID.ID{3}, Rule: "big-list.example", Type: "domain", Enable: true}}}}}
+	put := func(body string) types.SubscriptionsSavedRes {
+		t.Helper()
+		w := httptest.NewRecorder()
+		v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest("PUT", "/subscriptions?save=false&revision="+a.subscriptionRevision, strings.NewReader(body)))
+		var result types.SubscriptionsSavedRes
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Revision != a.subscriptionRevision {
+			t.Fatalf("unexpected save response: %d %s", w.Code, w.Body.String())
+		}
+		return result
+	}
+	metadata := put(`{"subscriptions":[{"id":"01000000","name":"renamed","url":"https://a.example","rulesRevision":""}]}`)
+	if len(metadata.Updated) != 0 {
+		t.Fatal("unchanged list returned on rename")
+	}
+	edited := put(`{"subscriptions":[{"id":"01000000","name":"renamed","url":"https://a.example","rulesRevision":"","rules":[{"rule":"a.example","type":"domain","enable":true}]}]}`)
+	rules := edited.Updated[0].Rules
+	if rules == nil || len(*rules) != 1 || (*rules)[0].ID.IsZero() || (*rules)[0].ID != a.subscriptions[0].Rules[0].ID {
+		t.Fatal("missing server-assigned rule ID")
 	}
 }

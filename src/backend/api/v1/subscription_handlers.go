@@ -42,7 +42,7 @@ func (h *Handler) GetSubscriptions(w http.ResponseWriter, r *http.Request) {
 //	@Produce		json
 //	@Param			save	query		bool					false	"Сохранить изменения в конфигурационный файл"
 //	@Param			json	body		types.SubscriptionsReq	true	"Тело запроса"
-//	@Success		200		{object}	map[string]string
+//	@Success		200		{object}	types.SubscriptionsSavedRes
 //	@Failure		400		{object}	types.ErrorRes
 //	@Failure		500		{object}	types.ErrorRes
 //
@@ -121,7 +121,15 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 	if !h.saveIfRequested(w, r, true) {
 		return
 	}
-	utils.WriteJson(w, http.StatusOK, map[string]string{"status": "ok", "revision": revision})
+	saved := types.SubscriptionsSavedRes{Status: "ok", Revision: revision, Updated: make(map[int]types.SubscriptionRes)}
+	for i, sub := range newSubs {
+		sent := (*req.Subscriptions)[i]
+		refreshed := sent.RulesRevision != nil && *sent.RulesRevision != sub.RulesRevision
+		if refreshed || sent.Rules != nil || sent.ID == nil || *sent.ID != sub.ID {
+			saved.Updated[i] = RespFromSubscription(sub, true)
+		}
+	}
+	utils.WriteJson(w, http.StatusOK, saved)
 }
 
 func actionRevision(r *http.Request) app.SubscriptionRevision {

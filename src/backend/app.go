@@ -195,7 +195,15 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 			return "", app.ErrListChanged
 		}
 	}
-	return a.setSubscriptionsLocked(subscriptions)
+	// Keep the request's snapshot stable for the response. Refreshes replace
+	// rule slices, but mutate subscription fields under stateMu.
+	stored := make([]*models.Subscription, len(subscriptions))
+	for i, sub := range subscriptions {
+		if sub != nil {
+			stored[i] = new(*sub)
+		}
+	}
+	return a.setSubscriptionsLocked(stored)
 }
 
 // Caller holds subscriptionSyncMu and stateMu. next must not share its backing
