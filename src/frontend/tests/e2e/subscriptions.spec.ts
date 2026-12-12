@@ -6,6 +6,7 @@ type Subscription = {
   interface: string;
   enable: boolean;
   url: string;
+  rulesRevision: string;
   lastUpdate: number;
   interval: number;
   rules: { enable: boolean; id: string; rule: string; type: string }[];
@@ -17,6 +18,7 @@ const makeSubscription = (id: string, url: string, name = `Subscription ${id}`):
   interface: "eth0",
   enable: true,
   url,
+  rulesRevision: "original",
   lastUpdate: 1700000000,
   interval: 86400,
   rules: [{ enable: true, id: `${id.slice(0, 4)}aaaa`, rule: `${id}.example.com`, type: "domain" }],
@@ -51,7 +53,10 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
   await page.route("**/subscriptions", async (route) => {
     if (route.request().method() === "PUT") {
       savedBody = route.request().postDataJSON();
-      subscriptions = structuredClone(savedBody?.subscriptions ?? []);
+      subscriptions = (savedBody?.subscriptions ?? []).map((item) => ({
+        ...subscriptions.find((previous) => previous.id === item.id),
+        ...item,
+      }));
       await route.fulfill({ json: { status: "ok" } });
       return;
     }
@@ -71,11 +76,13 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     subscription.rules = [
       { enable: true, id: "87654321", rule: "synced.example.com", type: "domain" },
     ];
+    subscription.rulesRevision = "synced";
     subscription.lastUpdate = 1800000000;
 
     await route.fulfill({
       json: {
         rules: subscription.rules,
+        rulesRevision: subscription.rulesRevision,
         lastUpdate: subscription.lastUpdate,
         url: subscription.url,
       },
@@ -204,6 +211,7 @@ test.describe("Subscriptions", () => {
     await page.locator(".subscription-url-input").first().fill(" https://new.example/list.txt ");
     await page.locator(".action.sync button").first().click();
 
+    await expect(page.getByText("Synced", { exact: true })).toBeVisible();
     expect(state.syncBody?.url).toBe("https://new.example/list.txt");
     await expect(page.locator(".subscription-url-input").first()).toHaveValue(
       "https://new.example/list.txt",
@@ -229,5 +237,7 @@ test.describe("Subscriptions", () => {
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
     expect(state.savedBody?.subscriptions[0].rules[0].enable).toBe(false);
     expect(state.savedBody?.subscriptions[1].rules).toBeUndefined();
+    expect(state.savedBody?.subscriptions[0].rulesRevision).toBe("original");
+    expect(state.savedBody?.subscriptions[1].rulesRevision).toBe("synced");
   });
 });

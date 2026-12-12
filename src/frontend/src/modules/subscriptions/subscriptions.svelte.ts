@@ -194,6 +194,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       const updated = await fetcher.post<{
         rules: SubscriptionRule[];
         revision?: string;
+        rulesRevision?: string;
         lastUpdate: number;
         url?: string;
       }>(this.versioned(`/subscriptions/${subscription.id}/sync`), { url: normalizedUrl });
@@ -202,6 +203,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       this.tracker.acknowledgeUpdate(subscription, {
         url: updated.url ?? normalizedUrl,
         rules: updated.rules,
+        rulesRevision: updated.rulesRevision,
         lastUpdate: updated.lastUpdate,
       });
 

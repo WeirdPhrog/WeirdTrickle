@@ -19,7 +19,13 @@ func (a *App) AddSubscription(s *models.Subscription) error {
 	return err
 }
 func (a *App) ReplaceSubscriptions(subs []*models.Subscription) error {
-	_, err := a.ReplaceSubscriptionsIfCurrent(subs, a.subscriptionRevision)
+	edits := make(map[intID.ID]bool)
+	for _, s := range subs {
+		if s != nil {
+			edits[s.ID] = true
+		}
+	}
+	_, err := a.ReplaceSubscriptionsIfCurrent(subs, a.subscriptionRevision, edits)
 	return err
 }
 

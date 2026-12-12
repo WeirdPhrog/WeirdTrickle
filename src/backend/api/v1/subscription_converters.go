@@ -102,13 +102,14 @@ func RespFromSubscriptions(subs []*models.Subscription) types.SubscriptionsRes {
 
 func RespFromSubscription(sub *models.Subscription, withRules bool) types.SubscriptionRes {
 	res := types.SubscriptionRes{
-		ID:         sub.ID,
-		Name:       sub.Name,
-		Interface:  sub.Interface,
-		Enable:     sub.Enable,
-		URL:        sub.URL,
-		Interval:   sub.Interval,
-		LastUpdate: sub.LastUpdate,
+		ID:            sub.ID,
+		Name:          sub.Name,
+		Interface:     sub.Interface,
+		Enable:        sub.Enable,
+		URL:           sub.URL,
+		Interval:      sub.Interval,
+		LastUpdate:    sub.LastUpdate,
+		RulesRevision: sub.RulesRevision,
 	}
 	if withRules {
 		res.SubscriptionRulesRes = RespFromSubscriptionRules(sub.Rules)

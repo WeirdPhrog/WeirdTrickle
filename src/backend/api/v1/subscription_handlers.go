@@ -64,6 +64,9 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 	newSubs := make([]*models.Subscription, len(*req.Subscriptions))
 	var buildErr error
 	var buildErrStatus int
+	want := r.URL.Query().Get("revision")
+	edits := make(map[intID.ID]bool)
+	requireExact := false
 	revision := h.app.WithSubscriptions(func(subs []*models.Subscription) {
 		existingByID := make(map[intID.ID]*models.Subscription, len(subs))
 		for _, sub := range subs {
@@ -79,6 +82,15 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 			if subReq.ID != nil {
 				existing = existingByID[*subReq.ID]
 			}
+			if existing != nil && (subReq.Rules != nil || subReq.LastUpdate != nil || subReq.URL != existing.URL) {
+				edits[existing.ID] = true
+				if subReq.RulesRevision == nil {
+					requireExact = true // older clients only know the list revision
+				} else if want != "" && *subReq.RulesRevision != existing.RulesRevision {
+					buildErr, buildErrStatus = app.ErrListChanged, http.StatusConflict
+					return
+				}
+			}
 			sub, err := SubscriptionFromReq(subReq, existing)
 			if err != nil {
 				buildErr = err
@@ -88,7 +100,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 			newSubs[i] = sub
 		}
 	})
-	if want := r.URL.Query().Get("revision"); want != "" && want != revision {
+	if want != "" && want != revision && (requireExact || app.SubscriptionSettingsRevision(want) != app.SubscriptionSettingsRevision(revision)) {
 		writeListError(w, app.ErrListChanged)
 		return
 	}
@@ -100,7 +112,7 @@ func (h *Handler) PutSubscriptions(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, revision)
+	revision, err = h.app.ReplaceSubscriptionsIfCurrent(newSubs, revision, edits)
 	if err != nil {
 		writeListError(w, err)
 		return
@@ -220,10 +232,11 @@ func (h *Handler) SyncSubscription(w http.ResponseWriter, r *http.Request) {
 		rules = *rulesRes.Rules
 	}
 	utils.WriteJson(w, http.StatusOK, map[string]interface{}{
-		"revision":   target.Revision,
-		"rules":      rules,
-		"lastUpdate": target.LastUpdate,
-		"url":        target.URL,
+		"revision":      target.Revision,
+		"rulesRevision": target.RulesRevision,
+		"rules":         rules,
+		"lastUpdate":    target.LastUpdate,
+		"url":           target.URL,
 	})
 }
 

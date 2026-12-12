@@ -67,6 +67,7 @@ export const SubscriptionSchema = object({
   enable: fallback(boolean(), true),
   rules: array(SubscriptionRuleSchema),
   url: string(),
+  rulesRevision: optional(string()),
   lastUpdate: fallback(optional(number()), 0),
   interval: fallback(optional(number()), 86400),
 });

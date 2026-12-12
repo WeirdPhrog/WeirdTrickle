@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"magitrickle/api/v1"
 	"magitrickle/app"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
@@ -135,7 +137,7 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	if requests.Load() != 2 || a.subscriptionRetries[id].delay != 2*time.Minute {
 		t.Fatalf("apply failures kept fetching every minute: %d requests, retry=%+v", requests.Load(), a.subscriptionRetries[id])
 	}
-	if a.subscriptions[0].Rules[0] != oldRules[0] || a.subscriptions[0].LastCheck != 0 {
+	if a.subscriptions[0].Rules[0] != oldRules[0] || a.subscriptions[0].LastCheck != 0 || a.subscriptions[0].RulesRevision != "" || a.subscriptionRevision != "" {
 		t.Fatal("failed apply changed the last good subscription")
 	}
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err == nil {
@@ -261,10 +263,80 @@ func TestAutoRefreshPublishesRevisionWithRules(t *testing.T) {
 	if revision == "" || revision == "initial" {
 		t.Fatal("new rules became visible under old revision")
 	}
-	if _, err := a.ReplaceSubscriptionsIfCurrent(nil, "initial"); !errors.Is(err, app.ErrListChanged) {
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{{ID: sub.ID}}, "initial", map[intID.ID]bool{sub.ID: true}); !errors.Is(err, app.ErrListChanged) {
 		t.Fatalf("stale edit: %v", err)
 	}
 	if changed, err := a.SyncDueSubscriptions(now.Add(time.Minute)); err != nil || changed || a.subscriptionRevision != revision {
 		t.Fatal("unchanged feed should not invalidate edits")
+	}
+}
+
+func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
+	const draft = `{"subscriptions":[{"id":"01000000","name":"A","url":"https://a.example","rulesRevision":""},{"id":"02000000","name":"renamed","url":"https://b.example","rulesRevision":""}]}`
+	now := time.Unix(1800000000, 0)
+	newApp := func(t *testing.T) *App {
+		t.Helper()
+		a := &App{subscriptionRevision: "initial", subscriptions: []*models.Subscription{
+			{ID: intID.ID{1}, Enable: true, Interval: 60, URL: "https://a.example"},
+			{ID: intID.ID{2}, Enable: true, URL: "https://b.example"},
+		}, subscriptionFetch: func(context.Context, string, string) (string, error) { return "fresh.example", nil },
+			configLoadErr: errors.New("test: skip writing configuration")}
+		if changed, err := a.SyncDueSubscriptions(now); err != nil || !changed {
+			t.Fatalf("refresh: %t, %v", changed, err)
+		}
+		return a
+	}
+	send := func(t *testing.T, a *App, method, path, revision, body string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest(method, "/subscriptions"+path+"?save=false&revision="+revision, strings.NewReader(body)))
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	a := newApp(t)
+	stale := strings.Replace(draft, `"name":"A"`, `"rules":[]`, 1)
+	send(t, a, "PUT", "", "initial", stale, 409)
+	send(t, a, "PUT", "", "initial", strings.Replace(draft, "a.example", "new.example", 1), 409)
+	send(t, a, "PUT", "", "initial", strings.Replace(draft, `"name":"A"`, `"lastUpdate":1`, 1), 409)
+	send(t, a, "PUT", "", "initial", strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 409)
+	send(t, a, "PUT", "", "initial", draft, 200)
+	first := a.subscriptions[0]
+	if a.subscriptions[1].Name != "renamed" || len(first.Rules) != 1 || first.Rules[0].Rule != "fresh.example" || first.LastUpdate != uint32(now.Unix()) || first.LastCheck != first.LastUpdate {
+		t.Fatalf("lost edit or automatic refresh: %#v", first)
+	}
+	// The draft still has A's old rules, even after saving B successfully.
+	send(t, a, "PUT", "", a.subscriptionRevision, stale, 409)
+	send(t, a, "PUT", "", "initial", draft, 409)
+	send(t, a, "DELETE", "/02000000", "initial", "", 409)
+	fresh := send(t, a, "GET", "", "", "", 200)
+	if first.RulesRevision == "" || !strings.Contains(fresh, first.RulesRevision) {
+		t.Fatalf("missing rules revision: %s", fresh)
+	}
+	send(t, a, "PUT", "", a.subscriptionRevision, strings.Replace(stale, `"rulesRevision":""`, `"rulesRevision":"`+first.RulesRevision+`"`, 1), 200)
+	if len(a.subscriptions[0].Rules) != 0 {
+		t.Fatal("fresh rules edit was ignored")
+	}
+
+	send(t, newApp(t), "PUT", "", "initial", strings.Replace(draft, `"name":"renamed"`, `"rules":[{"rule":"b.example","type":"domain","enable":true}]`, 1), 200)
+	legacy := newApp(t)
+	send(t, legacy, "PUT", "", legacy.subscriptionRevision, strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 200)
+	send(t, newApp(t), "DELETE", "/02000000", "initial", "", 200)
+	send(t, newApp(t), "POST", "/02000000/sync", "initial", "{}", 200)
+	send(t, newApp(t), "POST", "", "initial", `{"name":"C","url":"https://c.example"}`, 200)
+}
+
+func TestRefreshBetweenSubscriptionReadAndWrite(t *testing.T) {
+	live := &models.Subscription{ID: intID.ID{1}, URL: "https://a.example", RulesRevision: "fresh", LastCheck: 2, LastUpdate: 2,
+		Rules: []*models.SubscriptionRule{{Rule: "fresh.example", Type: "domain", Enable: true}}}
+	a := &App{subscriptionRevision: "initial.fresh", subscriptions: []*models.Subscription{live}}
+	draft := &models.Subscription{ID: live.ID, URL: live.URL, Name: "renamed"}
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{draft}, "initial", nil); err != nil {
+		t.Fatal(err)
+	}
+	if draft.RulesRevision != "fresh" || draft.LastCheck != 2 || draft.LastUpdate != 2 || len(draft.Rules) != 1 || draft.Rules[0] != live.Rules[0] {
+		t.Fatalf("lost concurrent update: %#v", draft)
 	}
 }

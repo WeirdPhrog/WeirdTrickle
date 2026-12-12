@@ -120,7 +120,7 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	defer a.subscriptionSyncMu.Unlock()
 
 	a.stateMu.RLock()
-	if expected != "" && expected != a.subscriptionRevision {
+	if expected != "" && app.SubscriptionSettingsRevision(expected) != app.SubscriptionSettingsRevision(a.subscriptionRevision) {
 		a.stateMu.RUnlock()
 		return app.SubscriptionSyncResult{}, false, app.ErrListChanged
 	}
@@ -192,10 +192,11 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 		a.subscriptionRevision = rand.Text()
 	}
 	return app.SubscriptionSyncResult{
-		Revision:   a.subscriptionRevision,
-		URL:        current.URL,
-		LastUpdate: current.LastUpdate,
-		Rules:      current.Rules,
+		Revision:      a.subscriptionRevision,
+		RulesRevision: current.RulesRevision,
+		URL:           current.URL,
+		LastUpdate:    current.LastUpdate,
+		Rules:         current.Rules,
 	}, urlChanged || rulesChanged, nil
 }
 
@@ -275,6 +276,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		rules      []*models.SubscriptionRule
 		lastCheck  uint32
 		lastUpdate uint32
+		changed    bool
 	}
 
 	a.stateMu.Lock()
@@ -292,6 +294,7 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 			rules:      sub.Rules,
 			lastCheck:  sub.LastCheck,
 			lastUpdate: sub.LastUpdate,
+			changed:    p.changed,
 		})
 		sub.LastCheck = nowSeconds
 		if p.changed {
@@ -325,10 +328,16 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		}
 		return true, err
 	}
+	refresh := rand.Text()
 	for _, p := range plans {
 		delete(a.subscriptionRetries, p.id)
 	}
-	a.subscriptionRevision = rand.Text()
+	for _, r := range rollback {
+		if r.changed {
+			r.sub.RulesRevision = refresh
+		}
+	}
+	a.subscriptionRevision = app.SubscriptionSettingsRevision(a.subscriptionRevision) + "." + refresh
 	a.stateMu.Unlock()
 
 	if err := a.SaveConfig(); err != nil {

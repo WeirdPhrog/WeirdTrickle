@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"magitrickle/models"
@@ -19,11 +20,19 @@ var (
 	ErrSubscriptionFetch    = errors.New("subscription fetch failed")
 )
 
+// Scheduled refreshes replace only the suffix. User edits and reloads
+// replace the entire revision, invalidating every outstanding draft.
+func SubscriptionSettingsRevision(revision string) string {
+	settings, _, _ := strings.Cut(revision, ".")
+	return settings
+}
+
 type SubscriptionSyncResult struct {
-	Revision   string
-	URL        string
-	LastUpdate uint32
-	Rules      []*models.SubscriptionRule
+	RulesRevision string
+	Revision      string
+	URL           string
+	LastUpdate    uint32
+	Rules         []*models.SubscriptionRule
 }
 
 // Main is the application surface used by the HTTP and Unix-socket API.
@@ -37,7 +46,7 @@ type Main interface {
 	ReplaceGroupsIfCurrent(groups []*models.Group, expected string) (string, error)
 	RemoveGroupByID(id intID.ID) (bool, error)
 	WithSubscriptions(fn func([]*models.Subscription)) string
-	ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string) (string, error)
+	ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription, expected string, edits map[intID.ID]bool) (string, error)
 	AddSubscriptionIfCurrent(subscription *models.Subscription, expected string) (string, error)
 	RemoveSubscriptionByID(id intID.ID, expected string) (string, error)
 	SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride, expected string) (result SubscriptionSyncResult, changed bool, err error)
