@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"magitrickle/config"
 	"magitrickle/constant"
@@ -130,10 +129,9 @@ func (a *App) loadConfig(filename string) (err error) {
 			}
 			applyIfSet(&nextConfig.DNSProxy.MaxConcurrent, cfg.App.DNSProxy.MaxConcurrent)
 			if cfg.App.DNSProxy.Timeout != nil {
-				// Preserve legacy configs that stored a bare millisecond count.
-				t := *cfg.App.DNSProxy.Timeout
-				if t < time.Millisecond {
-					t *= time.Millisecond
+				t, err := config.ParseDuration(*cfg.App.DNSProxy.Timeout, "ms")
+				if err != nil || t <= 0 {
+					return fmt.Errorf("invalid dnsProxy.timeout: expected a positive duration")
 				}
 				nextConfig.DNSProxy.Timeout = t
 			}
@@ -146,10 +144,9 @@ func (a *App) loadConfig(filename string) (err error) {
 			if cfg.App.Netfilter.IPSet != nil {
 				applyIfSet(&nextConfig.Netfilter.IPSet.TablePrefix, cfg.App.Netfilter.IPSet.TablePrefix)
 				if cfg.App.Netfilter.IPSet.AdditionalTTL != nil {
-					// Preserve legacy configs that stored a bare second count.
-					t := *cfg.App.Netfilter.IPSet.AdditionalTTL
-					if t < time.Second {
-						t *= time.Second
+					t, err := config.ParseDuration(*cfg.App.Netfilter.IPSet.AdditionalTTL, "s")
+					if err != nil || t < 0 {
+						return fmt.Errorf("invalid ipset.additionalTTL: expected a non-negative duration")
 					}
 					nextConfig.Netfilter.IPSet.AdditionalTTL = t
 				}
@@ -291,7 +288,7 @@ func (a *App) saveConfigLocked(filename string) error {
 				DisableDropAAAA: &a.config.DNSProxy.DisableDropAAAA,
 				MaxIdleConns:    &a.config.DNSProxy.MaxIdleConns,
 				MaxConcurrent:   &a.config.DNSProxy.MaxConcurrent,
-				Timeout:         &a.config.DNSProxy.Timeout,
+				Timeout:         new(a.config.DNSProxy.Timeout.String()),
 			},
 			Netfilter: &config.Netfilter{
 				IPTables: &config.IPTables{
@@ -299,7 +296,7 @@ func (a *App) saveConfigLocked(filename string) error {
 				},
 				IPSet: &config.IPSet{
 					TablePrefix:   &a.config.Netfilter.IPSet.TablePrefix,
-					AdditionalTTL: &a.config.Netfilter.IPSet.AdditionalTTL,
+					AdditionalTTL: new(a.config.Netfilter.IPSet.AdditionalTTL.String()),
 				},
 				DisableIPv4:         &a.config.Netfilter.DisableIPv4,
 				DisableIPv6:         &a.config.Netfilter.DisableIPv6,

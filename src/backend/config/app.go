@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 type App struct {
 	HTTPWeb                    *HTTPWeb   `yaml:"httpWeb"`
@@ -37,7 +40,7 @@ type DNSProxy struct {
 	DisableDropAAAA *bool           `yaml:"disableDropAAAA"`
 	MaxIdleConns    *uint           `yaml:"maxIdleConns"`
 	MaxConcurrent   *uint           `yaml:"maxConcurrent"`
-	Timeout         *time.Duration  `yaml:"timeout"`
+	Timeout         *string         `yaml:"timeout"`
 }
 
 type DNSProxyServer struct {
@@ -58,6 +61,15 @@ type IPTables struct {
 }
 
 type IPSet struct {
-	TablePrefix   *string        `yaml:"tablePrefix"`
-	AdditionalTTL *time.Duration `yaml:"additionalTTL"`
+	TablePrefix   *string `yaml:"tablePrefix"`
+	AdditionalTTL *string `yaml:"additionalTTL"`
+}
+
+// Early configs used bare millisecond or second counts. Explicit units
+// are authoritative, even below one legacy unit.
+func ParseDuration(value string, legacyUnit string) (time.Duration, error) {
+	if _, err := strconv.ParseInt(value, 10, 64); err == nil {
+		value += legacyUnit
+	}
+	return time.ParseDuration(value)
 }
