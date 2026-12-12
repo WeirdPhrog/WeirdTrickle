@@ -197,13 +197,27 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 		URL:           current.URL,
 		LastUpdate:    current.LastUpdate,
 		Rules:         current.Rules,
-	}, urlChanged || rulesChanged, nil
+	}, urlChanged || rulesChanged || a.subscriptionSavePending.Load(), nil
 }
 
 func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, error) {
+	return a.syncDueSubscriptionsTo(ctx, now, cfgFileLocation)
+}
+
+func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filename string) (bool, error) {
 	started := time.Now()
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
+
+	// Persist the latest snapshot once per scheduler tick, even when no
+	// feed is due. Successful manual saves and reloads clear the flag too.
+	defer func() {
+		if a.subscriptionSavePending.Load() {
+			if err := a.saveConfig(filename); err != nil {
+				log.Error().Err(err).Msg("failed to save subscriptions; will retry")
+			}
+		}
+	}()
 
 	type dueRef struct {
 		id            intID.ID
@@ -338,11 +352,8 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 		}
 	}
 	a.subscriptionRevision = app.SubscriptionSettingsRevision(a.subscriptionRevision) + "." + refresh
+	a.subscriptionSavePending.Store(true)
 	a.stateMu.Unlock()
-
-	if err := a.SaveConfig(); err != nil {
-		log.Error().Err(err).Msg("failed to save config file")
-	}
 	return true, nil
 }
 

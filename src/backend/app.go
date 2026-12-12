@@ -39,6 +39,7 @@ type App struct {
 	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
 	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
 	routingRestoresPending              atomic.Bool
+	subscriptionSavePending             atomic.Bool
 	stateMu                             sync.RWMutex
 	groupRevision, subscriptionRevision string // protected by stateMu
 	configFileMu                        sync.Mutex

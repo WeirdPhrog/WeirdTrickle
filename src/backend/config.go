@@ -213,6 +213,7 @@ func (a *App) loadConfig(filename string) (err error) {
 	}
 	a.subscriptionRevision = rand.Text()
 	// Configuration readers see the new snapshot only after routing succeeded.
+	a.subscriptionSavePending.Store(false)
 	a.config = nextConfig
 	a.publishConfigLocked()
 	a.setupLogging()
@@ -323,6 +324,7 @@ func (a *App) saveConfigLocked(filename string) error {
 	if err := writeConfigAtomically(filename, out); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
+	a.subscriptionSavePending.Store(false)
 	return nil
 }
 
