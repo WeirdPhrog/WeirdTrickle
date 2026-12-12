@@ -37,6 +37,11 @@ func isValidNamespace(pattern string) bool {
 	return domainCharRe.MatchString(pattern)
 }
 
+func isIPv4Address(pattern string) bool {
+	addr, ok := parseSubnetAddress(pattern)
+	return ok && addr.Is4()
+}
+
 func parseSubnetAddress(pattern string) (netip.Addr, bool) {
 	if strings.Contains(pattern, "/") {
 		prefix, err := netip.ParsePrefix(pattern)

@@ -68,11 +68,11 @@ func normalizeSubscriptionRule(pattern string) string {
 	}
 	// Domain notation must not turn malformed IP/CIDR input into a network
 	// routing rule, or reinterpret an ambiguous numeric domain as an IP.
-	if pattern != original {
-		kind := detectSubscriptionRuleType(pattern)
-		if kind == "" || (domainNotation && kind != models.RuleTypeNamespace) {
-			return original
-		}
+	if domainNotation && (!isValidNamespace(pattern) || isIPv4Address(pattern)) {
+		return original
+	}
+	if pattern != original && detectSubscriptionRuleType(pattern) == "" {
+		return original
 	}
 	return strings.ToLower(pattern)
 }
