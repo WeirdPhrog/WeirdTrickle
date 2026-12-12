@@ -14,6 +14,21 @@ func fetchTestList(rawURL string) (string, error) {
 	return fetchListWithPolicy(context.Background(), rawURL, "", func(string) error { return nil })
 }
 
+func TestRejectPartialList(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusPartialContent} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", "bytes 0-12/29")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("192.0.2.0/24\n"))
+		}))
+		list, err := fetchTestList(server.URL)
+		server.Close()
+		if err == nil || list != "" {
+			t.Fatalf("HTTP %d: accepted a partial list", status)
+		}
+	}
+}
+
 func TestFetchListFollowsRedirects(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

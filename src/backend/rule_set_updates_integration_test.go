@@ -267,6 +267,20 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 			assertEgress("mtother")
 		}
 	}
+	// These destinations belong to the VPN subscription both before and
+	// during a combined mode + membership change. Never exempt the new IPs.
+	emptyDirect := *direct
+	emptyDirect.Rules = nil
+	check(a.UpdateGroup(&emptyDirect))
+	resetCounters()
+	check(a.UpdateGroup(&viaOther))
+	assertEgress("mtother")
+	check(a.UpdateGroup(&emptyDirect))
+	resetCounters()
+	check(a.ReplaceGroups([]*models.Group{&viaOther, &disabledGroup, &received}))
+	assertEgress("mtother")
+	check(a.ReplaceGroups([]*models.Group{direct, &disabledGroup, receiver}))
+	assertDirect()
 	// A failed rollback suspends a direct set by withdrawing its exemption: the
 	// addresses fall back to the subscription VPN, never to the system route.
 	directSet := a.userRuleSets[0]

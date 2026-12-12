@@ -1,6 +1,8 @@
 package iptables
 
 import (
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -17,7 +19,7 @@ func (c *chainOverride) Compile(chainName []byte, existedRules []Rule) ([]comman
 	if existedRules != nil && len(existedRules) == len(c.rules) {
 		match := true
 		for idx, r := range c.rules {
-			if !ruleEqual(r, existedRules[idx]) {
+			if !ruleEqual(r, existedRules[idx]) && !equivalentMark(r, existedRules[idx]) {
 				match = false
 				break
 			}
@@ -33,6 +35,27 @@ func (c *chainOverride) Compile(chainName []byte, existedRules []Rule) ([]comman
 		out[i+1] = command{Option: optionAppend, Chain: chainName, Rule: r}
 	}
 	return out, -128, nil
+}
+
+// iptables-save expands the two forms we emit on Keenetic. Only full
+// masks have the same meaning. Keep comparing every other rule literally.
+func equivalentMark(want, got Rule) bool {
+	if len(want) < 3 || len(got) < 3 || string(want[0]) != "-j" || !ruleEqual(want[:2], got[:2]) {
+		return false
+	}
+	switch string(want[1]) {
+	case "MARK":
+		if len(want) != 4 || len(got) != 4 || string(want[2]) != "--set-mark" || string(got[2]) != "--set-xmark" {
+			return false
+		}
+		value, full := strings.CutSuffix(string(got[3]), "/0xffffffff")
+		n, err := strconv.ParseUint(value, 0, 32)
+		return full && err == nil && strconv.FormatUint(n, 10) == string(want[3])
+	case "CONNMARK":
+		return len(want) == 3 && string(want[2]) == "--save-mark" && len(got) == 7 && string(got[2]) == "--save-mark" &&
+			string(got[3]) == "--nfmask" && string(got[4]) == "0xffffffff" && string(got[5]) == "--ctmask" && string(got[6]) == "0xffffffff"
+	}
+	return false
 }
 
 func (c *chainOverride) Append(r Rule) error {

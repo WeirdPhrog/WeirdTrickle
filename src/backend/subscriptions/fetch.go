@@ -96,10 +96,13 @@ func fetchListAttemptWithPolicy(ctx context.Context, rawURL, interfaceName strin
 		}
 
 		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode != http.StatusOK {
 			return "", fmt.Errorf("bad response status: %d", resp.StatusCode)
 		}
 
+		if resp.Header.Values("Content-Range") != nil {
+			return "", fmt.Errorf("partial subscription response")
+		}
 		if resp.ContentLength > maxListBytes {
 			return "", fmt.Errorf("subscription exceeds 16 MiB limit")
 		}

@@ -9,7 +9,7 @@ import (
 // while a large routing update is in progress. Matching answers still use the
 // locked live state, so they cannot escape before their routes are installed.
 type dnsRuleSnapshot struct {
-	rules []*models.Rule
+	indexes []models.DomainIndex
 }
 
 func (a *App) beginConfigDNSRulesLocked(pending []rulesets.Spec) {
@@ -34,11 +34,9 @@ func (a *App) dnsRuleSetSnapshot(names []string) []*RuleSet {
 }
 
 func (s *dnsRuleSnapshot) matches(names []string) bool {
-	for _, rule := range s.rules {
-		for _, name := range names {
-			if rule.IsMatch(name) {
-				return true
-			}
+	for _, d := range s.indexes {
+		if d.Matches(names) {
+			return true
 		}
 	}
 	return false
@@ -48,31 +46,14 @@ func (s *dnsRuleSnapshot) matches(names []string) bool {
 // transaction (or rollback) finishes, including new groups and subscriptions.
 func (a *App) publishDNSRulesLocked(pending []rulesets.Spec) {
 	snapshot := &dnsRuleSnapshot{}
-	appendGroup := func(group *models.Group) {
-		if group == nil || !group.Enable {
-			return
-		}
-		for _, rule := range group.Rules {
-			if !rule.Enable {
-				continue
-			}
-			switch rule.Type {
-			case models.RuleTypeDomain, models.RuleTypeNamespace, models.RuleTypeWildcard:
-				snapshot.rules = append(snapshot.rules, rule)
-			}
-		}
-	}
-	for _, group := range a.userRuleSets {
-		appendGroup(group.Model())
-	}
-	for _, group := range a.subscriptionRuleSets {
-		appendGroup(group.Model())
+	for _, group := range a.ruleSetSnapshotLocked() {
+		snapshot.indexes = append(snapshot.indexes, group.model.Load().domains)
 	}
 	for _, spec := range pending {
-		appendGroup(modelFromSpec(spec))
+		snapshot.indexes = append(snapshot.indexes, models.IndexDomains(modelFromSpec(spec)))
 	}
 	for _, spec := range a.configDNSRules {
-		appendGroup(modelFromSpec(spec))
+		snapshot.indexes = append(snapshot.indexes, models.IndexDomains(modelFromSpec(spec)))
 	}
 	a.dnsRules.Store(snapshot)
 }

@@ -38,7 +38,7 @@ func (a *App) RoutingStatus() []models.RoutingRestoreStatus {
 		for _, g := range sets {
 			if state := g.restoreState.Load(); state != nil {
 				statuses = append(statuses, models.RoutingRestoreStatus{
-					ID: g.IDValue(), Name: g.DisplayName(), Subscription: g.spec.Subscription,
+					ID: g.IDValue(), Name: g.DisplayName(), Subscription: g.subscription,
 					Error: state.err, NextRetryAt: state.next.Unix(), RetryDelaySeconds: uint32(state.delay / time.Second),
 				})
 			}

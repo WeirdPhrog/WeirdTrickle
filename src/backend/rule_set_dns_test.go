@@ -19,7 +19,7 @@ func TestDNSRulesTrackGroupEditsAndExcludeSubnetRules(t *testing.T) {
 		{Type: models.RuleTypeNamespace, Rule: "disabled.example", Enable: false},
 	}}
 	g := newRuleSet(rulesets.Spec{Model: group}, nil)
-	if got := g.domainRules(); len(got) != 1 || got[0] != domain {
+	if got := g.model.Load().domains; !got.Match(domain.Rule) || got.Match("disabled.example") {
 		t.Fatalf("unexpected DNS rules: %v", got)
 	}
 	if len(g.RuleModels()) != 4 {
@@ -30,7 +30,7 @@ func TestDNSRulesTrackGroupEditsAndExcludeSubnetRules(t *testing.T) {
 	if err := g.updateModel(&updated); err != nil {
 		t.Fatal(err)
 	}
-	if got := g.domainRules(); len(got) != 1 || !got[0].IsMatch("new.example") || got[0].IsMatch("example.com") {
+	if got := g.model.Load().domains; !got.Match("new.example") || got.Match("example.com") {
 		t.Fatal("DNS rules did not follow the edited model")
 	}
 	disabled := updated
@@ -38,13 +38,13 @@ func TestDNSRulesTrackGroupEditsAndExcludeSubnetRules(t *testing.T) {
 	if err := g.updateModel(&disabled); err != nil {
 		t.Fatal(err)
 	}
-	if len(g.domainRules()) != 0 {
+	if !g.model.Load().domains.Empty() {
 		t.Fatal("disabled group still participates in DNS matching")
 	}
 	if err := g.updateModel(group); err != nil {
 		t.Fatal(err)
 	}
-	if got := g.domainRules(); len(got) != 1 || got[0] != domain {
+	if got := g.model.Load().domains; !got.Match(domain.Rule) || got.Match("disabled.example") {
 		t.Fatal("restoring the original model did not restore its DNS rules")
 	}
 }
@@ -59,12 +59,10 @@ func TestDNSRulesConcurrentModelPublication(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for n := 0; n < 100; n++ {
-				for _, rule := range g.domainRules() {
-					if !rule.IsMatch("first.example") {
-						t.Error("non-domain rule reached the DNS matcher")
-					}
+				model := g.model.Load()
+				if model.domains.Match("first.example") != (model.group == first) {
+					t.Error("inconsistent model and DNS rules")
 				}
-				g.Model()
 			}
 		}()
 	}
@@ -93,7 +91,8 @@ func BenchmarkDNSRuleScan(b *testing.B) {
 				for n := 0; n < b.N; n++ {
 					rules := g.RuleModels()
 					if filtered {
-						rules = g.domainRules()
+						g.model.Load().domains.Match("example.com")
+						continue
 					}
 					for _, rule := range rules {
 						if rule.IsEnabled() && rule.IsMatch("example.com") {

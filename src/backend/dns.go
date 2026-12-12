@@ -99,7 +99,7 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 		Msg("request received")
 
 	for _, q := range reqMsg.Question {
-		log.Info().
+		log.Debug().
 			Str("id", idStr).
 			Str("name", q.Name).
 			Int("qtype", int(q.Qtype)).
@@ -313,7 +313,7 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
 		} else if matched {
-			log.Info().Str("address", ip.String()).Str("group", group.DisplayName()).
+			log.Debug().Str("address", ip.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}
 	}
@@ -328,19 +328,15 @@ func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, er
 	if !g.Enabled() || !g.ConfiguredEnabled() {
 		return false, nil
 	}
-	for _, rule := range g.domainRules() {
-		for _, name := range names {
-			if rule.IsMatch(name) {
-				if g.ipset == nil || g.ipsetToLink == nil {
-					return true, fmt.Errorf("routing is not ready")
-				}
-				addr, ok := netip.AddrFromSlice(ip)
-				if !ok {
-					return true, fmt.Errorf("invalid address %s", ip)
-				}
-				return true, g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), &ttl)
-			}
+	if g.model.Load().domains.Matches(names) {
+		if g.ipset == nil || g.ipsetToLink == nil {
+			return true, fmt.Errorf("routing is not ready")
 		}
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			return true, fmt.Errorf("invalid address %s", ip)
+		}
+		return true, g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), &ttl)
 	}
 	return false, nil
 }

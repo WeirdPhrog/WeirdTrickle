@@ -49,6 +49,13 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 		if oldAlias.Alias == alias && oldAlias.Deadline.After(deadline) {
 			deadline = oldAlias.Deadline
 		}
+		if oldAlias.Alias != alias && time.Now().Before(oldAlias.Deadline) {
+			// Keep already returned IPs until their original deadlines, but
+			// stop following future changes at the previous target.
+			for _, addr := range r.addressesLocked(oldAlias.Alias) {
+				r.addAddressLocked(domainName, addr.Address, addr.Deadline)
+			}
+		}
 		r.removeReverseAlias(oldAlias.Alias, domainName)
 	}
 
@@ -81,8 +88,10 @@ func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
+	r.addAddressLocked(domainName, addr, time.Now().Add(time.Duration(ttl)*time.Second))
+}
 
+func (r *Records) addAddressLocked(domainName string, addr net.IP, deadline time.Time) {
 	addresses := r.addresses[domainName]
 	for _, aRecord := range addresses {
 		// Compare bytes, not net.IP.Equal: a 4-byte A address and a 16-byte
@@ -169,7 +178,10 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
+	return r.addressesLocked(domainName)
+}
 
+func (r *Records) addressesLocked(domainName string) []*Address {
 	now := time.Now()
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
@@ -184,18 +196,11 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 				queue = append(queue, target)
 			}
 		}
-		if addresses, ok := r.addresses[domainName]; ok && len(addresses) > 0 {
-			// Фильтруем просроченные адреса (только чтение, без удаления)
-			var valid []*Address
-			for _, addr := range addresses {
-				if !now.After(addr.Deadline) {
-					// Readers retain these records after the lock is released.
-					valid = append(valid, &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline})
-				}
-			}
-			if len(valid) > 0 {
-				result = append(result, valid...)
-				continue
+		// An owner can still have live A/AAAA or HTTPS hints when it
+		// switches to a CNAME. Walk both paths, including chained aliases.
+		for _, addr := range r.addresses[domainName] {
+			if now.Before(addr.Deadline) {
+				result = append(result, &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline})
 			}
 		}
 
@@ -258,6 +263,7 @@ func (r *Records) cleanupRecords() {
 		if idx == 0 {
 			delete(r.addresses, name)
 		} else {
+			clear(addresses[idx:])
 			r.addresses[name] = addresses[:idx]
 		}
 	}

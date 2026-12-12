@@ -167,6 +167,10 @@ func (a *App) refreshDNSRemap() error {
 	if err != nil {
 		return err
 	}
+	// A commit includes every table. Do not expose a partially assembled
+	// mangle chain to the remap commit, or partial DNAT rules to the NDM hook.
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
 	return a.dnsOverrider.UpdateAddresses(addresses)
 }
 

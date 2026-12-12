@@ -18,8 +18,9 @@ import (
 )
 
 type RuleSet struct {
-	spec  rulesets.Spec
-	model atomic.Pointer[ruleSetModel]
+	runtimeKey   string
+	subscription bool
+	model        atomic.Pointer[ruleSetModel]
 
 	enabled atomic.Bool
 	locker  sync.Mutex
@@ -32,8 +33,8 @@ type RuleSet struct {
 }
 
 type ruleSetModel struct {
-	group       *models.Group
-	domainRules []*models.Rule
+	group   *models.Group
+	domains models.DomainIndex
 }
 
 func (g *RuleSet) Enabled() bool {
@@ -42,10 +43,11 @@ func (g *RuleSet) Enabled() bool {
 
 func newRuleSet(spec rulesets.Spec, app *App) *RuleSet {
 	g := &RuleSet{
-		spec: spec,
-		app:  app,
+		runtimeKey:   spec.RuntimeKey,
+		subscription: spec.Subscription,
+		app:          app,
 	}
-	g.storeModel(spec.Model)
+	g.storeModel(modelFromSpec(spec))
 	return g
 }
 
@@ -55,69 +57,15 @@ func (g *RuleSet) Model() *models.Group {
 }
 
 func (g *RuleSet) storeModel(group *models.Group) {
-	if group == nil {
-		group = modelFromSpec(g.spec)
-	}
-	model := &ruleSetModel{group: group}
-	for _, rule := range group.Rules {
-		if !rule.Enable {
-			continue
-		}
-		switch rule.Type {
-		case models.RuleTypeDomain, models.RuleTypeNamespace, models.RuleTypeWildcard:
-			model.domainRules = append(model.domainRules, rule)
-		}
-	}
-	// Publish the model and its DNS subset together, including on rollback.
-	g.model.Store(model)
+	g.model.Store(&ruleSetModel{group: group, domains: models.IndexDomains(group)})
 }
 
-func (g *RuleSet) domainRules() []*models.Rule {
-	model := g.model.Load()
-	if !model.group.Enable {
-		return nil
-	}
-	return model.domainRules
-}
-
-func (g *RuleSet) IDValue() intID.ID {
-	if model := g.Model(); model != nil {
-		return model.ID
-	}
-	return g.spec.ID
-}
-
-func (g *RuleSet) RuntimeKey() string {
-	return g.spec.RuntimeKey
-}
-
-func (g *RuleSet) DisplayName() string {
-	if model := g.Model(); model != nil {
-		return model.Name
-	}
-	return g.spec.Name
-}
-
-func (g *RuleSet) RouteInterface() string {
-	if model := g.Model(); model != nil {
-		return model.Interface
-	}
-	return g.spec.Interface
-}
-
-func (g *RuleSet) RuleModels() []*models.Rule {
-	if model := g.Model(); model != nil {
-		return model.Rules
-	}
-	return g.spec.Rules
-}
-
-func (g *RuleSet) ConfiguredEnabled() bool {
-	if model := g.Model(); model != nil {
-		return model.Enable
-	}
-	return g.spec.Enable
-}
+func (g *RuleSet) IDValue() intID.ID          { return g.Model().ID }
+func (g *RuleSet) RuntimeKey() string         { return g.runtimeKey }
+func (g *RuleSet) DisplayName() string        { return g.Model().Name }
+func (g *RuleSet) RouteInterface() string     { return g.Model().Interface }
+func (g *RuleSet) RuleModels() []*models.Rule { return g.Model().Rules }
+func (g *RuleSet) ConfiguredEnabled() bool    { return g.Model().Enable }
 
 func (g *RuleSet) updateModel(model *models.Group) error {
 	g.locker.Lock()
@@ -133,7 +81,13 @@ func (g *RuleSet) updateModel(model *models.Group) error {
 	// replaces the routing link instead of changing the interface in place.
 	modeChanged := isDirect(previous.Interface) != isDirect(model.Interface)
 	if g.Enabled() && previous.Enable && model.Enable && modeChanged {
-		return g.switchModeLocked(previous, model)
+		if isDirect(model.Interface) {
+			return g.switchModeLocked(previous, model)
+		}
+		if err := g.leaveDirectLocked(model.Interface); err != nil {
+			return err
+		}
+		previous = g.Model()
 	}
 	if g.Enabled() && previous.Enable && model.Enable {
 		// DNS additions use this same lock. Prepare replacement sets without
@@ -179,13 +133,23 @@ func (g *RuleSet) updateModel(model *models.Group) error {
 	return nil
 }
 
+// A direct exclusion must never gain new members while changing to VPN.
+// First link the existing IPs to the VPN, then let the ordinary update
+// replace membership. The outer reconciliation also rolls back this step.
+func (g *RuleSet) leaveDirectLocked(iface string) error {
+	previous := g.Model()
+	viaVPN := *previous
+	viaVPN.Interface = iface
+	return g.switchModeLocked(previous, &viaVPN)
+}
+
 // Make before break. A direct exemption precedes both tiers, so enabling it
 // before unlinking a VPN set, or withdrawing it only after a VPN set is linked,
 // moves the traffic in one firewall commit, never through other rule sets.
 // The ipset is kept; on failure the previous link and rules stay in place.
 func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 	current := g.ipsetToLink
-	next := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), model.Interface, g.ipset, g.spec.Subscription)
+	next := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), model.Interface, g.ipset, g.subscription)
 	g.storeModel(model)
 	rollback := func(err error) error {
 		errs := []error{err, next.Disable()}
@@ -197,8 +161,7 @@ func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 		if err := next.ClearIfDisabled(); err != nil {
 			return rollback(err)
 		}
-	}
-	if err := g.sync(); err != nil {
+	} else if err := g.sync(); err != nil {
 		return rollback(err)
 	}
 	if err := next.Enable(); err != nil {
@@ -254,7 +217,7 @@ func (g *RuleSet) enable() error {
 	}
 
 	ipset := g.app.nfHelper.IPSet(g.RuntimeKey())
-	ipsetToLink := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), g.RouteInterface(), ipset, g.spec.Subscription)
+	ipsetToLink := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), g.RouteInterface(), ipset, g.subscription)
 	if err := ipsetToLink.ClearIfDisabled(); err != nil {
 		return fmt.Errorf("failed to clear iptables: %w", err)
 	}
@@ -314,13 +277,14 @@ func (g *RuleSet) Disable() error {
 }
 
 func (g *RuleSet) sync() error {
-	return g.syncRules(g.RuleModels(), false)
+	model := g.model.Load()
+	return g.syncRules(model.group.Rules, model.domains, false)
 }
 
-func (g *RuleSet) syncRules(rules []*models.Rule, retainOld bool) error {
+func (g *RuleSet) syncRules(rules []*models.Rule, domains models.DomainIndex, retainOld bool) error {
 	now := time.Now()
 	next := make(map[netip.Prefix]netfilterTools.IPSetTimeout)
-	knownDomains := g.app.recordsCache.ListKnownDomains()
+
 	for _, domain := range rules {
 		if !domain.IsEnabled() {
 			continue
@@ -331,24 +295,25 @@ func (g *RuleSet) syncRules(rules []*models.Rule, retainOld bool) error {
 				next[prefix] = nil
 			}
 
-		default:
-			for _, domainName := range knownDomains {
-				if !domain.IsMatch(domainName) {
+		}
+	}
+	if !domains.Empty() {
+		for _, domainName := range g.app.recordsCache.ListKnownDomains() {
+			if !domains.Match(domainName) {
+				continue
+			}
+			for _, address := range g.app.recordsCache.GetAddresses(domainName) {
+				ttl := remainingTTL(address.Deadline, now)
+				if ttl == 0 {
 					continue
 				}
-				for _, address := range g.app.recordsCache.GetAddresses(domainName) {
-					ttl := remainingTTL(address.Deadline, now)
-					if ttl == 0 {
-						continue
-					}
-					addr, ok := netip.AddrFromSlice(address.Address)
-					if !ok {
-						continue
-					}
-					host := netip.PrefixFrom(addr, addr.BitLen())
-					if oldTTL, exists := next[host]; !exists || (oldTTL != nil && ttl > *oldTTL) {
-						next[host] = &ttl
-					}
+				addr, ok := netip.AddrFromSlice(address.Address)
+				if !ok {
+					continue
+				}
+				host := netip.PrefixFrom(addr, addr.BitLen())
+				if oldTTL, exists := next[host]; !exists || (oldTTL != nil && ttl > *oldTTL) {
+					next[host] = &ttl
 				}
 			}
 		}
@@ -432,15 +397,18 @@ func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) error {
 	if g.ipset == nil || g.ipsetToLink == nil {
 		return fmt.Errorf("routing is not ready")
 	}
-	// A direct set keeps its exemption until the replacement link is ready; see
-	// switchModeLocked. Withdrawing it here would route through other sets.
-	if g.RouteInterface() != model.Interface && !isDirect(g.RouteInterface()) {
+	if isDirect(g.RouteInterface()) && !isDirect(model.Interface) {
+		// In a multi-list move even the preparation can add new addresses.
+		if err := g.leaveDirectLocked(model.Interface); err != nil {
+			return err
+		}
+	} else if g.RouteInterface() != model.Interface {
 		if err := g.ipsetToLink.SetInterface(netfilterTools.Blackhole); err != nil {
 			return err
 		}
 	}
 	if retainOld && !sameRules(g.RuleModels(), model.Rules) {
-		return g.syncRules(model.Rules, true)
+		return g.syncRules(model.Rules, models.IndexDomains(model), true)
 	}
 	return nil
 }

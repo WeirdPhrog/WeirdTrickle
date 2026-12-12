@@ -161,6 +161,17 @@ func TestIPv4AndMappedAddressesStaySeparate(t *testing.T) {
 	}
 }
 
+func TestLiveAddressDoesNotHideCNAME(t *testing.T) {
+	r := New()
+	r.AddAddress("app", net.IPv4(192, 0, 2, 1).To4(), 3600)
+	r.AddAlias("app", "edge", 3600)
+	r.AddAlias("edge", "cdn", 3600)
+	r.AddAddress("cdn", net.ParseIP("2001:db8::1"), 3600)
+	if got := r.GetAddresses("app"); len(got) != 2 || len(got[1].Address) != net.IPv6len {
+		t.Fatalf("missing address after CNAME change: %v", got)
+	}
+}
+
 func TestAliasUpdate(t *testing.T) {
 	r := New()
 	r.AddAddress("target1", []byte{1, 1, 1, 1}, 60)
@@ -175,8 +186,19 @@ func TestAliasUpdate(t *testing.T) {
 	// Update alias to point to target2
 	r.AddAlias("alias", "target2", 60)
 	records = r.GetAddresses("alias")
-	if !bytes.Equal(records[0].Address, []byte{2, 2, 2, 2}) {
-		t.Fatal("should resolve to target2 after update")
+	if len(records) != 2 || !bytes.Equal(records[1].Address, []byte{2, 2, 2, 2}) || !bytes.Equal(records[0].Address, []byte{1, 1, 1, 1}) {
+		t.Fatal("expected current and previously issued IPs")
+	}
+	r.AddAddress("target1", []byte{3, 3, 3, 3}, 90)
+	if len(r.GetAddresses("alias")) != 2 {
+		t.Fatal("still following old target")
+	}
+	if !records[0].Deadline.Equal(r.addresses["target1"][0].Deadline) {
+		t.Fatal("retained IP lifetime changed")
+	}
+	r.addresses["alias"][0].Deadline = time.Now().Add(-time.Second)
+	if got := r.GetAddresses("alias"); len(got) != 1 || got[0].Address[0] != 2 {
+		t.Fatal("expired address retained")
 	}
 
 	// Verify reverse index updated correctly
