@@ -153,6 +153,31 @@ valid.com`);
     await expect(page.locator(".rule .pattern-input")).toHaveValue("new.example");
   });
 
+  test("saving as soon as possible sends every batch of imported rules", async ({ page }) => {
+    const dialog = await openImportDialog(page);
+    const patterns = Array.from({ length: 901 }, (_, i) => "host" + i + ".example");
+    await dialog.locator("textarea").fill(patterns.join("\n"));
+    await page.route("**/groups?save=true*", (route) => route.fulfill({ json: {} }));
+    const saved = page.waitForRequest(
+      (req) => req.method() === "PUT" && req.url().includes("/groups?save=true"),
+    );
+    // Click at the first opportunity, even between two batches on fast machines.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const save = document.querySelector<HTMLButtonElement>("#save-changes:not(.inactive)");
+        if (save && !save.disabled) {
+          observer.disconnect();
+          save.click();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    });
+    await page.keyboard.press("Control+Enter");
+    const rules = (await saved).postDataJSON().groups[0].rules;
+    expect(rules).toHaveLength(patterns.length);
+    expect(rules.map((rule: { rule: string }) => rule.rule)).toEqual(patterns);
+  });
+
   test("auto import ignores comments before splitting on commas", async ({ page }) => {
     const dialog = await openImportDialog(page);
     const input = dialog.locator("textarea");

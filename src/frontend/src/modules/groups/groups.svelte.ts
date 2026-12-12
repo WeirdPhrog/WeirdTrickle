@@ -85,7 +85,11 @@ type SearchHighlightSegment = {
 };
 
 export class GroupsStore extends ListStore<Group> {
-  canSave = $derived(this.ready && !this.saving && this.tracker.isDirty && this.valid_rules);
+  // Imports yield between batches. Do not persist a partial draft.
+  importing = $state(false);
+  canSave = $derived(
+    this.ready && !this.importing && !this.saving && this.tracker.isDirty && this.valid_rules,
+  );
 
   searchMatchedGroupIds = $state<Set<string>>(new Set());
   searchRuleMatches = $state<Map<string, number>>(new Map());

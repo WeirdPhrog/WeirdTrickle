@@ -56,8 +56,6 @@
   });
 
   let importedGroups = $state<Group[]>([]);
-  let isImportingConfig = $state(false);
-  let isImportingRules = $state(false);
   let pendingToast = $state<string | null>(null);
 
   function resetImportConfigModal() {
@@ -125,9 +123,9 @@
 
   async function handleImportRules(event: CustomEvent<{ group_index: number; rules: Rule[] }>) {
     const { group_index, rules } = event.detail;
-    if (!rules.length) return;
+    if (store.importing || !rules.length) return;
 
-    isImportingRules = true;
+    store.importing = true;
     await tick();
     try {
       await store.addRulesToGroup(group_index, rules);
@@ -136,14 +134,14 @@
       console.error("Failed to import rules:", error);
       toast.error(t("Failed to import rules"));
     } finally {
-      isImportingRules = false;
+      store.importing = false;
     }
   }
 
   async function handleImportConfig(payload: { groups: Group[]; replace: boolean }) {
-    if (!payload.groups.length) return;
+    if (store.importing || !payload.groups.length) return;
 
-    isImportingConfig = true;
+    store.importing = true;
     await tick();
     try {
       const cloned = await store.cloneGroupsWithNewIds(payload.groups);
@@ -157,7 +155,7 @@
       console.error("Failed to import config:", error);
       toast.error(t("Failed to import config"));
     } finally {
-      isImportingConfig = false;
+      store.importing = false;
       resetImportConfigModal();
     }
   }
@@ -165,7 +163,7 @@
   $effect(() => {
     const message = pendingToast;
     if (!message) return;
-    if (isImportingConfig || isImportingRules) return;
+    if (store.importing) return;
     if (!store.isAllRendered) return;
 
     let cancelled = false;
@@ -196,7 +194,7 @@
   });
 </script>
 
-<div class="groups-page">
+<div class="groups-page" inert={store.importing}>
   {#if store.ready}
     <PageControls
       actionsClass="group-controls-actions"
@@ -221,7 +219,7 @@
       {t("Failed to load groups")}
     </Placeholder>
     <button class="retry-load" onclick={store.mount}>{t("Retry")}</button>
-  {:else if isImportingConfig || isImportingRules || !store.isAllRendered}
+  {:else if store.importing || !store.isAllRendered}
     <Placeholder variant="loading" minHeight="auto">
       {t("Loading groups...")}
     </Placeholder>
@@ -237,8 +235,8 @@
 
   <div
     class="group-list"
-    class:visible={store.isAllRendered && !isImportingConfig && !isImportingRules}
-    style={store.isAllRendered && !isImportingConfig && !isImportingRules ? "" : "display: none;"}
+    class:visible={store.isAllRendered && !store.importing}
+    style={store.isAllRendered && !store.importing ? "" : "display: none;"}
     oninput={store.markDataRevision}
     onchange={store.markDataRevision}
   >
@@ -306,7 +304,7 @@
   onimport={handleImportConfig}
 />
 
-{#if selectedItems.length}
+{#if selectedItems.length && !store.importing}
   <BulkActions
     count={selectedItems.length}
     totalCount={store.data.length}
