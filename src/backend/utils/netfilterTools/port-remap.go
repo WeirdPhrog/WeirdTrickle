@@ -18,11 +18,12 @@ type PortRemap struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
-	chainName string
-	addresses []netlink.Addr
-	from      uint16
-	to        uint16
-	nh        *Helper
+	repairPending bool // a failed rollback left the kernel state unknown
+	chainName     string
+	addresses     []netlink.Addr
+	from          uint16
+	to            uint16
+	nh            *Helper
 }
 
 func normalizeRemapAddresses(addresses []netlink.Addr) []netlink.Addr {
@@ -68,7 +69,7 @@ func (r *PortRemap) MatchesAddresses(addresses []netlink.Addr) bool {
 	next := normalizeRemapAddresses(addresses)
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	return slices.EqualFunc(r.addresses, next, func(a, b netlink.Addr) bool {
+	return !r.repairPending && slices.EqualFunc(r.addresses, next, func(a, b netlink.Addr) bool {
 		return a.IP.Equal(b.IP)
 	})
 }
@@ -83,11 +84,12 @@ func (r *PortRemap) UpdateAddresses(addresses []netlink.Addr) error {
 	next := normalizeRemapAddresses(addresses)
 	var changed []*iptables.IPTables
 	for _, ipt := range []*iptables.IPTables{r.nh.IPTables4, r.nh.IPTables6} {
-		if ipt != nil && !sameRemapFamily(previous, next, ipt.Proto()) {
+		if ipt != nil && (r.repairPending || !sameRemapFamily(previous, next, ipt.Proto())) {
 			changed = append(changed, ipt)
 		}
 	}
 	r.addresses = next
+	r.repairPending = false
 	if !r.enabled.Load() {
 		return nil
 	}
@@ -96,7 +98,10 @@ func (r *PortRemap) UpdateAddresses(addresses []netlink.Addr) error {
 			r.addresses = previous
 			errs := []error{err}
 			for _, rollback := range changed {
-				errs = append(errs, r.insertIPTablesRules(rollback))
+				if restoreErr := r.insertIPTablesRules(rollback); restoreErr != nil {
+					r.repairPending = true
+					errs = append(errs, restoreErr)
+				}
 			}
 			return errors.Join(errs...)
 		}

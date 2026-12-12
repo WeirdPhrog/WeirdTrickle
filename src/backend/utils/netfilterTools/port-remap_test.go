@@ -16,11 +16,12 @@ type remapExecutable struct {
 	*iptables.FakeIPTables
 	commits  int
 	failNext bool
+	failAt   int
 }
 
 func (e *remapExecutable) Restore(data []byte) error {
 	e.commits++
-	if e.failNext {
+	if e.failNext || e.commits == e.failAt {
 		e.failNext = false
 		return errors.New("kernel rejected DNS rules")
 	}
@@ -96,5 +97,34 @@ func TestDNSRemapUpdatesAddressesAndPreservesPreviousOnFailure(t *testing.T) {
 	}
 	if len(v6.GetRules("nat", "PREROUTING")) != 1 {
 		t.Fatal("remap hook lost or duplicated")
+	}
+}
+
+func TestDNSRemapRepairsFailedRollbackWhenLANReturns(t *testing.T) {
+	v4 := &remapExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4)}
+	v6 := &remapExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv6)}
+	helper := &Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(v4), IPTables6: iptables.NewIPTables(v6)}
+	for _, ipt := range []*iptables.IPTables{helper.IPTables4, helper.IPTables6} {
+		if err := ipt.RegisterChainPatch("nat", "PREROUTING"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := []netlink.Addr{remapAddr("192.0.2.1"), remapAddr("2001:db8::1")}
+	next := []netlink.Addr{remapAddr("192.0.2.2"), remapAddr("2001:db8::2")}
+	r := helper.PortRemap("DNSOR", 53, 3553, old)
+	if err := r.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	v6.failNext = true
+	v4.failAt = v4.commits + 2
+	if err := r.UpdateAddresses(next); err == nil || r.MatchesAddresses(old) {
+		t.Fatal("acknowledged old addresses despite failed rollback")
+	}
+	if err := r.UpdateAddresses(old); err != nil || !r.MatchesAddresses(old) {
+		t.Fatalf("repair failed: %v", err)
+	}
+	rules := v4.GetRules("nat", "MT_DNSOR")
+	if len(rules) != 2 || !strings.Contains(strings.Join(rules[0], " "), "192.0.2.1") {
+		t.Fatalf("wrong DNS capture after repair: %v", rules)
 	}
 }
