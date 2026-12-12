@@ -69,7 +69,7 @@
   });
 
   const searchQuery = $derived(store.normalizedSearch);
-  const ruleSearchMatchMask = $derived(store.searchRuleMatchMaskById.get(rule_id) ?? 0);
+  const ruleSearchMatchMask = $derived(store.getRuleSearchMatchMask(group_id, rule_id));
   const nameHighlightParts = $derived(
     ruleSearchMatchMask & RULE_SEARCH_MATCH_NAME
       ? store.getSearchHighlightParts(rule.name ?? "", searchQuery)

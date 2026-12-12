@@ -225,7 +225,7 @@
   }
 
   function handleDuplicateConflictClick(groupId: string, ruleId: string) {
-    const highlighted = store.highlightRuleTemporarily(ruleId);
+    const highlighted = store.highlightRuleTemporarily(groupId, ruleId);
     if (!highlighted) return;
     store.requestDuplicateRuleFocus(groupId, ruleId);
   }
@@ -517,8 +517,8 @@
                   {group_index}
                   rule_id={rule.id}
                   group_id={group.id}
-                  isDuplicate={store.isRuleDuplicate(rule.id)}
-                  isHighlighted={store.isRuleHighlighted(rule.id)}
+                  isDuplicate={store.isRuleDuplicate(group.id, rule.id)}
+                  isHighlighted={store.isRuleHighlighted(group.id, rule.id)}
                   style={i % 2 ? "" : "background-color: var(--bg-light)"}
                 />
               {/each}

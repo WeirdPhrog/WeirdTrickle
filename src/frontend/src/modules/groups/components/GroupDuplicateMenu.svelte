@@ -3,12 +3,13 @@
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
+  import { ruleKey, type GroupDuplicateConflict } from "../groups.svelte";
+
   import { TriangleAlert } from "../../../components/ui/icons";
-  import type { GroupDuplicateConflict } from "../groups.svelte";
 
   type Props = {
     conflicts: GroupDuplicateConflict[];
-    isRuleHighlighted: (ruleId: string) => boolean;
+    isRuleHighlighted: (groupId: string, ruleId: string) => boolean;
     onConflictClick: (groupId: string, ruleId: string) => void;
   };
 
@@ -39,10 +40,10 @@
     {/snippet}
     {#snippet item1()}
       <div class="group-duplicate-menu-list">
-        {#each conflicts as conflict (conflict.ruleId)}
+        {#each conflicts as conflict (ruleKey(conflict.groupId, conflict.ruleId))}
           <Button
             general
-            class={isRuleHighlighted(conflict.ruleId)
+            class={isRuleHighlighted(conflict.groupId, conflict.ruleId)
               ? "duplicate-conflict-button active"
               : "duplicate-conflict-button"}
             onclick={() => onConflictClick(conflict.groupId, conflict.ruleId)}

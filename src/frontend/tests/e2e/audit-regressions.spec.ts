@@ -50,6 +50,46 @@ test("same rule IDs in different groups do not hide unsaved changes", async ({ p
   await expect(page.locator("#save-changes")).toHaveClass(/inactive/);
 });
 
+test("group-scoped IDs prevent false duplicate markers", async ({ page }) => {
+  await setup(page, [
+    group(),
+    { ...group([{ ...rule(1), rule: "unique.example" }]), id: "abcdef13" },
+    { ...group([{ ...rule(1), id: "22222222" }]), id: "abcdef14" },
+  ]);
+  await expect(page.locator(".group-duplicate-indicator")).toHaveCount(2);
+  await page.locator(".group [data-collapsible-trigger]").nth(1).click();
+  const unique = page.locator('.rule[data-group-index="1"]');
+  await expect(unique).toBeVisible();
+  await expect(unique.locator(".duplicate-indicator")).toHaveCount(0);
+});
+
+test("group-scoped IDs keep duplicate menu and focus on the right row", async ({ page }) => {
+  await setup(page, [group(), { ...group([{ ...rule(1), name: "Other copy" }]), id: "abcdef13" }]);
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  await page.locator(".group-duplicate-indicator").first().click();
+  const choices = page.locator(".duplicate-conflict-button");
+  await expect(choices).toHaveCount(2);
+  await choices.filter({ hasText: "Other copy" }).click();
+  await expect(page.locator('.rule[data-group-index="1"]')).toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
+  await expect(page.locator('.rule[data-group-index="0"]')).not.toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
+});
+
+test("group-scoped IDs keep name and pattern matches independent", async ({ page }) => {
+  await setup(page, [
+    group([{ ...rule(1), name: "Needle" }]),
+    { ...group([{ ...rule(1), rule: "needle.example" }]), id: "abcdef13" },
+  ]);
+  await page.locator("[data-page-search]:visible").fill("needle");
+  await expect(page.locator('.rule[data-group-index="0"] .name mark')).toHaveText("Needle");
+  await expect(page.locator('.rule[data-group-index="1"] .pattern mark')).toHaveText("needle");
+});
+
 test("moving a same-ID rule between groups keeps the list editable and saveable", async ({
   page,
 }) => {
