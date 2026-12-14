@@ -41,27 +41,26 @@ func (a *App) ReloadConfig() error {
 	return a.loadConfig(cfgFileLocation)
 }
 
-func (a *App) loadConfig(filename string) (err error) {
-	// Auto-refresh takes subscriptionSyncMu before saving; keep the same order.
-	a.subscriptionSyncMu.Lock()
-	defer a.subscriptionSyncMu.Unlock()
-	a.configFileMu.Lock()
-	defer a.configFileMu.Unlock()
-	defer func() {
-		a.stateMu.Lock()
-		a.configLoadErr = err
-		a.stateMu.Unlock()
-	}()
+// CheckConfig validates a startup configuration without building routing state.
+// An empty filename selects the platform's installed configuration.
+func CheckConfig(filename string) error {
+	if filename == "" {
+		filename = cfgFileLocation
+	}
+	var cfg config.Config
+	if err := readConfig(filename, &cfg); err != nil {
+		return err
+	}
+	next := constant.DefaultAppConfig
+	return applyAppConfig(&next, &cfg)
+}
+
+func readConfig(filename string, cfg *config.Config) error {
 	cfgFile, err := os.ReadFile(filename)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
 		return fmt.Errorf("failed to read config file: %w", err)
 	}
-	cfg := config.Config{}
-	err = yaml.Unmarshal(cfgFile, &cfg)
-	if err != nil {
+	if err := yaml.Unmarshal(cfgFile, cfg); err != nil {
 		return fmt.Errorf("failed to unmarshal config file: %w", err)
 	}
 
@@ -81,26 +80,19 @@ func (a *App) loadConfig(filename string) (err error) {
 	if cfg.Subscriptions != nil {
 		ids := make(map[string]bool, len(*cfg.Subscriptions))
 		for _, sub := range *cfg.Subscriptions {
-			if sub == nil {
-				return fmt.Errorf("null subscription in config")
+			if err := validateSubscription(sub); err != nil {
+				return err
 			}
 			if ids[sub.ID.String()] {
 				return fmt.Errorf("duplicate subscription ID in config")
 			}
 			ids[sub.ID.String()] = true
-			if err := subscriptions.ValidateRules(sub.Rules); err != nil {
-				return err
-			}
 		}
 	}
+	return nil
+}
 
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if a.configSnapshot.Load() == nil {
-		a.publishConfigLocked()
-	}
-	nextConfig := a.config
-
+func applyAppConfig(nextConfig *models.AppConfig, cfg *config.Config) error {
 	if cfg.App != nil {
 		if cfg.App.HTTPWeb != nil {
 			applyIfSet(&nextConfig.HTTPWeb.Enabled, cfg.App.HTTPWeb.Enabled)
@@ -169,6 +161,36 @@ func (a *App) loadConfig(filename string) (err error) {
 		if _, err := models.NormalizeHTTPHost(host); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (a *App) loadConfig(filename string) (err error) {
+	// Auto-refresh takes subscriptionSyncMu before saving; keep the same order.
+	a.subscriptionSyncMu.Lock()
+	defer a.subscriptionSyncMu.Unlock()
+	a.configFileMu.Lock()
+	defer a.configFileMu.Unlock()
+	defer func() {
+		a.stateMu.Lock()
+		a.configLoadErr = err
+		a.stateMu.Unlock()
+	}()
+	var cfg config.Config
+	if err := readConfig(filename, &cfg); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if a.configSnapshot.Load() == nil {
+		a.publishConfigLocked()
+	}
+	nextConfig := a.config
+	if err := applyAppConfig(&nextConfig, &cfg); err != nil {
+		return err
 	}
 	nextConfig.Link = slices.Clone(nextConfig.Link)
 	nextConfig.HTTPWeb.AllowedHosts = slices.Clone(nextConfig.HTTPWeb.AllowedHosts)

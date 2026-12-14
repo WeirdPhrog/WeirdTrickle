@@ -67,16 +67,20 @@ func (a *App) setSubscriptionFetchInterface(name, filename string) error {
 	return nil
 }
 
+func validateSubscription(sub *models.Subscription) error {
+	if sub == nil {
+		return fmt.Errorf("null subscription")
+	}
+	if sub.Interface == netfilterTools.Direct {
+		// A direct exemption precedes both tiers and would override groups.
+		return fmt.Errorf("subscription %s: direct routing is only available for groups", sub.ID)
+	}
+	return subscriptions.ValidateRules(sub.Rules)
+}
+
 func (a *App) syncSubscriptionRuleSetsLocked() error {
 	for _, sub := range a.subscriptions {
-		if sub == nil {
-			return fmt.Errorf("null subscription")
-		}
-		if sub.Interface == netfilterTools.Direct {
-			// A direct exemption precedes both tiers and would override groups.
-			return fmt.Errorf("subscription %s: direct routing is only available for groups", sub.ID)
-		}
-		if err := subscriptions.ValidateRules(sub.Rules); err != nil {
+		if err := validateSubscription(sub); err != nil {
 			return err
 		}
 	}

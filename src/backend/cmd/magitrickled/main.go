@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -16,6 +17,23 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		if os.Args[1] != "--check-config" || len(os.Args) > 3 {
+			fmt.Fprintln(os.Stderr, "Usage: magitrickled [--check-config [FILE]]")
+			os.Exit(2)
+		}
+		var filename string
+		if len(os.Args) == 3 {
+			filename = os.Args[2]
+		}
+		if err := magitrickle.CheckConfig(filename); err != nil {
+			fmt.Fprintln(os.Stderr, "Configuration check failed:", err)
+			os.Exit(1)
+		}
+		fmt.Println("Configuration OK")
+		return
+	}
+
 	// Настройка zerolog
 	consoleLogger := zerolog.ConsoleWriter{Out: os.Stdout}
 

@@ -3,9 +3,13 @@
 No router, privileges, network access or third-party Python modules are needed.
 """
 import hashlib
+import io
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -72,13 +76,22 @@ elif name == 'opkg':
 elif name == 'S99magitrickle':
     if args == ['restart']:
         shutil.copyfile(root / 'opt/var/lib/magitrickle/config.yaml', root / 'started_with')
+elif name == 'check-config':
+    assert len(args) == 2 and args[0] == '--check-config'
+    snapshot = pathlib.Path(args[1])
+    assert snapshot == pathlib.Path(sys.argv[0]).parent / 'config.yaml'
+    shutil.copyfile(snapshot, root / 'checked')
+    if os.environ.get('FAKE_EDIT_DURING_CHECK'):
+        (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+    if os.environ.get('FAKE_INVALID_CONFIG'):
+        sys.exit('invalid dnsProxy.maxConcurrent')
 else:
     raise SystemExit('Unexpected command: ' + name)
 '''
 
 
 class InstallerTests(unittest.TestCase):
-    version = '1.0.0'
+    version = '2.5.6'
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -94,7 +107,8 @@ class InstallerTests(unittest.TestCase):
 
         def sandbox(path):
             source = (Path(__file__).resolve().parents[1] / path).read_text()
-            source = source.replace('/opt', str(self.opt))
+            # Leave relative archive member names (./opt/...) intact.
+            source = re.sub(r'(?<!\.)/opt', str(self.opt), source)
             return source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
 
         (self.root / 'postinst').write_text(sandbox('files/entware/_ipk/control/postinst'))
@@ -106,13 +120,24 @@ class InstallerTests(unittest.TestCase):
         self.release.mkdir()
         self.prepare_release(self.version)
 
-    def prepare_release(self, version):
+    def prepare_release(self, version, checker=FAKE.encode()):
         self.version = version
         (self.release / 'VERSION').write_text(self.version + '\n')
+
+        # Match the nested tar.gz format and member names from make package_ipk.
+        def pack(name, content):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode='w:gz') as archive:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(content)
+                archive.addfile(entry, io.BytesIO(content))
+            return output.getvalue()
+
+        payload = pack('./opt/bin/magitrickled', checker)
+        data = pack('./data.tar.gz', payload)
         self.manifest = ''
         for target in ['mipsel-3.4', 'mipsel-3.4_kn', 'aarch64-3.10_kn']:
             filename = f'magitrickle_{self.version}-1_entware_{target}.ipk'
-            data = ('test package ' + target).encode()
             (self.release / filename).write_bytes(data)
             self.manifest += hashlib.sha256(data).hexdigest() + '  ' + filename + '\n'
         (self.release / 'SHA256SUMS').write_text(self.manifest)
@@ -122,7 +147,7 @@ class InstallerTests(unittest.TestCase):
         path.chmod(0o755)
 
     def run_installer(self, *args, success=True):
-        result = subprocess.run(['sh', str(self.script), *args], cwd=self.root, env=self.env, text=True, capture_output=True)
+        result = subprocess.run(['sh', str(self.script), *args], cwd=self.root, env=self.env, text=True, capture_output=True, timeout=30)
         self.last_result = result
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return (self.root / 'calls').read_text()
@@ -157,6 +182,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_fresh_keenetic_install(self):
         calls = self.run_installer()
+        self.assertNotIn('--check-config', calls)
         self.assertIn('https://github.com/WeirdPhrog/WeirdTrickle/releases/', calls)
         self.assertIn(f'/download/v{self.version}/magitrickle_{self.version}-1_entware_mipsel-3.4_kn.ipk', calls)
         self.assertEqual((self.root / 'flag').read_text(), 'hold')
@@ -181,6 +207,7 @@ class InstallerTests(unittest.TestCase):
         self.env['FAKE_EDIT_DURING_UPDATE'] = '1'
         self.run_installer()
         self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+        self.assertEqual((self.root / 'checked').read_bytes(), config.read_bytes())
         backup, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
         with tarfile.open(backup) as archive:
             self.assertEqual(archive.extractfile('var/lib/magitrickle/config.yaml').read(), config.read_bytes())
@@ -189,6 +216,10 @@ class InstallerTests(unittest.TestCase):
         config = self.existing_config()
         before = config.read_bytes()
         calls = self.run_installer()
+        self.assertEqual(calls.count('check-config --check-config'), 1)
+        self.assertLess(calls.index('opkg update'), calls.index('--check-config'))
+        self.assertLess(calls.index('--check-config'), calls.index('opkg flag ok'))
+        self.assertEqual((self.root / 'checked').read_bytes(), before)
         self.assertEqual(config.read_bytes(), before)
         self.assertEqual(calls.count('S99magitrickle restart'), 1)
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
@@ -199,6 +230,58 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(archive.extractfile('var/lib/magitrickle/config.yaml').read(), before)
         self.assertLess(calls.index('opkg flag ok'), calls.index('opkg --force-downgrade'))
         self.assertLess(calls.index('opkg --force-downgrade'), calls.index('opkg flag hold'))
+
+    def test_invalid_config_stops_before_backup_or_package_changes(self):
+        config = self.existing_config('2.5.5-1')
+        before = config.read_bytes()
+        old = self.seed_backups(2)
+        self.env['FAKE_INVALID_CONFIG'] = '1'
+        calls = self.run_installer(success=False)
+        self.assertIn('invalid dnsProxy.maxConcurrent', self.last_result.stderr)
+        self.assertNotIn('opkg flag', calls)
+        self.assertNotIn('opkg --force-downgrade', calls)
+        self.assertNotIn('S99magitrickle', calls)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(set(old[0].parent.iterdir()), set(old))
+        self.assertFalse(list(self.root.glob('magitrickle-update.*')))
+
+    def test_missing_checker_stops_update(self):
+        self.existing_config()
+        self.prepare_release(self.version, checker=b'')
+        calls = self.run_installer(success=False)
+        self.assertNotIn('opkg flag', calls)
+        self.assertNotIn('S99magitrickle', calls)
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('go'), 'requires Linux and Go')
+    def test_new_daemon_checks_config_before_install(self):
+        project = Path(__file__).resolve().parents[1]
+        binary = self.root / 'magitrickled'
+        subprocess.run(['go', 'build', '-tags', 'entware entware_kn', '-o', binary, './cmd/magitrickled'],
+                       cwd=project / 'src/backend', check=True)
+        self.prepare_release(self.version, checker=binary.read_bytes())
+        config = self.existing_config('2.5.5-1')
+        config.write_text('configVersion: 0.7.0\napp: {dnsProxy: {maxConcurrent: 0}}\n')
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        self.assertIn('invalid dnsProxy.maxConcurrent', self.last_result.stderr)
+        shutil.copyfile(project / 'files/common/var/lib/magitrickle/config.yaml', config)
+        self.assertIn('S99magitrickle restart', self.run_installer())
+        self.assertIn('Configuration OK', self.last_result.stdout)
+
+    def test_edit_during_check_cannot_be_overwritten(self):
+        config = self.existing_config()
+        self.env['FAKE_EDIT_DURING_CHECK'] = '1'
+        calls = self.run_installer(success=False)
+        self.assertNotIn('opkg flag', calls)
+        self.assertNotIn('S99magitrickle', calls)
+        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+
+    def test_rollback_skips_old_daemon_which_would_ignore_arguments(self):
+        self.existing_config(self.version + '-1')
+        self.prepare_release('2.5.5')
+        calls = self.run_installer('--version', self.version)
+        self.assertNotIn('--check-config', calls)
+        self.assertIn('does not support', self.last_result.stderr)
+        self.assertIn('opkg --force-downgrade install', calls)
 
     def test_backup_rotation_keeps_new_and_latest_previous_and_ignores_other_files(self):
         config = self.existing_config()
@@ -250,7 +333,7 @@ class InstallerTests(unittest.TestCase):
     def test_failed_archive_preserves_both_previous_backups(self):
         self.existing_config()
         old = self.seed_backups(2)
-        self.executable(self.opt / 'bin/tar', '#!/bin/sh\nprintf partial > "$2"\nexit 1\n')
+        self.executable(self.opt / 'bin/tar', '#!/bin/sh\n[ "$1" = -czf ] || exec /bin/tar "$@"\nprintf partial > "$2"\nexit 1\n')
         self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
         self.assertEqual(set(old[0].parent.iterdir()), set(old))
         self.assertEqual([path.read_bytes() for path in old], [b'previous backup 0', b'previous backup 1'])
@@ -363,9 +446,12 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('opkg flag', calls)
 
     def test_corrupt_package_never_installs(self):
+        self.existing_config()
         for package in self.release.glob('*.ipk'):
             package.write_bytes(b'corrupt')
         calls = self.run_installer(success=False)
+        self.assertNotIn('--check-config', calls)
+        self.assertIn('checksum mismatch', self.last_result.stderr)
         self.assertNotIn('opkg update', calls)
         self.assertNotIn('opkg flag', calls)
 
@@ -385,11 +471,11 @@ class InstallerTests(unittest.TestCase):
         self.env['FAKE_NEWER'] = '1'
         calls = self.run_installer()
         self.assertIn('opkg --force-downgrade install', calls)
-        self.assertEqual((self.root / 'installed').read_text(), '1.0.0-1')
+        self.assertEqual((self.root / 'installed').read_text(), self.version + '-1')
         self.assertEqual(config.read_bytes(), before)
 
     def test_semver_downgrade_still_refused(self):
-        self.existing_config('1.1.0-1')
+        self.existing_config('2.6.0-1')
         self.env['FAKE_NEWER'] = '1'
         self.assertNotIn('opkg update', self.run_installer(success=False))
 
@@ -405,6 +491,7 @@ class InstallerTests(unittest.TestCase):
         calls = self.run_installer('--version', self.version)
         self.assertNotIn('/latest/', calls)
         self.assertIn('/download/v2026.10.16.20/', calls)
+        self.assertNotIn('--check-config', calls)
 
     def test_download_failure_never_installs(self):
         (self.release / 'SHA256SUMS').unlink()

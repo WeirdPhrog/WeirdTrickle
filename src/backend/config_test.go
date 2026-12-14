@@ -19,6 +19,9 @@ func TestShippedDefaultConfigsLoad(t *testing.T) {
 	for _, platform := range []string{"common", "openwrt"} {
 		t.Run(platform, func(t *testing.T) {
 			filename := filepath.Join("..", "..", "files", platform, "var", "lib", "magitrickle", "config.yaml")
+			if err := CheckConfig(filename); err != nil {
+				t.Fatal(err)
+			}
 			loaded := &App{config: constant.DefaultAppConfig}
 			if err := loaded.loadConfig(filename); err != nil {
 				t.Fatalf("fresh installation cannot load %s: %v", filename, err)
@@ -57,6 +60,12 @@ func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 			if err := os.WriteFile(filename, input, 0600); err != nil {
 				t.Fatal(err)
 			}
+			if err := CheckConfig(filename); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.ReadFile(filename); err != nil || !bytes.Equal(input, after) {
+				t.Fatal("configuration check modified the file")
+			}
 			loaded := &App{config: constant.DefaultAppConfig}
 			if err := loaded.loadConfig(filename); err != nil {
 				t.Fatal(err)
@@ -85,13 +94,20 @@ func TestInvalidConfigLeavesExistingGroupsIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := CheckConfig(filename); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("check missing config: %v", err)
+	}
 	for _, data := range []string{
+		"configVersion: 0.7.0\ngroups: [\n",
 		"configVersion: 1.0.0\ngroups: []\n",
 		"configVersion: 0.7.0\ngroups: [null]\n",
 		"configVersion: 0.7.0\napp: {dnsProxy: {maxConcurrent: 0}}\n",
 		"configVersion: 0.7.0\napp: {dnsProxy: {timeout: 0}}\n",
 		"configVersion: 0.7.0\napp: {netfilter: {ipset: {additionalTTL: -1s}}}\n",
 		"configVersion: 0.7.0\nsubscriptions: [null]\n",
+		"configVersion: 0.7.0\nsubscriptions: [{interface: direct}]\n",
+		"configVersion: 0.7.0\nsubscriptions: [{id: '01020304'}, {id: '01020304'}]\n",
+		"configVersion: 0.7.0\napp: {httpWeb: {allowedHosts: ['*.example.com']}}\n",
 		"configVersion: 0.7.0\ngroups:\n  - rules:\n      - {type: subnet, rule: 203.0.113.1/33, enable: true}\n",
 		"configVersion: 0.7.0\nsubscriptions:\n  - rules:\n      - {type: subnet6, rule: 203.0.113.0/24, enable: true}\n",
 		"configVersion: 0.7.0\ngroups:\n  - rules:\n      - {type: unsupported, rule: example.com, enable: true}\n",
@@ -100,8 +116,9 @@ func TestInvalidConfigLeavesExistingGroupsIntact(t *testing.T) {
 		if err := os.WriteFile(filename, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.loadConfig(filename); err == nil {
-			t.Fatal("invalid config accepted")
+		checkErr := CheckConfig(filename)
+		if err := a.loadConfig(filename); err == nil || checkErr == nil || err.Error() != checkErr.Error() {
+			t.Fatalf("invalid config %q: load=%v check=%v", data, err, checkErr)
 		}
 		if len(a.userRuleSets) != 1 || a.userRuleSets[0].Model() != group {
 			t.Fatal("invalid config destroyed current groups")

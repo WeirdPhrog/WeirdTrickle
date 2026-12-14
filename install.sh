@@ -38,6 +38,24 @@ restore_config() {
     fi
 }
 
+check_config() {
+    # Older daemons ignore command-line arguments and would try to start.
+    case "$version" in
+        0.*|1.*|2.[0-4].*|2.5.[0-5]|2026.*.*.*)
+            printf 'Release %s does not support configuration checks.\n' "$version" >&2
+            return 0 ;;
+    esac
+    printf 'Checking config.yaml with WeirdTrickle %s...\n' "$version"
+    tar -xzOf "$mt_tmp/$package" ./data.tar.gz |
+        tar -xzOf - ./opt/bin/magitrickled > "$mt_tmp/check-config" ||
+        die 'Cannot extract the configuration checker. Nothing installed.'
+    [ -s "$mt_tmp/check-config" ] || die 'Missing configuration checker. Nothing installed.'
+    chmod 700 "$mt_tmp/check-config"
+    "$mt_tmp/check-config" --check-config "$mt_tmp/config.yaml" ||
+        die 'Cannot verify config.yaml with the new version. Nothing installed.'
+    rm -f "$mt_tmp/check-config"
+}
+
 rotate_backups() (
     # Reserve a slot for the new backup, even if the router clock moved back.
     newest=${1:-}
@@ -147,6 +165,14 @@ main() {
     "$opkg" update
 
     # Capture edits made while opkg was refreshing its package indexes.
+    config=/opt/var/lib/magitrickle/config.yaml
+    if [ -f "$config" ]; then
+        cp -p "$config" "$mt_tmp/config.yaml"
+        check_config
+    elif [ -e "$config" ] || [ -L "$config" ]; then
+        die 'Expected a regular config.yaml file. Nothing installed.'
+    fi
+
     set --
     [ ! -d /opt/var/lib/magitrickle ] || set -- "$@" var/lib/magitrickle
     [ ! -d /opt/etc/magitrickle ] || set -- "$@" etc/magitrickle
@@ -159,8 +185,8 @@ main() {
         rotate_backups "$backup"
         printf 'Configuration backup: %s\n' "$backup"
     fi
-    if [ -f /opt/var/lib/magitrickle/config.yaml ]; then
-        cp -p /opt/var/lib/magitrickle/config.yaml "$mt_tmp/config.yaml"
+    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
+        die 'Configuration changed during the update. Please retry. Nothing installed.'
     fi
     # Prevent a general opkg upgrade from replacing WeirdTrickle with the original MagiTrickle.
     if [ -n "$installed" ]; then "$opkg" flag ok magitrickle; fi
