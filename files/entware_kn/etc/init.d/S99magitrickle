@@ -6,7 +6,6 @@ ARGS=""
 PREARGS=""
 DESC="WeirdTrickle Daemon"
 PATH=/opt/sbin:/opt/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-UPTIME_MAX_BORDER=300
 
 ACTION=$1
 CALLER=$2
@@ -22,41 +21,6 @@ ansi_std="\033[m";
 ansi_rev="\033[7m";
 ansi_ul="\033[4m";
 
-get_uptime() {
-    cut -d. -f1 /proc/uptime
-}
-
-startup_loop() {
-  $PRECMD > /dev/null 2>&1
-  STEP=5
-  COUNTER=0
-  while :; do
-    if [ "`get_uptime`" -gt "$UPTIME_MAX_BORDER" ]; then
-      break
-    fi
-    if [ -n "`pidof $PROC`" ]; then
-      sleep $STEP
-      continue
-    fi
-
-    logger "Starting $DESC from $CALLER (Attempt #`expr $COUNTER + 1`)."
-    $PROC > /dev/null 2>&1 &
-    sleep $STEP
-    if [ -z "`pidof $PROC`" ]; then
-      logger "Failed to start $DESC from $CALLER (Attempt #`expr $COUNTER + 1`)."
-    fi
-    COUNTER=`expr $COUNTER + 1`
-  done
-
-  if [ -z "`pidof $PROC`" ]; then
-    logger "Failed to start $DESC from $CALLER."
-    return 255
-  else
-    logger "Started $DESC from $CALLER."
-    return 0
-  fi
-}
-
 start() {
   [ "$CRITICAL" != "yes" -a "$CALLER" = "cron" ] && return 7
   [ "$ENABLED" != "yes" ] && return 8
@@ -67,14 +31,9 @@ start() {
     return 0
   fi
 
-  if [ "`get_uptime`" -le "$UPTIME_MAX_BORDER" ]; then
-    echo -e "            $ansi_yellow in loop (until uptime $UPTIME_MAX_BORDER)... $ansi_std"
-    startup_loop &
-    return 0
-  fi
-
   $PRECMD > /dev/null 2>&1
   $PREARGS $PROC $ARGS > /dev/null 2>&1 &
+  sleep 1
   COUNTER=0
   LIMIT=10
   while [ -z "`pidof $PROC`" -a "$COUNTER" -le "$LIMIT" ]; do
@@ -139,7 +98,7 @@ for PROC in $PROCS; do
       check && stop
       ;;
     restart)
-      check > /dev/null && stop
+      if check > /dev/null; then stop || exit $?; fi
       start
       ;;
     check|status)

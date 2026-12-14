@@ -1,10 +1,12 @@
 package magitrickle
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"slices"
+	"time"
 
 	"magitrickle/constant"
 	"magitrickle/utils/netfilterTools"
@@ -157,6 +159,25 @@ func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
 		addresses = append(addresses, addrs...)
 	}
 	return addresses, nil
+}
+
+// During cold boot Entware can start before the LAN bridge exists. Wait
+// inside the single, cancellable daemon instead of respawning it on stop.
+func (a *App) startupLANAddresses(ctx context.Context) ([]netlink.Addr, error) {
+	for {
+		addresses, err := a.lanAddresses(false)
+		var missing netlink.LinkNotFoundError
+		var info unix.Sysinfo_t
+		if !constant.Keenetic || !errors.As(err, &missing) || unix.Sysinfo(&info) != nil || info.Uptime >= 300 {
+			return addresses, err
+		}
+		log.Warn().Err(err).Msg("waiting for LAN interface during boot")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 func (a *App) refreshDNSRemap() error {

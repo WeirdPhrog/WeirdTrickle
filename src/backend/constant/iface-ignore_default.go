@@ -2,4 +2,6 @@
 
 package constant
 
+const Keenetic = false
+
 var IgnoredInterfaces = []string{}

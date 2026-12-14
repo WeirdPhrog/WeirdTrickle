@@ -103,7 +103,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	errChan := make(chan error, 4)
 
 	if !a.Config().DNSProxy.DisableRemap53 {
-		interfaceAddrs, err := a.lanAddresses(false)
+		interfaceAddrs, err := a.startupLANAddresses(newCtx)
+		if newCtx.Err() != nil {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

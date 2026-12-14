@@ -2,6 +2,8 @@
 
 package constant
 
+const Keenetic = true
+
 var IgnoredInterfaces = []string{
 	"ezcfg0",
 	"ra0",
