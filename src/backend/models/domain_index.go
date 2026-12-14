@@ -5,8 +5,10 @@ import "strings"
 // DomainIndex is immutable after construction. A namespace also covers the
 // exact name, so it wins when both kinds of rule use the same key.
 type DomainIndex struct {
-	names    map[string]bool
-	patterns []*Rule
+	names         map[string]bool
+	patterns      []*Rule
+	suffixes      map[string]bool
+	suffixLengths []int
 }
 
 func IndexDomains(group *Group) DomainIndex {
@@ -34,26 +36,69 @@ func IndexDomains(group *Group) DomainIndex {
 			d.patterns = append(d.patterns, r)
 		}
 	}
+	// A short scan is cheaper for a handful of patterns. Only a single
+	// leading star is equivalent to a literal suffix, including an empty one.
+	const threshold = 8
+	if len(d.patterns) >= threshold {
+		d.indexSuffixes()
+	}
 	return d
 }
 
-func (d DomainIndex) Empty() bool { return len(d.names) == 0 && len(d.patterns) == 0 }
+func (d *DomainIndex) indexSuffixes() {
+	lengths := make(map[int]bool)
+	rest := d.patterns[:0]
+	for _, r := range d.patterns {
+		suffix, ok := strings.CutPrefix(r.Rule, "*")
+		if r.Type != RuleTypeWildcard || !ok || strings.ContainsAny(suffix, "*?") {
+			rest = append(rest, r)
+			continue
+		}
+		if d.suffixes == nil {
+			d.suffixes = make(map[string]bool)
+		}
+		suffix = strings.ToLower(suffix)
+		d.suffixes[suffix] = true
+		if !lengths[len(suffix)] {
+			lengths[len(suffix)] = true
+			d.suffixLengths = append(d.suffixLengths, len(suffix))
+		}
+	}
+	clear(d.patterns[len(rest):])
+	d.patterns = rest
+	if len(rest) == 0 {
+		d.patterns = nil
+	}
+}
+
+func (d DomainIndex) Empty() bool {
+	return len(d.names) == 0 && len(d.patterns) == 0 && len(d.suffixes) == 0
+}
 
 func (d DomainIndex) Match(name string) bool {
+	var key string
+	if len(d.names) > 0 || len(d.suffixes) > 0 {
+		key = strings.ToLower(name)
+	}
 	if len(d.names) > 0 {
-		key := strings.ToLower(name)
+		part := key
 		if _, ok := d.names[key]; ok {
 			return true
 		}
 		for {
-			_, suffix, found := strings.Cut(key, ".")
+			_, suffix, found := strings.Cut(part, ".")
 			if !found {
 				break
 			}
 			if d.names[suffix] {
 				return true
 			}
-			key = suffix
+			part = suffix
+		}
+	}
+	for _, n := range d.suffixLengths {
+		if n <= len(key) && d.suffixes[key[len(key)-n:]] {
+			return true
 		}
 	}
 	for _, r := range d.patterns {

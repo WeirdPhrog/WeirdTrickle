@@ -50,3 +50,69 @@ func BenchmarkDomainLookup(b *testing.B) {
 		}
 	})
 }
+
+func TestWildcardIndexMatchesLinearScan(t *testing.T) {
+	for _, size := range []int{1, 7, 8, 10, 1000} {
+		g := wildcardGroup(size)
+		for _, pattern := range []string{"*foo.test", "*.Dotted.test", "*École", "a?b.*.net", "*a*b?", "**mid*", "literal", "*"} {
+			g.Rules = append(g.Rules, &Rule{Type: RuleTypeWildcard, Rule: pattern, Enable: true})
+			g.Rules = append(g.Rules, &Rule{Type: RuleTypeWildcard, Rule: "*disabled"})
+			index := IndexDomains(g)
+			for _, name := range []string{"", "zdisabled", "www.site0.example", "site0.example", "x.site7.example", "x.site999.example", "x.site1000.example", "FOO.test", "abcFoo.TEST", "dotted.test", ".dotted.test", "w.x.dotted.test", "école", "xÉCOLE", "axb.test.net", "ab.net", "aab1", "mId", "literal", "abc."} {
+				want := false
+				for _, rule := range g.Rules {
+					if rule.Enable && rule.IsMatch(name) {
+						want = true
+						break
+					}
+				}
+				if got := index.Match(name); got != want {
+					t.Fatalf("%d + %q, name %q: got %t, want %t", size, pattern, name, got, want)
+				}
+			}
+		}
+	}
+}
+
+func wildcardGroup(size int) *Group {
+	g := &Group{Enable: true}
+	for i := 0; i < size; i++ {
+		g.Rules = append(g.Rules, &Rule{Type: RuleTypeWildcard, Rule: fmt.Sprintf("*.site%d.example", i), Enable: true})
+	}
+	return g
+}
+
+func BenchmarkWildcardLookup(b *testing.B) {
+	for _, size := range []int{1, 10, 1000} {
+		index := IndexDomains(wildcardGroup(size))
+		for _, query := range []struct {
+			label, name string
+			want        bool
+		}{
+			{"miss", "www.unmatched.example", false},
+			{"first", "www.site0.example", true},
+			{"last", fmt.Sprintf("www.site%d.example", size-1), true},
+		} {
+			b.Run(fmt.Sprintf("%d/%s", size, query.label), func(b *testing.B) {
+				for b.Loop() {
+					if index.Match(query.name) != query.want {
+						b.Fatal(query.name)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSuffixOnlyIndexIsNotEmpty(t *testing.T) {
+	g := wildcardGroup(100)
+	index := IndexDomains(g)
+	if index.Empty() || !index.Matches([]string{"www.site99.example"}) || len(index.patterns) != 0 {
+		t.Fatal("simple suffixes must be discoverable without a linear wildcard scan")
+	}
+	g.Rules = append(g.Rules, &Rule{Type: RuleTypeNamespace, Rule: "other.example", Enable: true})
+	index = IndexDomains(g)
+	if !index.Match("www.site99.example") || !index.Match("a.other.example") || index.Match("site99.example") {
+		t.Fatal("mixing namespace and suffix rules changed wildcard semantics")
+	}
+}

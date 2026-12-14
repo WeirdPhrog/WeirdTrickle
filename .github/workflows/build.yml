@@ -65,7 +65,7 @@ jobs:
           git diff --exit-code -- docs/swagger.yaml
       - name: Large rule list benchmarks
         working-directory: src/backend
-        run: go test -tags testing -run '^$' -bench 'Benchmark(DNSRuleScan|DomainLookup|BulkRuleConversion)$' -benchtime=100ms . ./models ./api/v1
+        run: go test -tags testing -run '^$' -bench 'Benchmark(DNSRuleScan|DomainLookup|WildcardLookup|BulkRuleConversion)$' -benchtime=100ms . ./models ./api/v1
       - name: Go dependency vulnerability scan
         working-directory: src/backend
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -tags=testing ./...
