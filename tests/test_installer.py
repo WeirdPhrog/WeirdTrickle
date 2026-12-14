@@ -91,6 +91,7 @@ class InstallerTests(unittest.TestCase):
         for name in ['opkg', 'curl', 'id']:
             self.executable(self.opt / 'bin' / name, FAKE)
         self.executable(self.opt / 'etc/init.d/S99magitrickle', FAKE)
+
         def sandbox(path):
             source = (Path(__file__).resolve().parents[1] / path).read_text()
             source = source.replace('/opt', str(self.opt))

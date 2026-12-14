@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "magitrickle/api/v1"
 	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
@@ -182,6 +184,39 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	g := a.userRuleSets[0]
 	oldSet, oldLink = g.ipset, g.ipsetToLink
 	assertEgress("mtother")
+
+	// Model NDM rebuilding both tables and firing several netfilter.d hooks.
+	// Only probe once the router has notified us of the external rewrite.
+	probing = false
+	router := v1.NewRouter(a)
+	for range 3 {
+		for _, f := range families {
+			run(f.command, "-t", "mangle", "-D", "PREROUTING", "-j", "UP_ROUTE")
+			run(f.command, "-t", "mangle", "-F", "UP_GROUPS")
+		}
+		codes := make(chan int, 4)
+		for range cap(codes) {
+			go func() {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/system/hooks/netfilterd", strings.NewReader(`{"type":"iptables","table":"mangle"}`))
+				router.ServeHTTP(rec, req)
+				codes <- rec.Code
+			}()
+		}
+		for range cap(codes) {
+			if code := <-codes; code != 200 {
+				t.Errorf("netfilter hook returned %d", code)
+			}
+		}
+		for _, f := range families {
+			rules := run(f.command, "-t", "mangle", "-S", "PREROUTING")
+			if strings.Count(rules, "-j UP_ROUTE") != 1 {
+				t.Fatalf("expected one routing jump after repeated hooks: %s", rules)
+			}
+		}
+		assertEgress("mtother")
+	}
+	probing = true
 	changed := *group
 	changed.Interface = "mtvpn"
 	check(a.UpdateGroup(&changed))

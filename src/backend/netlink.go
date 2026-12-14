@@ -96,14 +96,18 @@ func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
 	return addresses, nil
 }
 
+func keeneticBooting() bool {
+	var info unix.Sysinfo_t
+	return constant.Keenetic && unix.Sysinfo(&info) == nil && info.Uptime < 300
+}
+
 // During cold boot Entware can start before the LAN bridge exists. Wait
 // inside the single, cancellable daemon instead of respawning it on stop.
-func (a *App) startupLANAddresses(ctx context.Context) ([]netlink.Addr, error) {
+func (a *App) startupLANAddresses(ctx context.Context, booting func() bool) ([]netlink.Addr, error) {
 	for {
 		addresses, err := a.lanAddresses(false)
 		var missing netlink.LinkNotFoundError
-		var info unix.Sysinfo_t
-		if !constant.Keenetic || !errors.As(err, &missing) || unix.Sysinfo(&info) != nil || info.Uptime >= 300 {
+		if !errors.As(err, &missing) || !booting() {
 			return addresses, err
 		}
 		log.Warn().Err(err).Msg("waiting for LAN interface during boot")

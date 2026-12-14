@@ -3,6 +3,8 @@
 package magitrickle
 
 import (
+	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
 	"magitrickle/constant"
 	"magitrickle/utils/iptables"
 	"magitrickle/utils/netfilterTools"
@@ -89,8 +92,17 @@ func TestRealRuleSetSyncDNSRemapAddresses(t *testing.T) {
 	}
 	check(netlink.LinkDel(lan))
 	check(a.refreshDNSRemap())
-	if _, err := a.lanAddresses(false); err == nil {
+	if _, err := a.startupLANAddresses(t.Context(), func() bool { return false }); err == nil {
 		t.Fatal("startup silently accepted a missing configured LAN interface")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = a.startupLANAddresses(ctx, func() bool {
+		cancel() // stop while waiting for the configured bridge
+		return true
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop during early boot: %v", err)
 	}
 	for _, command := range []string{"iptables", "ip6tables"} {
 		if strings.Contains(readRules(command), "-A ") {
