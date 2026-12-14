@@ -247,7 +247,8 @@ func (a *App) cleanupRouting() {
 		}
 	}()
 	if a.dnsOverrider != nil {
-		defer func() { _ = a.dnsOverrider.Disable() }()
+		// Unlink port 53 before group removal can exhaust the shared retry budget.
+		_ = a.dnsOverrider.Disable()
 	}
 	for _, group := range a.ruleSetSnapshot() {
 		_ = group.Disable()

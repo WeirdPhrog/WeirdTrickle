@@ -3,6 +3,7 @@
 package magitrickle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -19,10 +20,15 @@ import (
 
 type shutdownFirewall struct {
 	*iptables.FakeIPTables
-	busyUntil time.Time
+	busyUntil     time.Time
+	onGroupChange func()
 }
 
 func (f *shutdownFirewall) Restore(data []byte) error {
+	if f.onGroupChange != nil && bytes.Contains(data, []byte("*mangle\n")) {
+		f.onGroupChange()
+		f.onGroupChange = nil
+	}
 	if time.Now().Before(f.busyUntil) {
 		return iptables.FakeLockError()
 	}
@@ -41,6 +47,7 @@ func TestRoutingCleanup(t *testing.T) {
 		{"partialRouting", 0},
 		{"running", 700 * time.Millisecond},
 		{"persistentLock", 3 * time.Second},
+		{"lockOnGroup", 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { testRoutingCleanup(t, tc.name, tc.elapsed) })
@@ -108,21 +115,29 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 				a.userRuleSets = append(a.userRuleSets, g)
 			}
 			switch scenario {
-			case "running", "persistentLock":
-				finishStartup()
 			case "exhausted":
 				v4.busyUntil = time.Now().Add(30500 * time.Millisecond)
 				check(ip4.RegisterChainOverride("mangle", "MT_PENDING"))
 				if err := ip4.Commit(); err == nil {
 					t.Fatal("expected startup budget exhaustion")
 				}
-			}
-			if scenario != "exhausted" {
+			case "lockOnGroup":
+				finishStartup()
+				cancel()
+				// The first group update blocks both families beyond the cleanup limit.
+				v4.onGroupChange = func() {
+					v4.busyUntil = time.Now().Add(5 * time.Second)
+					v6.busyUntil = v4.busyUntil
+				}
+			default:
+				if scenario == "running" || scenario == "persistentLock" {
+					finishStartup()
+				}
 				cancel()
 				v4.busyUntil = time.Now().Add(500 * time.Millisecond)
-			}
-			if scenario == "persistentLock" {
-				v4.busyUntil = time.Now().Add(time.Minute)
+				if scenario == "persistentLock" {
+					v4.busyUntil = time.Now().Add(time.Minute)
+				}
 			}
 			v6.busyUntil = v4.busyUntil
 		}
@@ -136,6 +151,14 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 		t.Fatalf("cleanup waited %v, want %v", elapsed, wantWait)
 	}
 	if scenario == "persistentLock" {
+		return
+	}
+	if scenario == "lockOnGroup" {
+		for _, f := range []*shutdownFirewall{v4, v6} {
+			if f.ChainExists("nat", "MT_DNSOR") || !reflect.DeepEqual(f.GetRules("nat", "PREROUTING"), vendor) {
+				t.Fatalf("family %d: DNS was not unlinked before group cleanup", f.Proto())
+			}
+		}
 		return
 	}
 	for _, group := range a.userRuleSets {
