@@ -21,28 +21,54 @@ ansi_std="\033[m";
 ansi_rev="\033[7m";
 ansi_ul="\033[4m";
 
+running() {
+  [ -n "$(pidof "$PROC")" ]
+}
+
+ready() {
+  socket=/opt/var/run/magitrickle.sock
+  [ -S "$socket" ] || return 1
+  printf 'GET /api/v1/system/routing HTTP/1.0\r\n\r\n' |
+    socat -T 2 -t 2 - UNIX-CONNECT:"$socket" 2>/dev/null |
+    grep -q '^HTTP/1\.[01] 200 '
+}
+
+# Boot must return control to Entware. Only a restart (including updates)
+# waits for routing and DNS. A stopped process must never be relaunched.
+wait_ready() {
+  left=120
+  while running; do
+    ready && return 0
+    [ "$left" -gt 0 ] || break
+    sleep 1
+    left=$((left - 1))
+  done
+  echo "$DESC did not become ready. Check the router log." >&2
+  return 1
+}
+
 start() {
   [ "$CRITICAL" != "yes" -a "$CALLER" = "cron" ] && return 7
   [ "$ENABLED" != "yes" ] && return 8
   echo -e -n "$ansi_white Starting $DESC... $ansi_std"
 
-  if [ -n "`pidof $PROC`" ]; then
+  if running; then
     echo -e "            $ansi_yellow already running. $ansi_std"
     return 0
   fi
 
   $PRECMD > /dev/null 2>&1
   $PREARGS $PROC $ARGS > /dev/null 2>&1 &
+  child=$!
   sleep 1
-  COUNTER=0
-  LIMIT=10
-  while [ -z "`pidof $PROC`" -a "$COUNTER" -le "$LIMIT" ]; do
-    sleep 1;
-    COUNTER=`expr $COUNTER + 1`
+  left=10
+  while ! running && kill -0 "$child" 2>/dev/null && [ "$left" -gt 0 ]; do
+    sleep 1
+    left=$((left - 1))
   done
   $POSTCMD > /dev/null 2>&1
 
-  if [ -z "`pidof $PROC`" ]; then
+  if ! running; then
     echo -e "            $ansi_red failed. $ansi_std"
     logger "Failed to start $DESC from $CALLER."
     return 255
@@ -58,12 +84,12 @@ stop() {
   killall $PROC 2>/dev/null
   COUNTER=0
   LIMIT=10
-  while [ -n "`pidof $PROC`" -a "$COUNTER" -le "$LIMIT" ]; do
+  while running && [ "$COUNTER" -le "$LIMIT" ]; do
     sleep 1;
-    COUNTER=`expr $COUNTER + 1`
+    COUNTER=$((COUNTER + 1))
   done
 
-  if [ -n "`pidof $PROC`" ]; then
+  if running; then
     echo -e "            $ansi_red failed. $ansi_std"
     return 255
   else
@@ -74,8 +100,12 @@ stop() {
 
 check() {
   echo -e -n "$ansi_white Checking $DESC... $ansi_std"
-  if [ -n "`pidof $PROC`" ]; then
-    echo -e "            $ansi_green alive. $ansi_std";
+  if running; then
+    if ! ready; then
+      echo -e "            $ansi_yellow not ready. $ansi_std"
+      return 2
+    fi
+    echo -e "            $ansi_green ready. $ansi_std"
     return 0
   else
     echo -e "            $ansi_red dead. $ansi_std";
@@ -95,11 +125,11 @@ for PROC in $PROCS; do
       start
       ;;
     stop)
-      check && stop
+      running && stop
       ;;
     restart)
-      if check > /dev/null; then stop || exit $?; fi
-      start
+      if running; then stop || exit $?; fi
+      start && wait_ready
       ;;
     check|status)
       check
