@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"time"
 
 	"magitrickle/constant"
@@ -61,84 +60,20 @@ func subscribeAddrUpdates() (chan netlink.AddrUpdate, chan struct{}, error) {
 	return addrUpdateChannel, done, nil
 }
 
-// handleLink обрабатывает события изменения состояния сетевых интерфейсов
-func (a *App) handleLink(event netlink.LinkUpdate) error {
-	if event.Link == nil {
-		return fmt.Errorf("netlink link update has no interface")
+// A single interface coming up can produce many link and address events.
+// Use the current kernel state once per affected interface, not stale payloads.
+type networkChanges map[int]bool
+
+func (c networkChanges) link(event netlink.LinkUpdate) {
+	if event.Header.Type == unix.RTM_NEWLINK && event.Link != nil && event.Link.Attrs().Flags&net.FlagUp != 0 {
+		c[event.Link.Attrs().Index] = true
 	}
-	var errs []error
-	switch event.Header.Type {
-	case unix.RTM_NEWLINK:
-		linkAttrs := event.Link.Attrs()
-		if linkAttrs.Flags&net.FlagUp == 0 {
-			break
-		}
-
-		ifaceName := linkAttrs.Name
-		if !slices.Contains(constant.IgnoredInterfaces, ifaceName) {
-			log.Debug().
-				Str("interface", ifaceName).
-				Int("type", int(event.Header.Type)).
-				Msg("interface up")
-		}
-		for _, group := range a.ruleSetSnapshot() {
-			if group.RouteInterface() != ifaceName {
-				continue
-			}
-
-			if err := group.LinkUpHook(event); err != nil {
-				errs = append(errs, err)
-				log.Error().
-					Err(err).
-					Str("group", group.IDValue().String()).
-					Msg("error while handling interface up")
-			}
-		}
-
-	case unix.RTM_DELLINK:
-		log.Debug().
-			Str("interface", event.Link.Attrs().Name).
-			Int("type", int(event.Header.Type)).
-			Msg("interface del")
-	}
-	return errors.Join(errs...)
 }
 
-// handleAddr обрабатывает события изменения IP-адресов сетевых интерфейсов
-func (a *App) handleAddr(event netlink.AddrUpdate) error {
-	if !event.NewAddr {
-		return nil
+func (c networkChanges) addr(event netlink.AddrUpdate) {
+	if event.NewAddr {
+		c[event.LinkIndex] = true
 	}
-
-	iface, err := netlink.LinkByIndex(event.LinkIndex)
-	if err != nil {
-		log.Error().Err(err).Int("linkIndex", event.LinkIndex).Msg("failed to get interface for addr update")
-		return err
-	}
-
-	ifaceName := iface.Attrs().Name
-	if !slices.Contains(constant.IgnoredInterfaces, ifaceName) {
-		log.Debug().
-			Str("interface", ifaceName).
-			Str("addr", event.LinkAddress.String()).
-			Msg("interface address changed")
-	}
-
-	var errs []error
-	for _, group := range a.ruleSetSnapshot() {
-		if group.RouteInterface() != ifaceName {
-			continue
-		}
-
-		if err := group.AddrChangeHook(event); err != nil {
-			errs = append(errs, err)
-			log.Error().
-				Err(err).
-				Str("group", group.IDValue().String()).
-				Msg("error while handling interface addr change")
-		}
-	}
-	return errors.Join(errs...)
 }
 
 func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
@@ -198,26 +133,55 @@ func (a *App) refreshDNSRemap() error {
 	return a.dnsOverrider.UpdateAddresses(addresses)
 }
 
-// Rebuild routes from current interface state after losing events. Do not
-// rebuild healthy ipsets or release groups suspended by an unfinished rollback.
+// A nil batch reconciles everything after reconnect and once a minute.
+// DHCP may install its gateway after the last address notification.
 func (a *App) resyncNetworkState() error {
+	return a.applyNetworkChanges(nil)
+}
+
+func (a *App) applyNetworkChanges(changes networkChanges) error {
+	// Address removals and link deletions can also change the DNS remap.
 	errs := []error{a.refreshDNSRemap()}
+	if changes != nil && len(changes) == 0 {
+		return errors.Join(errs...)
+	}
+
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
+	interfaces := make(map[string]netlink.Link)
+	var snapshot *netfilterTools.RouteSnapshot
 	for _, group := range a.ruleSetSnapshotLocked() {
-		if !group.Enabled() || !group.ConfiguredEnabled() || group.restoreState.Load() != nil || group.RouteInterface() == netfilterTools.Blackhole || group.RouteInterface() == netfilterTools.Direct {
+		name := group.RouteInterface()
+		if !group.Enabled() || !group.ConfiguredEnabled() || group.restoreState.Load() != nil ||
+			name == netfilterTools.Blackhole || name == netfilterTools.Direct {
 			continue
 		}
-		link, err := netlink.LinkByName(group.RouteInterface())
-		if err != nil {
-			var missing netlink.LinkNotFoundError
-			if !errors.As(err, &missing) {
-				errs = append(errs, err)
+		link, seen := interfaces[name]
+		if !seen {
+			var err error
+			link, err = netlink.LinkByName(name)
+			if err != nil {
+				var missing netlink.LinkNotFoundError
+				if !errors.As(err, &missing) {
+					errs = append(errs, err)
+					continue
+				}
 			}
+			interfaces[name] = link
+		}
+		if changes != nil && (link == nil || !changes[link.Attrs().Index]) {
 			continue
 		}
-		if link.Attrs().Flags&net.FlagUp != 0 {
-			errs = append(errs, group.LinkUpHook(netlink.LinkUpdate{Link: link}))
+		if snapshot == nil {
+			var err error
+			snapshot, err = netfilterTools.ReadRouteSnapshot()
+			if err != nil {
+				errs = append(errs, err)
+				break
+			}
+		}
+		if err := group.refreshRoutes(link, snapshot); err != nil {
+			errs = append(errs, fmt.Errorf("refreshing routes for %s: %w", group.IDValue().String(), err))
 		}
 	}
 	return errors.Join(errs...)

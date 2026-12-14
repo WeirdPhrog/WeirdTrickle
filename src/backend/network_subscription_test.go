@@ -2,8 +2,12 @@ package magitrickle
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func TestNetworkSubscriptionReconnectsWithoutShuttingDown(t *testing.T) {
@@ -67,5 +71,40 @@ func TestNetworkRetryBackoffAndReset(t *testing.T) {
 	retry.fail()
 	if retry.delay != time.Second {
 		t.Fatal("healthy recovery did not reset retry delay")
+	}
+}
+
+func TestNetworkBatchDrainsOnlyAlreadyQueuedUpdates(t *testing.T) {
+	ch := make(chan int, 4)
+	ch <- 1
+	ch <- 2
+	s := networkSubscription[int]{updates: ch}
+	var events []int
+	s.drain(func(n int) {
+		events = append(events, n)
+		ch <- 3 // a continuous producer must not starve shutdown
+	})
+	if len(events) != 2 || events[0] != 1 || events[1] != 2 || len(ch) != 2 {
+		t.Fatalf("batch=%v remaining=%d", events, len(ch))
+	}
+	close(ch)
+	s.drain(func(int) {})
+	if _, ok := <-s.updates; ok {
+		t.Fatal("closed stream was not left for the reconnect handler")
+	}
+}
+
+func TestNetworkChangesCoalesceLinkAndAddressStorm(t *testing.T) {
+	changes := make(networkChanges)
+	link := netlink.LinkUpdate{Link: &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Index: 7, Flags: net.FlagUp}}}
+	link.Header.Type = unix.RTM_NEWLINK
+	for range 1000 {
+		changes.link(link)
+		changes.addr(netlink.AddrUpdate{NewAddr: true, LinkIndex: 7})
+		changes.addr(netlink.AddrUpdate{NewAddr: true, LinkIndex: 9})
+		changes.addr(netlink.AddrUpdate{NewAddr: false, LinkIndex: 3})
+	}
+	if len(changes) != 2 || !changes[7] || !changes[9] {
+		t.Fatalf("changed interfaces: %v", changes)
 	}
 }

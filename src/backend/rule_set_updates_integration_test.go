@@ -375,6 +375,12 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 		}
 	}
 	assertBlocked()
+	check(a.applyNetworkChanges(networkChanges{1: true})) // unrelated interface
+	assertBlocked()
+	otherLink, err := net.InterfaceByName("mtother")
+	check(err)
+	check(a.applyNetworkChanges(networkChanges{otherLink.Index: true}))
+	assertEgress("mtother")
 	check(a.resyncNetworkState())
 	if g.ipset != oldSet || g.ipsetToLink != oldLink {
 		t.Fatal("event recovery rebuilt the live rule set")

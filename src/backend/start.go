@@ -2,7 +2,6 @@ package magitrickle
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -174,6 +173,11 @@ func (a *App) Start(ctx context.Context) (err error) {
 			networkRepair.clear()
 		}
 	}
+	applyBatch := func(changes networkChanges) {
+		links.drain(changes.link)
+		addresses.drain(changes.addr)
+		recordNetworkError(a.applyNetworkChanges(changes))
+	}
 	for {
 		select {
 		case event, ok := <-links.updates:
@@ -182,15 +186,18 @@ func (a *App) Start(ctx context.Context) (err error) {
 				continue
 			}
 			links.retry.clear()
-			recordNetworkError(errors.Join(a.refreshDNSRemap(), a.handleLink(event)))
+			changes := make(networkChanges)
+			changes.link(event)
+			applyBatch(changes)
 		case event, ok := <-addresses.updates:
 			if !ok {
 				addresses.lost()
 				continue
 			}
 			addresses.retry.clear()
-			// Both additions and removals can change the router's DNS addresses.
-			recordNetworkError(errors.Join(a.refreshDNSRemap(), a.handleAddr(event)))
+			changes := make(networkChanges)
+			changes.addr(event)
+			applyBatch(changes)
 		case <-links.retry.ready:
 			links.retry.fired()
 			if links.connect() {
@@ -207,6 +214,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		case err := <-errChan:
 			return err
 		case <-restoreTicker.C:
+			repairNetwork()
 			if err := a.retryRoutingRestores(time.Now()); err != nil {
 				log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
 			}

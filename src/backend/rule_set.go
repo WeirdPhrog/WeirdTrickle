@@ -439,26 +439,14 @@ func (g *RuleSet) retryRestore(now time.Time) error {
 	return g.restoreRuntimeLocked(g.Model())
 }
 
-func (g *RuleSet) LinkUpHook(event netlink.LinkUpdate) error {
+func (g *RuleSet) refreshRoutes(iface netlink.Link, snapshot *netfilterTools.RouteSnapshot) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	if !g.Enabled() || !g.ConfiguredEnabled() {
+	if !g.Enabled() || !g.ConfiguredEnabled() || g.restoreState.Load() != nil {
 		return nil
 	}
 	if g.ipsetToLink == nil {
 		return fmt.Errorf("routing is not ready")
 	}
-	return g.ipsetToLink.LinkUpHook(event)
-}
-
-func (g *RuleSet) AddrChangeHook(event netlink.AddrUpdate) error {
-	g.locker.Lock()
-	defer g.locker.Unlock()
-	if !g.Enabled() || !g.ConfiguredEnabled() {
-		return nil
-	}
-	if g.ipsetToLink == nil {
-		return fmt.Errorf("routing is not ready")
-	}
-	return g.ipsetToLink.AddrChangeHook(event)
+	return g.ipsetToLink.RefreshRoutes(iface, snapshot)
 }

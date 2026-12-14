@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func TestGatewayIgnoresSpecificRoutesAndUsesDefaultMetric(t *testing.T) {
@@ -23,6 +24,28 @@ func TestGatewayIgnoresSpecificRoutesAndUsesDefaultMetric(t *testing.T) {
 		}
 		if got := defaultGateway(routes[:1]); got != nil {
 			t.Fatalf("specific route gateway incorrectly used as default: %v", got)
+		}
+	}
+}
+
+func TestRouteSnapshotRequiresSameTableFamilyGatewayAndDevice(t *testing.T) {
+	route := netlink.Route{Family: unix.AF_INET, Table: 125, Priority: deviceRouteMetric, LinkIndex: 4, Gw: net.ParseIP("192.0.2.1"), Type: unix.RTN_UNICAST}
+	snapshot := RouteSnapshot{tables: map[routeKey][]netlink.Route{{route.Family, route.Table}: {route}}}
+	if !snapshot.contains(&route) {
+		t.Fatal("snapshot missed an unchanged route")
+	}
+	for _, change := range []func(*netlink.Route){
+		func(r *netlink.Route) { r.Table++ },
+		func(r *netlink.Route) { r.Family = unix.AF_INET6 },
+		func(r *netlink.Route) { r.LinkIndex++ },
+		func(r *netlink.Route) { r.Priority++ },
+		func(r *netlink.Route) { r.Gw = nil },
+		func(r *netlink.Route) { r.Gw = net.ParseIP("192.0.2.2") },
+	} {
+		want := route
+		change(&want)
+		if snapshot.contains(&want) {
+			t.Fatalf("snapshot incorrectly matched %+v", want)
 		}
 	}
 }

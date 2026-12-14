@@ -240,64 +240,59 @@ func (r *IPSetToLink) deleteIPRule() error {
 }
 
 func (r *IPSetToLink) insertIPRoute() error {
-	if r.nh.IPTables4 != nil {
-		route := &netlink.Route{
-			Priority: blackholeRouteMetric,
-			Dst:      &net.IPNet{IP: []byte{0, 0, 0, 0}, Mask: []byte{0, 0, 0, 0}},
-			Table:    r.table,
-			Type:     unix.RTN_BLACKHOLE,
-			Family:   nl.FAMILY_V4,
+	var iface netlink.Link
+	if r.ifaceName != Blackhole {
+		var err error
+		iface, err = netlink.LinkByName(r.ifaceName)
+		if err != nil && !errors.As(err, &netlink.LinkNotFoundError{}) {
+			return fmt.Errorf("error while getting interface: %w", err)
 		}
-		if err := netlink.RouteAdd(route); err != nil && !errors.Is(err, unix.EEXIST) {
-			return fmt.Errorf("error while adding ipv4 blackhole route: %w", err)
-		}
-		r.ip4Route[0] = route
 	}
+	return r.ensureRoutes(iface, nil)
+}
 
-	if r.nh.IPTables6 != nil {
-		route := &netlink.Route{
-			Priority: blackholeRouteMetric,
-			Dst:      &net.IPNet{IP: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, Mask: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-			Table:    r.table,
-			Type:     unix.RTN_BLACKHOLE,
-			Family:   nl.FAMILY_V6,
-		}
-		if err := netlink.RouteAdd(route); err != nil && !errors.Is(err, unix.EEXIST) {
-			return fmt.Errorf("error while adding ipv6 blackhole route: %w", err)
-		}
-		r.ip6Route[0] = route
-	}
-
-	if r.ifaceName == Blackhole {
-		return nil
-	}
-
-	iface, err := netlink.LinkByName(r.ifaceName)
-	if err != nil {
-		if errors.As(err, &netlink.LinkNotFoundError{}) {
-			log.Warn().Str("iface", r.ifaceName).Msg("interface not found, it can be catched later")
-			return nil
-		}
-		return fmt.Errorf("error while getting interface: %w", err)
-	}
-	if iface.Attrs().Flags&net.FlagUp == 0 {
-		log.Warn().Str("iface", r.ifaceName).Msg("interface is down")
-		return nil
-	}
-
+func (r *IPSetToLink) ensureRoutes(iface netlink.Link, snapshot *RouteSnapshot) error {
 	var errs []error
-	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1])
-		errs = append(errs, err)
-	}
-	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1])
+	for _, f := range []struct {
+		enabled      bool
+		family, size int
+		routes       *[2]*netlink.Route
+	}{
+		{r.nh.IPTables4 != nil, nl.FAMILY_V4, net.IPv4len, &r.ip4Route},
+		{r.nh.IPTables6 != nil, nl.FAMILY_V6, net.IPv6len, &r.ip6Route},
+	} {
+		if !f.enabled {
+			continue
+		}
+		var defaults []netlink.Route
+		if snapshot != nil {
+			defaults = snapshot.tables[routeKey{f.family, r.table}]
+		}
+		if !hasOwnBlackholeRoute(defaults) {
+			fallback := &netlink.Route{
+				Priority: blackholeRouteMetric,
+				Dst:      &net.IPNet{IP: make(net.IP, f.size), Mask: make(net.IPMask, f.size)},
+				Table:    r.table,
+				Type:     unix.RTN_BLACKHOLE,
+				Family:   f.family,
+			}
+			if err := netlink.RouteAdd(fallback); err != nil && !errors.Is(err, unix.EEXIST) {
+				errs = append(errs, fmt.Errorf("adding blackhole route for family %d: %w", f.family, err))
+				continue
+			}
+			f.routes[0] = fallback
+		}
+		if iface == nil || iface.Attrs().Flags&net.FlagUp == 0 {
+			continue
+		}
+		var err error
+		f.routes[1], err = r.updateIfaceRoute(iface, f.family, f.routes[1], snapshot)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *netlink.Route) (*netlink.Route, error) {
+func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *netlink.Route, snapshot *RouteSnapshot) (*netlink.Route, error) {
 	ipLen := net.IPv4len
 	if family == nl.FAMILY_V6 {
 		ipLen = net.IPv6len
@@ -312,12 +307,24 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 	}
 
 	if iface.Attrs().Flags&net.FlagPointToPoint == 0 {
-		gateway, err := getGwFromIface(iface, family)
-		if err != nil {
-			log.Warn().Str("iface", r.ifaceName).Err(err).Int("family", family).Msg("gateway not found")
+		if snapshot != nil {
+			route.Gw = defaultGateway(snapshot.main[routeKey{family, route.LinkIndex}])
 		} else {
-			route.Gw = gateway
+			gateway, err := getGwFromIface(iface, family)
+			if err != nil {
+				log.Warn().Str("iface", r.ifaceName).Err(err).Int("family", family).Msg("gateway not found")
+			} else {
+				route.Gw = gateway
+			}
 		}
+	}
+	if snapshot != nil && snapshot.contains(route) {
+		// If the device was recreated independently, remember its current
+		// index for cleanup even when no kernel write was needed.
+		if current == nil || current.LinkIndex != route.LinkIndex || !current.Gw.Equal(route.Gw) {
+			return route, nil
+		}
+		return current, nil
 	}
 
 	// An unchanged gateway does not imply the route still exists: link/address
@@ -602,47 +609,6 @@ func (r *IPSetToLink) ClearIfDisabled() error {
 	errs = append(errs, r.deleteIPRule())
 	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
 	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
-	return errors.Join(errs...)
-}
-
-func (r *IPSetToLink) LinkUpHook(event netlink.LinkUpdate) error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || r.direct || event.Link.Attrs().Name != r.ifaceName {
-		return nil
-	}
-
-	var errs []error
-	errs = append(errs, r.insertIPRoute())
-	return errors.Join(errs...)
-}
-
-func (r *IPSetToLink) AddrChangeHook(event netlink.AddrUpdate) error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if !r.enabled.Load() || r.direct || r.ifaceName == Blackhole {
-		return nil
-	}
-
-	iface, err := netlink.LinkByName(r.ifaceName)
-	if err != nil {
-		return fmt.Errorf("error while getting interface: %w", err)
-	}
-	if iface.Attrs().Index != event.LinkIndex {
-		return nil
-	}
-
-	var errs []error
-	if r.nh.IPTables4 != nil {
-		r.ip4Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V4, r.ip4Route[1])
-		errs = append(errs, err)
-	}
-	if r.nh.IPTables6 != nil {
-		r.ip6Route[1], err = r.updateIfaceRoute(iface, nl.FAMILY_V6, r.ip6Route[1])
-		errs = append(errs, err)
-	}
 	return errors.Join(errs...)
 }
 

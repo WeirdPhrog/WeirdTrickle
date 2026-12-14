@@ -87,3 +87,15 @@ func (s *networkSubscription[T]) lost() {
 }
 
 func (s *networkSubscription[T]) close() { s.stopActive(); s.retry.clear() }
+
+// Only the main loop consumes updates. Bound each batch to the current
+// queue so new events cannot starve the other stream, timers or shutdown.
+func (s *networkSubscription[T]) drain(consume func(T)) {
+	n := len(s.updates)
+	if n > 0 {
+		s.retry.clear()
+	}
+	for range n {
+		consume(<-s.updates)
+	}
+}

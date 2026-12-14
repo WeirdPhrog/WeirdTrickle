@@ -12,7 +12,6 @@ import (
 	"magitrickle/utils/recordsCache"
 
 	"github.com/miekg/dns"
-	"github.com/vishvananda/netlink"
 )
 
 func TestUnrelatedDNSDoesNotWaitForRoutingUpdate(t *testing.T) {
@@ -211,10 +210,7 @@ func TestIncompleteRuleSetOnlyFailsMatchingDNSAndDoesNotPanic(t *testing.T) {
 	if matched, err := g.addDNSAddress([]string{"vpn.example"}, ip, 60); !matched || err == nil {
 		t.Fatalf("unroutable matching address must fail closed: %t %v", matched, err)
 	}
-	if err := g.LinkUpHook(netlink.LinkUpdate{}); err == nil {
-		t.Fatal("incomplete link state should be reported")
-	}
-	if err := g.AddrChangeHook(netlink.AddrUpdate{}); err == nil {
-		t.Fatal("incomplete address state should be reported")
+	if err := g.refreshRoutes(nil, nil); err == nil {
+		t.Fatal("incomplete routing state should be reported")
 	}
 }

@@ -70,12 +70,12 @@ func TestRealRoutingRouteRefresh(t *testing.T) {
 	for i, family := range families {
 		check(netlink.RouteAdd(&netlink.Route{Table: routing.table, Family: family.family, Type: unix.RTN_BLACKHOLE, Priority: 20, Dst: &net.IPNet{IP: make(net.IP, family.bits/8), Mask: net.CIDRMask(0, family.bits)}}))
 		var err error
-		current[i], err = routing.updateIfaceRoute(iface, family.family, nil)
+		current[i], err = routing.updateIfaceRoute(iface, family.family, nil, nil)
 		check(err)
 		assertRoute(family.family, iface.Attrs().Index, net.ParseIP(family.gw))
 		// The cached route still exists in Go, but the kernel has removed it.
 		check(netlink.RouteDel(current[i]))
-		current[i], err = routing.updateIfaceRoute(iface, family.family, current[i])
+		current[i], err = routing.updateIfaceRoute(iface, family.family, current[i], nil)
 		check(err)
 		assertRoute(family.family, iface.Attrs().Index, net.ParseIP(family.gw))
 	}
@@ -87,8 +87,43 @@ func TestRealRoutingRouteRefresh(t *testing.T) {
 	}
 	for i, family := range families {
 		var err error
-		current[i], err = routing.updateIfaceRoute(iface, family.family, current[i])
+		current[i], err = routing.updateIfaceRoute(iface, family.family, current[i], nil)
 		check(err)
 		assertRoute(family.family, iface.Attrs().Index, net.ParseIP(family.gw))
+	}
+
+	// DHCP installs a gateway after the last address event. The periodic
+	// check must detect it, including when both families share a table.
+	nh, err := New("RT_", "rt_", false, false, 12000)
+	check(err)
+	routing.nh = nh
+	routing.enabled.Store(true)
+	routing.ip4Route[1], routing.ip6Route[1] = current[0], current[1]
+	refresh := func() {
+		t.Helper()
+		snapshot, err := ReadRouteSnapshot()
+		check(err)
+		check(routing.RefreshRoutes(iface, snapshot))
+	}
+	run("route", "del", "default", "via", "192.0.2.1", "dev", "mt-refresh")
+	routing.ip4Route[1], err = routing.updateIfaceRoute(iface, nl.FAMILY_V4, current[0], nil)
+	check(err)
+	assertRoute(nl.FAMILY_V4, iface.Attrs().Index, nil)
+	run("route", "add", "default", "via", "192.0.2.1", "dev", "mt-refresh")
+	refresh()
+	assertRoute(nl.FAMILY_V4, iface.Attrs().Index, net.ParseIP("192.0.2.1"))
+	healthy4, healthy6 := routing.ip4Route[1], routing.ip6Route[1]
+	refresh()
+	if healthy4 != routing.ip4Route[1] || healthy6 != routing.ip6Route[1] {
+		t.Fatal("periodic refresh rewrote an intact route")
+	}
+	check(netlink.RouteDel(healthy6))
+	run("route", "del", "blackhole", "default", "table", "12345", "metric", "20")
+	refresh()
+	for _, family := range families {
+		assertRoute(family.family, iface.Attrs().Index, net.ParseIP(family.gw))
+	}
+	if healthy4 != routing.ip4Route[1] {
+		t.Fatal("blackhole or IPv6 recovery rewrote the working IPv4 route")
 	}
 }
