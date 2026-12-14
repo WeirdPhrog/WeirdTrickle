@@ -66,6 +66,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
 	a.nfHelper = nfh
+	finishStartupRetries := iptables.StartupRetries(newCtx, nfh.IPTables4, nfh.IPTables6)
 
 	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
 		if ipt == nil {
@@ -111,7 +112,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 		a.dnsOverrider = a.nfHelper.PortRemap("DNSOR", 53, a.Config().DNSProxy.Host.Port, interfaceAddrs)
 		if err := a.dnsOverrider.Enable(); err != nil {
-			return fmt.Errorf("failed to override DNS: %v", err)
+			return fmt.Errorf("failed to override DNS: %w", err)
 		}
 		defer func() {
 			_ = a.dnsOverrider.Disable()
@@ -129,6 +130,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
+	finishStartupRetries()
 	// Publish the API only after every rule set is ready.
 	httpServer, err := api.SetupHTTP(a, errChan)
 	if err != nil {

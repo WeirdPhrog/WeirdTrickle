@@ -25,6 +25,9 @@ func isLockFailure(err error) bool {
 		return false
 	}
 	message := strings.ToLower(failure.stderr)
+	if strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted") {
+		return false
+	}
 	return strings.Contains(message, "xtables lock") || strings.Contains(message, "xtables-lock") || strings.Contains(message, "resource temporarily unavailable")
 }
 

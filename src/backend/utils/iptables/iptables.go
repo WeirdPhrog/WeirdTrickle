@@ -28,6 +28,7 @@ type IPTables struct {
 	rules      map[string]map[string]chain
 	executable Executable
 	sync       sync.RWMutex
+	startup    *retryBudget
 }
 
 func NewIPTables(executable Executable) *IPTables {
@@ -107,7 +108,18 @@ func (ipt *IPTables) Delete(table, chain string, ruleArgs ...string) error {
 	return ipt.rules[table][chain].Delete(ruleFromStrings(ruleArgs))
 }
 
-func (ipt *IPTables) GetCurrentRules() (map[string]map[string][]Rule, error) {
+func (ipt *IPTables) GetCurrentRules() (rules map[string]map[string][]Rule, err error) {
+	ipt.sync.RLock()
+	defer ipt.sync.RUnlock()
+	err = ipt.retryLock(func() error {
+		var readErr error
+		rules, readErr = ipt.readCurrentRules()
+		return readErr
+	})
+	return rules, err
+}
+
+func (ipt *IPTables) readCurrentRules() (map[string]map[string][]Rule, error) {
 	rules := make(map[string]map[string][]Rule)
 
 	data, err := ipt.executable.Save()
@@ -228,20 +240,14 @@ func (ipt *IPTables) Commit() (err error) {
 	}()
 	// Re-read and recompile after contention: another process may have changed
 	// rules while we waited. Old Keenetic restore binaries do not support -w.
-	// Wait one and then two seconds to allow a longer NDM firewall rebuild.
-	for attempt := 0; attempt < 3; attempt++ {
+	return ipt.retryLock(func() error {
 		buf.Reset()
-		err = ipt.commitAttempt(buf)
-		if err == nil || !isLockFailure(err) || attempt == 2 {
-			return err
-		}
-		time.Sleep(time.Duration(attempt+1) * time.Second)
-	}
-	return err
+		return ipt.commitAttempt(buf)
+	})
 }
 
 func (ipt *IPTables) commitAttempt(buf *bytes.Buffer) error {
-	curRules, err := ipt.GetCurrentRules()
+	curRules, err := ipt.readCurrentRules()
 	if err != nil {
 		return err
 	}

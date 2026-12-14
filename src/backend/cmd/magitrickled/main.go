@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"sync"
@@ -55,6 +56,9 @@ func main() {
 	for {
 		select {
 		case err := <-appResult:
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				err = nil
+			}
 			if err != nil {
 				log.Error().Err(err).Msg("failed to start application")
 			}
