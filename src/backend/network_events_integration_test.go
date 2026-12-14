@@ -92,21 +92,50 @@ func TestRealRuleSetSyncDNSRemapAddresses(t *testing.T) {
 	}
 	check(netlink.LinkDel(lan))
 	check(a.refreshDNSRemap())
-	if _, err := a.startupLANAddresses(t.Context(), func() bool { return false }); err == nil {
-		t.Fatal("startup silently accepted a missing configured LAN interface")
+	links := &networkSubscription[netlink.LinkUpdate]{subscribe: subscribeLinkUpdates, name: "links"}
+	if !links.connect() {
+		t.Fatal("could not subscribe to links")
+	}
+	defer links.close()
+	var missing netlink.LinkNotFoundError
+	if _, err := a.startupLANAddresses(t.Context(), links, time.Now()); !errors.As(err, &missing) || !strings.Contains(err.Error(), "mtdns") {
+		t.Fatalf("LAN deadline did not report the missing bridge: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	_, err = a.startupLANAddresses(ctx, func() bool {
-		cancel() // stop while waiting for the configured bridge
-		return true
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("stop during early boot: %v", err)
+	stopResult := make(chan error, 1)
+	go func() {
+		_, err := a.startupLANAddresses(ctx, links, time.Now().Add(time.Minute))
+		stopResult <- err
+	}()
+	cancel()
+	if err := <-stopResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop while waiting for LAN: %v", err)
 	}
 	for _, command := range []string{"iptables", "ip6tables"} {
 		if strings.Contains(readRules(command), "-A ") {
 			t.Fatal("deleted LAN retained DNS capture destinations")
 		}
+	}
+
+	// Give the new interface a different index and do not send a timer
+	// tick. An actual link notification must wake the startup waiter.
+	waitCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	result := make(chan error, 1)
+	go func() {
+		_, err := a.startupLANAddresses(waitCtx, links, time.Now().Add(time.Minute))
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("missing LAN did not block startup: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	newLAN := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "mtdns"}}
+	check(netlink.LinkAdd(newLAN))
+	defer netlink.LinkDel(newLAN)
+	check(<-result)
+	if newLAN.Attrs().Index == lan.Attrs().Index {
+		t.Fatal("LAN index did not change")
 	}
 }

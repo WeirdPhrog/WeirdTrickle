@@ -76,7 +76,7 @@ func main() {
 			case os.Interrupt, syscall.SIGTERM:
 				once.Do(shutdown)
 			case syscall.SIGHUP:
-				if err := app.LoadConfig(); err != nil {
+				if err := app.ReloadConfig(); err != nil {
 					log.Error().Err(err).Msg("failed to reload config")
 				}
 			}

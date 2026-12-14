@@ -7,7 +7,6 @@ import (
 	"net"
 	"time"
 
-	"magitrickle/constant"
 	"magitrickle/utils/netfilterTools"
 
 	"github.com/rs/zerolog/log"
@@ -85,7 +84,7 @@ func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
 			if allowMissing && errors.As(err, &missing) {
 				continue
 			}
-			return nil, fmt.Errorf("failed to find LAN interface: %w", err)
+			return nil, fmt.Errorf("failed to find LAN interface %q: %w", name, err)
 		}
 		addrs, err := netlink.AddrList(link, nl.FAMILY_ALL)
 		if err != nil {
@@ -96,25 +95,41 @@ func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
 	return addresses, nil
 }
 
-func keeneticBooting() bool {
-	var info unix.Sysinfo_t
-	return constant.Keenetic && unix.Sysinfo(&info) == nil && info.Uptime < 300
-}
-
-// During cold boot Entware can start before the LAN bridge exists. Wait
-// inside the single, cancellable daemon instead of respawning it on stop.
-func (a *App) startupLANAddresses(ctx context.Context, booting func() bool) ([]netlink.Addr, error) {
+// Subscribe before the first lookup so creating the bridge between the
+// lookup and select cannot be missed. Never extend the deadline on events.
+func (a *App) startupLANAddresses(ctx context.Context, links *networkSubscription[netlink.LinkUpdate], deadline time.Time) ([]netlink.Addr, error) {
+	addresses, err := a.lanAddresses(false)
+	var missing netlink.LinkNotFoundError
+	if !errors.As(err, &missing) {
+		return addresses, err
+	}
+	log.Warn().Err(err).Msg("waiting for configured LAN interfaces")
+	timeout := time.NewTimer(time.Until(deadline))
+	defer timeout.Stop()
 	for {
-		addresses, err := a.lanAddresses(false)
-		var missing netlink.LinkNotFoundError
-		if !errors.As(err, &missing) || !booting() {
-			return addresses, err
-		}
-		log.Warn().Err(err).Msg("waiting for LAN interface during boot")
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-timeout.C:
+			// A subscription may have been unavailable for the entire wait.
+			return a.lanAddresses(false)
+		case _, ok := <-links.updates:
+			if !ok {
+				links.lost()
+			} else {
+				links.retry.clear()
+				links.drain(func(netlink.LinkUpdate) {})
+			}
+		case <-links.retry.ready:
+			links.retry.fired()
+			links.connect()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		addresses, err = a.lanAddresses(false)
+		if !errors.As(err, &missing) {
+			return addresses, err
 		}
 	}
 }

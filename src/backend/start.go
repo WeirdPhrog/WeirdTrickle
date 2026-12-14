@@ -65,6 +65,20 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("netfilter helper init fail: %w", err)
 	}
+	// Wait before changing the firewall. Later notifications are consumed
+	// by the regular event loop once startup has completed.
+	links := &networkSubscription[netlink.LinkUpdate]{subscribe: subscribeLinkUpdates, name: "links"}
+	links.connect()
+	defer links.close()
+	lanDeadline := time.Now().Add(time.Minute)
+	if !a.Config().DNSProxy.DisableRemap53 {
+		if _, err := a.startupLANAddresses(newCtx, links, lanDeadline); err != nil {
+			return err
+		}
+	}
+	if newCtx.Err() != nil {
+		return newCtx.Err()
+	}
 	a.nfHelper = nfh
 	finishStartupRetries := iptables.StartupRetries(newCtx, nfh.IPTables4, nfh.IPTables6)
 
@@ -93,9 +107,6 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return err
 	}
 
-	links := &networkSubscription[netlink.LinkUpdate]{subscribe: subscribeLinkUpdates, name: "links"}
-	links.connect()
-	defer links.close()
 	addresses := &networkSubscription[netlink.AddrUpdate]{subscribe: subscribeAddrUpdates, name: "addresses"}
 	addresses.connect()
 	defer addresses.close()
@@ -103,10 +114,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	errChan := make(chan error, 4)
 
 	if !a.Config().DNSProxy.DisableRemap53 {
-		interfaceAddrs, err := a.startupLANAddresses(newCtx, keeneticBooting)
-		if newCtx.Err() != nil {
-			return nil
-		}
+		// Read again after the address subscription is active. The LAN may
+		// have acquired addresses while the firewall was being initialized.
+		interfaceAddrs, err := a.startupLANAddresses(newCtx, links, lanDeadline)
 		if err != nil {
 			return err
 		}
@@ -126,6 +136,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 	}()
 	for _, group := range a.ruleSetSnapshot() {
+		if newCtx.Err() != nil {
+			return newCtx.Err()
+		}
 		if err := group.Enable(); err != nil {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
@@ -144,6 +157,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return fmt.Errorf("setup unix socket fail: %w", err)
 	}
 	defer unixServer.Close()
+	a.ready.Store(true)
+	defer a.ready.Store(false)
 	a.startDNSListeners(newCtx, errChan)
 	autoDone := make(chan struct{})
 	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()

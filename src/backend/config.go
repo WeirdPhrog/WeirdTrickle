@@ -33,7 +33,11 @@ func applyIfSet[T any](dst *T, src *T) {
 	}
 }
 
-func (a *App) LoadConfig() error {
+func (a *App) ReloadConfig() error {
+	// SIGHUP must not try to enable new groups before netfilter is ready.
+	if !a.ready.Load() {
+		return errors.New("cannot reload configuration while starting or stopping")
+	}
 	return a.loadConfig(cfgFileLocation)
 }
 

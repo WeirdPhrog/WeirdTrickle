@@ -33,6 +33,7 @@ var (
 // App – основная структура ядра приложения
 type App struct {
 	enabled atomic.Bool
+	ready   atomic.Bool
 
 	config                              models.AppConfig
 	configSnapshot                      atomic.Pointer[models.AppConfig]
@@ -65,7 +66,7 @@ func New() *App {
 		groupRevision: rand.Text(), subscriptionRevision: rand.Text(),
 	}
 	a.publishConfigLocked()
-	if err := a.LoadConfig(); err != nil {
+	if err := a.loadConfig(cfgFileLocation); err != nil {
 		log.Error().Err(err).Msg("failed to load config file")
 	}
 	return a

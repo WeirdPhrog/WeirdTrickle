@@ -106,3 +106,11 @@ func TestReloadValidatesAllowedHostsBeforeApplying(t *testing.T) {
 		t.Fatal("invalid host changed config")
 	}
 }
+
+func TestReloadRequiresRunningService(t *testing.T) {
+	a := &App{}
+	a.enabled.Store(true)
+	if err := a.ReloadConfig(); err == nil || a.configLoadErr != nil {
+		t.Fatalf("reload during startup: err=%v config error=%v", err, a.configLoadErr)
+	}
+}
