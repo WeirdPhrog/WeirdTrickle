@@ -399,16 +399,14 @@ func (p *DNSMITMProxy) serveTCPRequest(ctx context.Context, clientConn net.Conn)
 func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 	listener, err := net.ListenTCP("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen tcp port: %v", err)
+		return fmt.Errorf("failed to listen tcp port: %w", err)
 	}
-	defer func() { _ = listener.Close() }()
+	context.AfterFunc(ctx, func() { _ = listener.Close() })
+	go p.serveTCP(ctx, listener)
+	return nil
+}
 
-	// Close listener when context is cancelled
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-	}()
-
+func (p *DNSMITMProxy) serveTCP(ctx context.Context, listener *net.TCPListener) {
 	for {
 		// Set deadline for periodic context check
 		_ = listener.SetDeadline(time.Now().Add(acceptTimeout))
@@ -417,7 +415,7 @@ func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 		if err != nil {
 			// Check if context is done
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 
 			// Check if it's a timeout (expected for deadline)
@@ -435,7 +433,7 @@ func (p *DNSMITMProxy) ListenTCP(ctx context.Context, addr *net.TCPAddr) error {
 		case p.tcpConns <- struct{}{}:
 		case <-ctx.Done():
 			_ = conn.Close()
-			return nil
+			return
 		}
 
 		go func() {
@@ -487,9 +485,8 @@ func (p *DNSMITMProxy) handleUDPConnection(ctx context.Context, pconn4 *ipv4.Pac
 func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen udp port: %v", err)
+		return fmt.Errorf("failed to listen udp port: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
 
 	// Determine address type based on listening address
 	// IPv4-only: explicit IPv4 address (e.g., 0.0.0.0 or 192.168.1.1)
@@ -502,28 +499,31 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 	if useIPv4Only {
 		pconn4 = ipv4.NewPacketConn(conn)
 		if err := pconn4.SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true); err != nil {
+			_ = conn.Close()
 			return fmt.Errorf("failed to enable control message for IPv4: %w", err)
 		}
 	} else {
 		// Dual-stack or IPv6-only: read via IPv6, write via appropriate conn
 		pconn6 = ipv6.NewPacketConn(conn)
 		if err := pconn6.SetControlMessage(ipv6.FlagDst|ipv6.FlagInterface, true); err != nil {
+			_ = conn.Close()
 			return fmt.Errorf("failed to enable control message for IPv6: %w", err)
 		}
 		// Need pconn4 for writing responses to IPv4 clients in dual-stack mode
 		pconn4 = ipv4.NewPacketConn(conn)
 	}
 
-	// Close conn when context is cancelled
-	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
-	}()
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
+	go p.serveUDP(ctx, conn, pconn4, pconn6)
+	return nil
+}
 
+func (p *DNSMITMProxy) serveUDP(ctx context.Context, conn *net.UDPConn, pconn4 *ipv4.PacketConn, pconn6 *ipv6.PacketConn) {
 	for {
 		// Set deadline for periodic context check
 		_ = conn.SetReadDeadline(time.Now().Add(acceptTimeout))
 
+		var err error
 		var n int
 		var clientAddr net.Addr
 		var requestedAddr net.IP
@@ -533,7 +533,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 		bufPtr := p.bufferPool.Get().(*[]byte)
 		buf := *bufPtr
 
-		if useIPv4Only {
+		if pconn6 == nil {
 			var cm *ipv4.ControlMessage
 			n, cm, clientAddr, err = pconn4.ReadFrom(buf)
 			if err == nil && cm != nil {
@@ -554,7 +554,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 
 			// Check if context is done
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 
 			// Check if it's a timeout (expected for deadline)
@@ -596,7 +596,7 @@ func (p *DNSMITMProxy) ListenUDP(ctx context.Context, addr *net.UDPAddr) error {
 		select {
 		case p.semaphore <- struct{}{}:
 		case <-ctx.Done():
-			return nil
+			return
 		}
 
 		go func() {

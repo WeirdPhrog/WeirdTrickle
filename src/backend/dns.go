@@ -61,28 +61,20 @@ func remainingTTL(deadline, now time.Time) uint32 {
 	return routingTTL(0, duration)
 }
 
-func (a *App) startDNSListeners(ctx context.Context, errChan chan error) {
-	go func() {
-		addr, err := net.ResolveUDPAddr("udp", a.Config().DNSProxy.Host.HostPort())
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve udp address: %v", err)
-			return
-		}
-		if err = a.dnsMITM.ListenUDP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS UDP proxy: %v", err)
-		}
-	}()
-
-	go func() {
-		addr, err := net.ResolveTCPAddr("tcp", a.Config().DNSProxy.Host.HostPort())
-		if err != nil {
-			errChan <- fmt.Errorf("failed to resolve tcp address: %v", err)
-			return
-		}
-		if err = a.dnsMITM.ListenTCP(ctx, addr); err != nil {
-			errChan <- fmt.Errorf("failed to serve DNS TCP proxy: %v", err)
-		}
-	}()
+func (a *App) startDNSListeners(ctx context.Context) error {
+	host := a.Config().DNSProxy.Host.HostPort()
+	udp, err := net.ResolveUDPAddr("udp", host)
+	if err != nil {
+		return fmt.Errorf("failed to resolve udp address: %w", err)
+	}
+	tcp, err := net.ResolveTCPAddr("tcp", host)
+	if err != nil {
+		return fmt.Errorf("failed to resolve tcp address: %w", err)
+	}
+	if err := a.dnsMITM.ListenUDP(ctx, udp); err != nil {
+		return err
+	}
+	return a.dnsMITM.ListenTCP(ctx, tcp)
 }
 
 // dnsRequestHook обрабатывает входящие DNS-запросы

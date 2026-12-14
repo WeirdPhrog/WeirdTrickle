@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -102,16 +103,31 @@ func startProxy(t *testing.T, upstream *net.TCPAddr, maxConcurrent uint, timeout
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	addr := freeTCPAddr(t)
-	go func() { _ = p.ListenTCP(ctx, addr) }()
-	for range 50 {
-		if c, err := net.Dial("tcp", addr.String()); err == nil {
-			_ = c.Close()
-			return addr
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := p.ListenTCP(ctx, addr); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("proxy did not start")
-	return nil
+	return addr
+}
+
+func TestDNSBindErrorsAreSynchronous(t *testing.T) {
+	p := NewDNSMITMProxy("127.0.0.1:53", 1, 1, time.Second)
+	defer p.Close()
+	tcp, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	if err := p.ListenTCP(t.Context(), tcp.Addr().(*net.TCPAddr)); err == nil {
+		t.Fatal("TCP listener reported success on a busy port")
+	}
+	if err := p.ListenUDP(t.Context(), udp.LocalAddr().(*net.UDPAddr)); err == nil {
+		t.Fatal("UDP listener reported success on a busy port")
+	}
 }
 
 func exchangeOn(t *testing.T, conn *dns.Conn, name string) {
@@ -270,3 +286,44 @@ type timeoutError struct{}
 
 func (timeoutError) Error() string { return "i/o timeout" }
 func (timeoutError) Timeout() bool { return true }
+
+func TestUDPListenerReadyOnReturn(t *testing.T) {
+	// Control messages are provided by the target Linux kernel.
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux packet control messages")
+	}
+	reserved, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := reserved.LocalAddr().(*net.UDPAddr)
+	reserved.Close()
+	p := NewDNSMITMProxy("127.0.0.1:53", 1, 1, time.Second)
+	defer p.Close()
+	p.RequestHook = func(_ net.Addr, req dns.Msg, _ string) (*dns.Msg, *dns.Msg, error) {
+		return nil, new(dns.Msg).SetReply(&req), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := p.ListenUDP(ctx, addr); err != nil {
+		t.Fatal(err)
+	}
+	query := new(dns.Msg).SetQuestion("ready.test.", dns.TypeA)
+	reply, _, err := (&dns.Client{Net: "udp", Timeout: time.Second}).Exchange(query, addr.String())
+	if err != nil || reply.Id != query.Id {
+		t.Fatalf("first UDP request: reply=%v err=%v", reply, err)
+	}
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c, err := net.ListenUDP("udp", addr)
+		if err == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("port still busy on cancellation: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

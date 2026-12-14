@@ -143,8 +143,16 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
+	if err := newCtx.Err(); err != nil {
+		return err
+	}
 	finishStartupRetries()
-	// Publish the API only after every rule set is ready.
+	// Bind both DNS ports before publishing the local readiness socket.
+	// Cancel partial listeners before tearing down routing on startup errors.
+	defer cancel()
+	if err := a.startDNSListeners(newCtx); err != nil {
+		return fmt.Errorf("start DNS proxy: %w", err)
+	}
 	httpServer, err := api.SetupHTTP(a, errChan)
 	if err != nil {
 		return fmt.Errorf("setup http fail: %w", err)
@@ -158,11 +166,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer unixServer.Close()
 	a.ready.Store(true)
-	defer a.ready.Store(false)
-	a.startDNSListeners(newCtx, errChan)
 	autoDone := make(chan struct{})
 	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
 	defer func() {
+		a.ready.Store(false)
 		cancel()
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
