@@ -103,7 +103,7 @@ func TestFirstReadRetriesOnlyLockConflicts(t *testing.T) {
 
 func TestStartupContentionUsesOneBudgetAndFreshRules(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lock := &commandFailure{"iptables-restore", errors.New("exit 4"), "xtables lock is held"}
+		lock := FakeLockError()
 		v4 := &contendedExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4), failures: 6, failure: lock}
 		v6 := &contendedExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv6), readFailures: 100, failure: lock}
 		v4.SetInitialRules("mangle", "PREROUTING", nil)
@@ -153,7 +153,7 @@ func TestStartupLockWaitStopsOnCancel(t *testing.T) {
 		if err := <-result; !errors.Is(err, context.Canceled) || e.saves != 1 {
 			t.Fatalf("saves=%d err=%v", e.saves, err)
 		}
-		// Cleanup must still get one attempt even when further waits are cancelled.
+		// An immediate rollback can still try once before the cleanup phase.
 		e.readFailures = 0
 		if _, err := ipt.GetCurrentRules(); err != nil {
 			t.Fatal(err)

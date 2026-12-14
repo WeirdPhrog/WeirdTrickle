@@ -4,12 +4,18 @@ package iptables
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+// FakeLockError exercises the same retry path as a busy xtables lock.
+func FakeLockError() error {
+	return &commandFailure{"iptables-restore", errors.New("exit 4"), "xtables lock is held"}
+}
 
 type FakeIPTables struct {
 	rules map[string]map[string][]Rule

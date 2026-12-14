@@ -12,6 +12,9 @@ func (nh *Helper) cleanIPTables(ipt *iptables.IPTables) error {
 	if ipt == nil {
 		return nil
 	}
+	// A failed commit may have queued jumps that never reached the kernel.
+	// Only the live snapshot below should determine what cleanup commits.
+	ipt.ResetRules()
 	jumpToChainPrefix := "-j " + nh.ChainPrefix
 
 	exists, err := ipt.GetCurrentRules()

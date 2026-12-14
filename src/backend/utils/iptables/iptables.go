@@ -28,7 +28,7 @@ type IPTables struct {
 	rules      map[string]map[string]chain
 	executable Executable
 	sync       sync.RWMutex
-	startup    *retryBudget
+	retries    *retryBudget
 }
 
 func NewIPTables(executable Executable) *IPTables {
@@ -40,6 +40,22 @@ func NewIPTables(executable Executable) *IPTables {
 
 func (ipt *IPTables) Proto() Protocol {
 	return ipt.executable.Proto()
+}
+
+// ResetRules drops the desired state without touching kernel rules.
+// Keep the registered hooks available for the next initialization.
+func (ipt *IPTables) ResetRules() {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+	for _, table := range ipt.rules {
+		for name, ch := range table {
+			if _, ok := ch.(*chainPatch); ok {
+				table[name] = &chainPatch{}
+			} else {
+				delete(table, name)
+			}
+		}
+	}
 }
 
 func (ipt *IPTables) RegisterChainDelete(table, chainName string) error {

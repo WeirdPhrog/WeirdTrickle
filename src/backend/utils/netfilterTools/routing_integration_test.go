@@ -164,6 +164,12 @@ func TestRealRouting(t *testing.T) {
 		check(client.Close())
 		check(server.Close())
 	}
+	// Simulate a change queued just before an interrupted commit.
+	// Cleanup must not install this jump while removing the live chains.
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		check(ipt.RegisterChainOverride("mangle", "MT_PENDING"))
+		check(ipt.Append("mangle", "PREROUTING", "-j", "MT_PENDING"))
+	}
 	// Real kernels reject deletion of a chain still referenced by another chain.
 	check(nh.CleanIPTables())
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {

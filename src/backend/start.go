@@ -95,7 +95,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err := a.nfHelper.CleanIPTables(); err != nil {
 		return fmt.Errorf("failed to clear iptables: %w", err)
 	}
-	defer func() { _ = a.nfHelper.CleanIPTables() }()
+	defer a.cleanupRouting()
 	// Not fatal: new rule sets skip the names and indexes still taken, so a leftover is only clutter.
 	if err := a.nfHelper.CleanIPSets(); err != nil {
 		log.Warn().Err(err).Msg("failed to clear stale ipsets")
@@ -124,17 +124,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 		if err := a.dnsOverrider.Enable(); err != nil {
 			return fmt.Errorf("failed to override DNS: %w", err)
 		}
-		defer func() {
-			_ = a.dnsOverrider.Disable()
-		}()
 	}
 
-	// Also release already enabled rule sets if a later one fails at startup.
-	defer func() {
-		for _, group := range a.ruleSetSnapshot() {
-			_ = group.Disable()
-		}
-	}()
 	for _, group := range a.ruleSetSnapshot() {
 		if newCtx.Err() != nil {
 			return newCtx.Err()
@@ -245,6 +236,21 @@ func (a *App) Start(ctx context.Context) (err error) {
 		case <-ctx.Done():
 			return nil
 		}
+	}
+}
+
+func (a *App) cleanupRouting() {
+	iptables.CleanupRetries(a.nfHelper.IPTables4, a.nfHelper.IPTables6)
+	defer func() {
+		if err := a.nfHelper.CleanIPTables(); err != nil {
+			log.Error().Err(err).Msg("failed to remove iptables rules on shutdown")
+		}
+	}()
+	if a.dnsOverrider != nil {
+		defer func() { _ = a.dnsOverrider.Disable() }()
+	}
+	for _, group := range a.ruleSetSnapshot() {
+		_ = group.Disable()
 	}
 }
 
