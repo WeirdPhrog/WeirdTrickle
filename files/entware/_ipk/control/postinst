@@ -1,5 +1,8 @@
 #!/bin/sh
 
+# The updater (including 2.5.3) restarts after restoring the user's config.
+[ -d /tmp/magitrickle-update.lock ] && exit 0
+
 /opt/etc/init.d/S99magitrickle restart
 
 exit 0

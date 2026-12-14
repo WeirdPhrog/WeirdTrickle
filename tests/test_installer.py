@@ -13,7 +13,7 @@ import unittest
 
 
 FAKE = r'''#!/usr/bin/env python3
-import os, pathlib, shutil, sys
+import os, pathlib, shutil, subprocess, sys
 root = pathlib.Path(os.environ['FAKE_ROOT'])
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -49,6 +49,7 @@ elif name == 'opkg':
             raise SystemExit('Unexpected version relation: ' + relation)
         sys.exit(0 if matches else 1)
     elif command == 'flag':
+        if args[1] == 'hold' and os.environ.get('FAKE_HOLD_FAIL'): sys.exit(1)
         (root / 'flag').write_text(args[1])
     elif command == '--force-downgrade':
         if (root / 'installed').exists() and (root / 'installed').read_text() == pathlib.Path(args[-1]).name.split('_')[1] and '--force-reinstall' not in args:
@@ -62,13 +63,15 @@ elif name == 'opkg':
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('package defaults\n')
         if os.environ.get('FAKE_PARTIAL_INSTALL_FAIL'): sys.exit(1)
+        subprocess.run(['sh', str(root / 'postinst'), 'configure'], check=True)
     elif command == 'update':
         if os.environ.get('FAKE_EDIT_DURING_UPDATE'):
             (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
     else:
         raise SystemExit('Unexpected opkg command: ' + command)
 elif name == 'S99magitrickle':
-    pass
+    if args == ['restart']:
+        shutil.copyfile(root / 'opt/var/lib/magitrickle/config.yaml', root / 'started_with')
 else:
     raise SystemExit('Unexpected command: ' + name)
 '''
@@ -88,9 +91,13 @@ class InstallerTests(unittest.TestCase):
         for name in ['opkg', 'curl', 'id']:
             self.executable(self.opt / 'bin' / name, FAKE)
         self.executable(self.opt / 'etc/init.d/S99magitrickle', FAKE)
-        source = (Path(__file__).resolve().parents[1] / 'install.sh').read_text()
-        source = source.replace('/opt', str(self.opt))
-        source = source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
+        def sandbox(path):
+            source = (Path(__file__).resolve().parents[1] / path).read_text()
+            source = source.replace('/opt', str(self.opt))
+            return source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
+
+        (self.root / 'postinst').write_text(sandbox('files/entware/_ipk/control/postinst'))
+        source = sandbox('install.sh')
         source = source.replace('sleep 2', ':')
         self.script = self.root / 'install.sh'
         self.script.write_text(source)
@@ -154,6 +161,19 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.root / 'flag').read_text(), 'hold')
         self.assertIn('arch mipsel-3.4_kn 250', (self.opt / 'etc/opkg/magitrickle-fork.conf').read_text())
         self.assertIn('S99magitrickle check', calls)
+        self.assertEqual(calls.count('S99magitrickle restart'), 1)
+
+    def test_standalone_opkg_starts_service(self):
+        config = self.existing_config()
+        subprocess.run(['sh', str(self.root / 'postinst'), 'configure'], env=self.env, check=True)
+        self.assertEqual((self.root / 'started_with').read_bytes(), config.read_bytes())
+
+    def test_hold_failure_does_not_skip_restoring_and_starting(self):
+        before = self.existing_config().read_bytes()
+        self.env['FAKE_HOLD_FAIL'] = '1'
+        calls = self.run_installer(success=False)
+        self.assertEqual(calls.count('S99magitrickle restart'), 1)
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
 
     def test_edit_during_index_update_survives_install(self):
         config = self.existing_config()
@@ -169,6 +189,8 @@ class InstallerTests(unittest.TestCase):
         before = config.read_bytes()
         calls = self.run_installer()
         self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(calls.count('S99magitrickle restart'), 1)
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
         archives = list((self.opt / 'var/backups/magitrickle').glob('*.tar.gz'))
         self.assertEqual(len(archives), 1)
         self.assertEqual(archives[0].stat().st_mode & 0o777, 0o600)

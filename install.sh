@@ -167,17 +167,18 @@ main() {
     set -- --force-downgrade
     # opkg otherwise skips a different package with the same name and version.
     if [ "$installed" = "$version-1" ]; then set -- "$@" --force-reinstall; fi
-    if "$opkg" "$@" install "$mt_tmp/$package"; then
-        "$opkg" flag hold magitrickle
-    else
+    if ! "$opkg" "$@" install "$mt_tmp/$package"; then
         restore_config
         if [ -n "$installed" ]; then "$opkg" flag hold magitrickle; fi
         die 'Package installation failed. Configuration backup has been retained.'
     fi
     restore_config
+    held=true
+    "$opkg" flag hold magitrickle || held=false
     /opt/etc/init.d/S99magitrickle restart
     sleep 2
     /opt/etc/init.d/S99magitrickle check || die 'Package installed, but service is not running. Check the router log.'
+    [ "$held" = true ] || die 'Service started, but opkg flag hold magitrickle failed.'
     printf 'Installed WeirdTrickle %s. Future updates: weirdtrickle-update (magitrickle-update also works)\n' "$version"
 }
 
