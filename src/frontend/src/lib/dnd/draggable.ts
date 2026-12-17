@@ -84,15 +84,18 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
   }
 
   function onPointerDown(e: PointerEvent) {
-    const needHandle = !!options?.handle && isHandleVisible(node, options.handle!);
-
-    if (needHandle) {
-      startedFromHandle = isEventFromHandle(e.target, node, options.handle!);
-      node.draggable = startedFromHandle;
-    } else {
-      startedFromHandle = true;
-      node.draggable = true;
+    if (pointerUpReset != null) {
+      detachPointer();
+      resetPointer();
     }
+    const needHandle = !!options?.handle && isHandleVisible(node, options.handle!);
+    // A mobile rule and its parent group can both have hidden handles.
+    const nested = e.target instanceof Element && e.target.closest("[draggable]") !== node;
+    startedFromHandle =
+      !nested && (!needHandle || isEventFromHandle(e.target, node, options.handle!));
+    node.draggable = startedFromHandle;
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
 
     if (startedFromHandle) {
       document.documentElement.classList.add("dnd-possible");
@@ -100,17 +103,28 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     }
   }
 
-  function onPointerUp() {
+  function detachPointer() {
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerUp, true);
     if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
-    // Safari может завершить pointer sequence до события dragstart.
-    pointerUpReset = window.setTimeout(() => {
-      if (dnd_state.is_dragging) return;
-      startedFromHandle = false;
-      node.draggable = true;
+    pointerUpReset = null;
+  }
+
+  function resetPointer() {
+    pointerUpReset = null;
+    startedFromHandle = false;
+    node.draggable = true;
+    if (blockersOn) {
       document.documentElement.classList.remove("dnd-possible");
       removeBlockers();
-      pointerUpReset = null;
-    }, 0);
+    }
+  }
+
+  function onPointerUp() {
+    detachPointer();
+    // Safari может завершить pointer sequence до события dragstart.
+    if (startedFromHandle) pointerUpReset = window.setTimeout(resetPointer, 0);
+    else resetPointer();
   }
 
   function makeTransparentDragImage() {
@@ -178,6 +192,8 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     dnd_state.valid_droppable = false;
 
     activeDrag = true;
+    detachPointer();
+    window.addEventListener("drop", handleDragEnd);
 
     document.documentElement.setAttribute("data-dnd-scope", options.scope);
 
@@ -199,11 +215,12 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     });
   }
 
-  function handleDragEnd(_ev: DragEvent) {
+  function handleDragEnd(event?: DragEvent) {
     if (!activeDrag) return;
     activeDrag = false;
+    window.removeEventListener("drop", handleDragEnd);
 
-    if (dnd_state.valid_droppable && options?.onDrop) {
+    if (event?.type === "drop" && dnd_state.valid_droppable && options?.onDrop) {
       options.onDrop(dnd_state.source as S, dnd_state.target as T);
     }
 
@@ -216,26 +233,20 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     node.classList.remove("dragging");
     node.removeAttribute("aria-grabbed");
 
-    document.documentElement.classList.remove("dnd-dragging", "dnd-possible");
+    document.documentElement.classList.remove("dnd-dragging");
     document.documentElement.removeAttribute("data-dnd-scope");
-    removeBlockers();
+    resetPointer();
     cleanupOverClasses();
 
     if (cleanupDragImg) {
       cleanupDragImg();
       cleanupDragImg = null;
     }
-
-    startedFromHandle = false;
-    node.draggable = true;
   }
 
   node.addEventListener("pointerdown", onPointerDown, true);
-  window.addEventListener("pointerup", onPointerUp, true);
   node.addEventListener("dragstart", handleDragStart, true);
   node.addEventListener("dragend", handleDragEnd);
-
-  window.addEventListener("drop", handleDragEnd as any);
 
   return {
     update(new_options: DraggableOptions<S, T>) {
@@ -244,14 +255,11 @@ export function draggable<S, T>(node: HTMLElement, options: DraggableOptions<S, 
     },
     destroy() {
       node.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("pointerup", onPointerUp, true);
       node.removeEventListener("dragstart", handleDragStart, true);
       node.removeEventListener("dragend", handleDragEnd);
-      window.removeEventListener("drop", handleDragEnd as any);
-      if (pointerUpReset != null) window.clearTimeout(pointerUpReset);
-      activeDrag = false;
-      removeBlockers();
-      document.documentElement.classList.remove("dnd-dragging", "dnd-possible");
+      detachPointer();
+      if (activeDrag) handleDragEnd();
+      else resetPointer();
     },
   };
 }

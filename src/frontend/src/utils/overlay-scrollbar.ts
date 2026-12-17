@@ -57,6 +57,8 @@ const updateBounds = (track: HTMLDivElement, state: ScrollbarState) => {
     return;
   }
 
+  updateTargetOffsets(rect, target as HTMLElement, state);
+
   track.classList.remove("is-hidden");
 
   const top = Math.max(rect.top, margin);
@@ -67,8 +69,6 @@ const updateBounds = (track: HTMLDivElement, state: ScrollbarState) => {
 
   track.style.top = `${state.boundsTop}px`;
   track.style.bottom = `${state.boundsBottom}px`;
-
-  updateTargetOffsets(rect, target as HTMLElement, state);
 };
 
 const updateThumb = (track: HTMLDivElement, thumb: HTMLDivElement, state: ScrollbarState) => {
@@ -84,11 +84,7 @@ const updateThumb = (track: HTMLDivElement, thumb: HTMLDivElement, state: Scroll
 
     if (target) {
       const estimatedDistance = scrollTop - state.offsetTop;
-      if (Math.abs(estimatedDistance) < 120) {
-        updateTargetOffsets(target.getBoundingClientRect(), target, state);
-      }
-
-      if (scrollTop < state.offsetTop + 40 || scrollTop < 200) {
+      if (estimatedDistance < 120 || scrollTop < 200) {
         updateTargetOffsets(target.getBoundingClientRect(), target, state);
       }
     }
@@ -163,25 +159,25 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
         return rect.height > 0 && rect.width > 0;
       }) ?? null;
 
-    if (target && target !== state.targetElement) {
-      state.targetElement = target;
-      updateBounds(track, state);
-    }
-
-    if (!target && state.targetElement) {
-      state.targetElement = null;
-      updateBounds(track, state);
-    }
+    state.targetElement = target;
   };
 
-  const update = () => {
+  let syncRafId: number | null = null;
+  const sync = () => {
     resolveTarget();
+    updateBounds(track, state);
     updateThumb(track, thumb, state);
   };
 
-  resolveTarget();
-  updateBounds(track, state);
-  update();
+  const scheduleSync = () => {
+    if (syncRafId !== null) return;
+    syncRafId = window.requestAnimationFrame(() => {
+      syncRafId = null;
+      sync();
+    });
+  };
+
+  sync();
 
   window.addEventListener(
     "scroll",
@@ -192,25 +188,15 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
     { passive: true },
   );
 
-  window.addEventListener("resize", () => {
-    updateBounds(track, state);
-    update();
-  });
+  window.addEventListener("resize", scheduleSync);
 
   track.addEventListener("mouseenter", () => setVisible(track, state));
 
-  const resizeObserver = new ResizeObserver(() => {
-    updateBounds(track, state);
-    update();
-  });
+  const resizeObserver = new ResizeObserver(scheduleSync);
   resizeObserver.observe(document.documentElement);
 
   if (options.targetSelector) {
-    const mutationObserver = new MutationObserver(() => {
-      resolveTarget();
-      updateBounds(track, state);
-      update();
-    });
+    const mutationObserver = new MutationObserver(scheduleSync);
     mutationObserver.observe(document.body, { childList: true, subtree: true });
   }
 

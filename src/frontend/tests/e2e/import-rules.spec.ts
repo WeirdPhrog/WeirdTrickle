@@ -33,6 +33,20 @@ test.describe("Import Rules Dialog", () => {
     await groupsPage.goto();
   });
 
+  test("localizes the imported count and subscription search", async ({ page }) => {
+    await page.evaluate(() => localStorage.setItem("locale", JSON.stringify({ value: "ru" })));
+    await page.route("**/api/v1/subscriptions**", (route) =>
+      route.fulfill({ json: { subscriptions: [] } }),
+    );
+    await page.reload();
+    await page.locator('[data-value="Импортировать список"] button').click();
+    await page.locator("[data-dialog-content] textarea").fill("one.example.com\ntwo.example.com");
+    await page.keyboard.press("Control+Enter");
+    await expect(page.locator(".toast")).toContainText("Импортировано правил: 2");
+    await page.getByRole("tab", { name: "Подписки" }).click();
+    await expect(page.getByPlaceholder("Поиск по подпискам и правилам...")).toBeAttached();
+  });
+
   async function openImportDialog(page: any) {
     // Locate the import button using the tooltip value wrapper
     const wrapper = page.locator('[data-value="Import Rule List"]');

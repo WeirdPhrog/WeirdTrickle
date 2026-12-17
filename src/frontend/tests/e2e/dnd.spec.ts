@@ -15,6 +15,25 @@ test.describe("Drag and Drop", () => {
     await groupsPage.goto();
   });
 
+  test("cancelling a pointer restores selection on desktop and mobile", async ({ page }) => {
+    await groupsPage.createGroup();
+    const root = page.locator("html");
+    const rule = page.locator(".rule").first();
+    await rule.locator(".name input").click();
+    await expect(rule).toHaveAttribute("draggable", "true");
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const target = width === 390 ? rule : rule.locator(".grip");
+      await target.dispatchEvent("pointerdown");
+      await expect(root).toHaveClass(/dnd-possible/);
+      await target.dispatchEvent("pointercancel");
+      await expect(root).not.toHaveClass(/dnd-possible/);
+      expect(await root.evaluate((el) => el.style.userSelect)).toBe("");
+      await expect(rule).toHaveAttribute("draggable", "true");
+      await expect(page.locator(".group")).toHaveAttribute("draggable", "true");
+    }
+  });
+
   test("should reorder groups", async ({ page }) => {
     // Create Group A
     await groupsPage.createGroup();

@@ -13,7 +13,6 @@ export { default as ClipboardPaste } from "lucide-svelte/icons/clipboard-paste";
 export { default as Copy } from "lucide-svelte/icons/copy";
 export { default as Locale } from "lucide-svelte/icons/languages";
 export { default as User } from "lucide-svelte/icons/user";
-export { default as Gitlab } from "lucide-svelte/icons/gitlab";
 export { default as Github } from "lucide-svelte/icons/github";
 export { default as Sponsorship } from "lucide-svelte/icons/heart";
 export { default as Save } from "lucide-svelte/icons/save";

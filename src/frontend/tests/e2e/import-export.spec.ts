@@ -20,6 +20,14 @@ test.describe("Import/Export", () => {
   test("should export config", async ({ page }) => {
     // Setup data
     await groupsPage.createGroup();
+    await groupsPage.setGroupName(0, "Exported Group");
+    await page.evaluate(() => {
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        revoke(url);
+        if (url.startsWith("blob:")) document.body.dataset.releasedUrl = url;
+      };
+    });
 
     // Trigger download
     const downloadPromise = page.waitForEvent("download");
@@ -28,6 +36,9 @@ test.describe("Import/Export", () => {
 
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("config.mtrickle");
+    const config = JSON.parse(fs.readFileSync(await download.path(), "utf8"));
+    expect(config.groups[0].name).toBe("Exported Group");
+    await expect(page.locator("body")).toHaveAttribute("data-released-url", download.url());
   });
 
   test("should import config", async ({ page }) => {

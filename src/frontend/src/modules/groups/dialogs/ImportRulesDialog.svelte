@@ -190,7 +190,7 @@
   on:close={close}
   on:submit={submit}
 >
-  <div slot="body" class="dialog-body">
+  <div slot="body" class="dialog-body import-rules-body">
     <div
       class="editor-container"
       style={`--editor-height: ${editorHeight}px; --editor-min-height: ${editorMinHeight}px; --editor-max-height: ${editorMaxHeight}px`}
@@ -424,7 +424,7 @@
   }
 
   @media (max-width: 600px) {
-    :global([data-dialog-content]) {
+    :global([data-dialog-content]:has(.import-rules-body)) {
       max-width: calc(100vw - 2rem) !important;
       max-height: calc(100vh - 2rem) !important;
       padding: 0.75rem !important;

@@ -52,7 +52,7 @@ test.describe("Authentication", () => {
     // Mock login failure
     await page.route("**/auth", async (route) => {
       if (route.request().method() === "POST") {
-        await route.fulfill({ status: 401 });
+        await route.fulfill({ status: 403, json: { error: "Invalid credentials" } });
       } else {
         await route.fulfill({ json: { enabled: true } });
       }
@@ -61,8 +61,18 @@ test.describe("Authentication", () => {
     await authPage.goto();
     await authPage.login("admin", "wrong");
 
-    // Expect error indication
-    // Note: Toast might not be visible if Toast component is not in AuthPage, checking button class.
     await expect(authPage.signInButton).toHaveClass(/fail/);
+    await expect(page.locator(".toast")).toHaveText(["Login failed"]);
+  });
+
+  test("shows only the request error if the login service fails", async ({ page }) => {
+    await page.route("**/auth", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 503 })
+        : route.fulfill({ json: { enabled: true } }),
+    );
+    await authPage.goto();
+    await authPage.login("admin", "test");
+    await expect(page.locator(".toast")).toHaveText(["Request failed"]);
   });
 });

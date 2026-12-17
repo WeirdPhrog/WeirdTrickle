@@ -58,6 +58,9 @@ test.describe("Header Settings", () => {
     await expect(dialog).not.toContainText(/fork/i);
     await expect(dialog.getByText("Official website")).toBeVisible();
     await expect(dialog.getByText("MagiTrickle Bug Tracker")).toBeVisible();
+    for (const path of ["MagiTrickle", "MagiTrickle/issues"]) {
+      await expect(dialog.locator(`a[href="https://github.com/MagiTrickle/${path}"]`)).toBeVisible();
+    }
 
     // The taller About dialog must stay usable on a phone in landscape.
     await page.setViewportSize({ width: 844, height: 390 });

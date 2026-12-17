@@ -30,8 +30,8 @@
         token.current = res.token;
       }
     } catch (e) {
-      console.error(e);
-      toast.error(t("Login failed"));
+      // Other request failures already show a notification in fetcher.
+      if (e instanceof Error && e.message === "Unauthorized") toast.error(t("Login failed"));
       error = true;
       setTimeout(() => {
         error = false;

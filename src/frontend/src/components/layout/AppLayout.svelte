@@ -8,7 +8,6 @@
   import Overlay from "../feedback/Overlay.svelte";
   import RoutingWarning from "../feedback/RoutingWarning.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
-  import Toast from "../feedback/Toast.svelte";
   import HeaderSettings from "./HeaderSettings.svelte";
 
   import { LayoutList, Menu, RSS } from "../ui/icons";
@@ -60,7 +59,6 @@
 
 <svelte:window onkeydown={handlePageShortcut} />
 
-<Toast />
 <Overlay />
 <ScrollToTop />
 
