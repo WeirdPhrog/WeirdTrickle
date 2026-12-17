@@ -104,6 +104,36 @@ func BenchmarkWildcardLookup(b *testing.B) {
 	}
 }
 
+func BenchmarkMixedCaseWildcards(b *testing.B) {
+	g := &Group{Enable: true}
+	for i := 0; i < 100; i++ {
+		g.Rules = append(g.Rules, &Rule{Type: RuleTypeWildcard, Rule: fmt.Sprintf("cdn??.Site%d.Example", i), Enable: true})
+	}
+	index := IndexDomains(g)
+	for b.Loop() {
+		if !index.Match("CDN01.SITE99.example") {
+			b.Fatal("last pattern did not match")
+		}
+	}
+}
+
+func TestIndexPreservesWildcardCaseAndUnicode(t *testing.T) {
+	unicode := IndexDomains(&Group{Enable: true, Rules: []*Rule{{Type: RuleTypeNamespace, Rule: "École", Enable: true}}})
+	if unicode.Empty() || !unicode.Matches([]string{"www.école"}) {
+		t.Fatal("an index with only Unicode names must not be empty")
+	}
+	patterns := []string{"CDN??.Example", "*.ÉCOLE", "ТЕСТ.*.РФ", "?.test", "??.рф"}
+	for _, pattern := range patterns {
+		rule := &Rule{Type: RuleTypeWildcard, Rule: pattern, Enable: true}
+		index := IndexDomains(&Group{Enable: true, Rules: []*Rule{rule}})
+		for _, name := range []string{"cdn01.EXAMPLE", "A.école", "тест.x.рФ", "K.test", "Я.РФ", "other.test"} {
+			if index.Match(name) != rule.IsMatch(name) || rule.Rule != pattern {
+				t.Fatalf("indexed wildcard %q changed for %q", pattern, name)
+			}
+		}
+	}
+}
+
 func TestSuffixOnlyIndexIsNotEmpty(t *testing.T) {
 	g := wildcardGroup(100)
 	index := IndexDomains(g)

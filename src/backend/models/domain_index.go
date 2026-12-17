@@ -6,7 +6,8 @@ import "strings"
 // exact name, so it wins when both kinds of rule use the same key.
 type DomainIndex struct {
 	names         map[string]bool
-	patterns      []*Rule
+	patterns      []string
+	unicodeNames  []*Rule
 	suffixes      map[string]bool
 	suffixLengths []int
 }
@@ -24,7 +25,7 @@ func IndexDomains(group *Group) DomainIndex {
 		case RuleTypeDomain, RuleTypeNamespace:
 			if strings.IndexFunc(r.Rule, func(c rune) bool { return c >= 128 }) >= 0 {
 				// Preserve EqualFold semantics for manually entered Unicode rules.
-				d.patterns = append(d.patterns, r)
+				d.unicodeNames = append(d.unicodeNames, r)
 				continue
 			}
 			if d.names == nil {
@@ -33,7 +34,8 @@ func IndexDomains(group *Group) DomainIndex {
 			name := strings.ToLower(r.Rule)
 			d.names[name] = d.names[name] || r.Type == RuleTypeNamespace
 		case RuleTypeWildcard:
-			d.patterns = append(d.patterns, r)
+			// Normalize once per rule, then once per lookup, including Unicode.
+			d.patterns = append(d.patterns, strings.ToLower(r.Rule))
 		}
 	}
 	// A short scan is cheaper for a handful of patterns. Only a single
@@ -48,16 +50,15 @@ func IndexDomains(group *Group) DomainIndex {
 func (d *DomainIndex) indexSuffixes() {
 	lengths := make(map[int]bool)
 	rest := d.patterns[:0]
-	for _, r := range d.patterns {
-		suffix, ok := strings.CutPrefix(r.Rule, "*")
-		if r.Type != RuleTypeWildcard || !ok || strings.ContainsAny(suffix, "*?") {
-			rest = append(rest, r)
+	for _, pattern := range d.patterns {
+		suffix, ok := strings.CutPrefix(pattern, "*")
+		if !ok || strings.ContainsAny(suffix, "*?") {
+			rest = append(rest, pattern)
 			continue
 		}
 		if d.suffixes == nil {
 			d.suffixes = make(map[string]bool)
 		}
-		suffix = strings.ToLower(suffix)
 		d.suffixes[suffix] = true
 		if !lengths[len(suffix)] {
 			lengths[len(suffix)] = true
@@ -72,12 +73,12 @@ func (d *DomainIndex) indexSuffixes() {
 }
 
 func (d DomainIndex) Empty() bool {
-	return len(d.names) == 0 && len(d.patterns) == 0 && len(d.suffixes) == 0
+	return len(d.names) == 0 && len(d.unicodeNames) == 0 && len(d.patterns) == 0 && len(d.suffixes) == 0
 }
 
 func (d DomainIndex) Match(name string) bool {
 	var key string
-	if len(d.names) > 0 || len(d.suffixes) > 0 {
+	if len(d.names) > 0 || len(d.suffixes) > 0 || len(d.patterns) > 0 {
 		key = strings.ToLower(name)
 	}
 	if len(d.names) > 0 {
@@ -101,7 +102,12 @@ func (d DomainIndex) Match(name string) bool {
 			return true
 		}
 	}
-	for _, r := range d.patterns {
+	for _, pattern := range d.patterns {
+		if matchWildcard(pattern, key) {
+			return true
+		}
+	}
+	for _, r := range d.unicodeNames {
 		if r.IsMatch(name) {
 			return true
 		}
