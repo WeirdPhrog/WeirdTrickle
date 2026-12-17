@@ -55,6 +55,21 @@ func TestRealRuleSetSyncDNSRemapAddresses(t *testing.T) {
 	check(a.dnsOverrider.Enable())
 	defer a.dnsOverrider.Disable()
 
+	// NDM can prepend a policy redirect without removing the existing DNS jump.
+	for _, command := range []string{"iptables", "ip6tables"} {
+		redirect := []string{"-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "41100"}
+		check(exec.Command(command, append([]string{"-t", "nat", "-I", "PREROUTING"}, redirect...)...).Run())
+		defer exec.Command(command, append([]string{"-t", "nat", "-D", "PREROUTING"}, redirect...)...).Run()
+		check(a.ForceCommitIPTables())
+		out, err := exec.Command(command, "-t", "nat", "-S", "PREROUTING").CombinedOutput()
+		check(err)
+		rules := string(out)
+		jump := "-A PREROUTING -j DN_DNSOR"
+		if strings.Count(rules, jump) != 1 || strings.Index(rules, jump) > strings.Index(rules, "--to-ports 41100") {
+			t.Fatalf("%s: expected one DNS jump ahead of the firmware redirect: %s", command, rules)
+		}
+	}
+
 	// An unrelated netlink event must not queue a writer behind a running
 	// transaction when the normalized LAN address set is unchanged.
 	a.stateMu.Lock()

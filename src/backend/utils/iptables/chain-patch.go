@@ -6,7 +6,7 @@ import (
 
 // Chain where the rules should merge with the existing ones
 // For the same Rule, only the last operation is kept (last-write-wins).
-// Insert behaves as InsertUnique, not iptables -I.
+// Insert keeps one copy at the requested position, even after firmware edits.
 type chainPatch struct {
 	orderedRules []chainPatchRule
 	sync         sync.RWMutex
@@ -41,7 +41,7 @@ func (c *chainPatch) Compile(chainName []byte, existedRules []Rule) ([]command, 
 	c.sync.RLock()
 	defer c.sync.RUnlock()
 
-	existedRulesMap := make(map[string]uint8)
+	existedRulesMap := make(map[string]int)
 
 	for _, r := range existedRules {
 		key := r.String()
@@ -52,6 +52,13 @@ func (c *chainPatch) Compile(chainName []byte, existedRules []Rule) ([]command, 
 	for _, r := range c.orderedRules {
 		key := r.Rule.String()
 		count := existedRulesMap[key]
+
+		// A firmware REDIRECT may have moved ahead of our DNS jump.
+		// -D removes the first matching copy, so reinsert after deduplication too.
+		if r.Option == optionInsert && count == 1 && r.RuleNum > 0 &&
+			r.RuleNum <= len(existedRules) && ruleEqual(existedRules[r.RuleNum-1], r.Rule) {
+			continue
+		}
 
 		// Removing duplicates
 		for count > 1 {
@@ -67,7 +74,7 @@ func (c *chainPatch) Compile(chainName []byte, existedRules []Rule) ([]command, 
 			out = append(out, command{Option: optionAppend, Chain: chainName, Rule: r.Rule})
 		case optionInsert:
 			if count > 0 {
-				continue
+				out = append(out, command{Option: optionDelete, Chain: chainName, Rule: r.Rule})
 			}
 			out = append(out, command{Option: optionInsert, RuleNum: r.RuleNum, Chain: chainName, Rule: r.Rule})
 		case optionDelete:

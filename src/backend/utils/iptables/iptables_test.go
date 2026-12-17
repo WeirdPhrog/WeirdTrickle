@@ -126,6 +126,38 @@ func TestChainPatchInsert(t *testing.T) {
 	}
 }
 
+func TestDNSJumpKeepsPriorityAfterFirmwareChanges(t *testing.T) {
+	for _, protocol := range []Protocol{ProtocolIPv4, ProtocolIPv6} {
+		fw := &contendedExecutable{FakeIPTables: NewFakeIPTables(protocol)}
+		ipt := NewIPTables(fw)
+		if err := ipt.RegisterChainPatch("nat", "PREROUTING"); err != nil {
+			t.Fatal(err)
+		}
+		jump := []string{"-j", "MT_DNSOR"}
+		if err := ipt.Insert("nat", "PREROUTING", 1, jump...); err != nil {
+			t.Fatal(err)
+		}
+		udp := []string{"-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "41100"}
+		tcp := []string{"-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", "41100"}
+		want := [][]string{jump, udp, tcp}
+		for _, rules := range [][][]string{{udp, jump, tcp}, {jump, udp, tcp, jump}, {udp, tcp}} {
+			fw.SetInitialRules("nat", "PREROUTING", rules)
+			before := fw.restores
+			for range 2 {
+				if err := ipt.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if got := fw.GetRules("nat", "PREROUTING"); !reflect.DeepEqual(got, want) {
+					t.Fatalf("initial %v, got %v, want %v", rules, got, want)
+				}
+			}
+			if fw.restores != before+1 {
+				t.Fatal("repair must use a single restore and leave subsequent commits unchanged")
+			}
+		}
+	}
+}
+
 // TestChainPatchNoDuplicates проверяет, что дубликаты не добавляются
 func TestChainPatchNoDuplicates(t *testing.T) {
 	fake := NewFakeIPTables(ProtocolIPv4)
