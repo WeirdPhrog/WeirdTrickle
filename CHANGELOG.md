@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+## [2.5.7] — 2026-12-17
+
+### Перехват DNS на Keenetic и Netcraze
+
+- Если прошивка вставила своё перенаправление DNS перед существующим переходом в `MT_DNSOR`, при следующем применении правил WeirdTrickle возвращает свой переход на первое место в `nat PREROUTING`. Порядок остальных правил сохраняется. Исправление действует для IPv4 и IPv6.
+
+### Панель управления
+
+- Обычный клик больше не запускает таймер для каждой строки. Отмена перетаскивания восстанавливает выделение текста, а при удалении перетаскиваемого элемента исчезает и его миниатюра.
+- Обновления полосы прокрутки при изменении списка и размера окна объединяются в пределах кадра. После экспорта конфигурации браузер освобождает временную ссылку на файл.
+- На экране входа появилась подсказка при неверных учётных данных. Исправлены русские подписи поиска подписок и результата импорта правил. В окне «О программе» обновлены ссылки на GitHub оригинального проекта.
+
+### Обновление
+
+На версии 2.5.6 выполните `weirdtrickle-update`. Для перехода с 2.5.5 и более ранних версий скачайте свежий установщик, чтобы он проверил конфигурацию до замены пакета.
+
+```sh
+curl -fsSL https://github.com/WeirdPhrog/WeirdTrickle/releases/latest/download/install.sh -o /tmp/weirdtrickle-install.sh && sh /tmp/weirdtrickle-install.sh
+```
+
+Сохраните изменения в панели до запуска обновления и дождитесь его завершения перед следующей правкой.
+
 ## [2.5.6] — 2026-12-15
 
 ### Обновление с 2.5.5 и более ранних версий
@@ -370,7 +392,8 @@ curl -fsSL https://github.com/WeirdPhrog/WeirdTrickle/releases/latest/download/i
 
 Выпуски до 1.0.0 использовали номера `2026.x.x.x`; последний из них — `2026.10.16.20`. Их файлы и заметки доступны на странице [Releases](https://github.com/WeirdPhrog/WeirdTrickle/releases).
 
-[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.6...develop
+[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.7...develop
+[2.5.7]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.6...v2.5.7
 [2.5.6]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.5...v2.5.6
 [2.5.5]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.4...v2.5.5
 [2.5.4]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.3...v2.5.4
