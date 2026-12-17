@@ -230,6 +230,40 @@ test.describe("Groups Management", () => {
     await expect(page.locator(".group-rules")).toBeVisible();
   });
 
+  for (const clipboard of ["missing", "denied"]) {
+    test(`falls back to legacy copy and restores focus when Clipboard API is ${clipboard}`, async ({
+      page,
+    }) => {
+      await groupsPage.createGroup();
+      await page.locator(".pattern-input").fill("router.example");
+      await page.evaluate((mode) => {
+        Object.defineProperty(navigator, "clipboard", {
+          value:
+            mode === "missing"
+              ? undefined
+              : {
+                  writeText: () => Promise.reject(new DOMException("Denied", "NotAllowedError")),
+                },
+        });
+        document.execCommand = (command) => {
+          const field = document.activeElement;
+          if (command !== "copy" || !(field instanceof HTMLTextAreaElement)) return false;
+          document.body.dataset.copied = field.value.slice(
+            field.selectionStart,
+            field.selectionEnd,
+          );
+          return true;
+        };
+      }, clipboard);
+      await groupsPage.copyRulePatterns(0);
+      await expect(page.getByText("Copied to clipboard")).toBeVisible();
+      await expect(page.locator("body")).toHaveAttribute("data-copied", "router.example");
+      await expect(
+        page.locator('.group-header [data-value="Copy to Clipboard"] button'),
+      ).toBeFocused();
+    });
+  }
+
   test("should copy non-empty rule patterns to clipboard", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"], {
       origin: "http://localhost:5173",

@@ -130,6 +130,29 @@ const withPatchedGlobal = async <T>(key: string, value: unknown, action: () => T
 };
 
 describe("GroupsStore mutations and validation", () => {
+  it("finds case-insensitive duplicates within each domain rule type without changing text", () => {
+    const kinds = ["domain", "namespace", "wildcard"];
+    const rules = kinds.map((type, i) => ({
+      ...makeRule(String(i), type, "MiXeD.example"),
+      type,
+    }));
+    const store = createStore([makeGroup("first", rules)]);
+    store.refreshDuplicateRuleIds();
+    assert.strictEqual(store.getDuplicateConflictsForGroup("first").length, 0);
+    store.data.push(
+      makeGroup(
+        "second",
+        rules.map((r) => ({ ...r, rule: "mixed.EXAMPLE" })),
+      ),
+    );
+    store.refreshDuplicateRuleIds();
+    for (const rule of store.data[0].rules) {
+      assert.strictEqual(store.isRuleDuplicate("first", rule.id), true);
+      assert.strictEqual(store.isRuleDuplicate("second", rule.id), true);
+      assert.strictEqual(rule.rule, "MiXeD.example");
+    }
+  });
+
   it("validates stored rules even without rendered inputs and ignores unrelated DOM errors", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1", "invalid", "")])]);
 

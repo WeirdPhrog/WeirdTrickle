@@ -30,6 +30,7 @@ export abstract class ListStore<T extends ListItem> {
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
   valid_rules = $state(true);
+  firstInvalidRule = $state(new Map<string, string>());
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -238,9 +239,13 @@ export abstract class ListStore<T extends ListItem> {
   }
 
   checkRulesValidityState = () => {
-    this.valid_rules = this.data.every((item) =>
-      item.rules.every((rule) => !rule.enable || isValidRule(rule)),
-    );
+    const invalid = new Map<string, string>();
+    for (const item of this.data) {
+      const first = item.rules.find((rule) => rule.enable && !isValidRule(rule));
+      if (first) invalid.set(item.id, first.id);
+    }
+    this.firstInvalidRule = invalid;
+    this.valid_rules = invalid.size === 0;
   };
 
   markDataRevision = () => {

@@ -50,11 +50,54 @@ test("same rule IDs in different groups do not hide unsaved changes", async ({ p
   await expect(page.locator("#save-changes")).toHaveClass(/inactive/);
 });
 
+test("tooltip follows keyboard focus and disappears with its trigger", async ({ page }) => {
+  await setup(page);
+  const control = page.locator('.group [data-value="Delete Group"] button');
+  await control.focus();
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toHaveText("Delete Group");
+  await expect(control).toHaveAttribute("aria-describedby", "global-tooltip");
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+  await expect(control).not.toHaveAttribute("aria-describedby", "global-tooltip");
+  await control.hover();
+  await expect(tooltip).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await control.click();
+  await expect(control).toHaveCount(0);
+  await expect(tooltip).toHaveCount(0);
+});
+
+test("scrollbar follows the active list through resizing, filtering and tab switches", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 600 });
+  const groups = Array.from({ length: 14 }, (_, i) => ({
+    ...group(),
+    id: String(10000000 + i),
+    name: `Group ${i}`,
+  }));
+  await setup(page, groups);
+  const track = page.locator(".overlay-scrollbar");
+  await expect(page.locator(".group")).toHaveCount(groups.length);
+  await expect(track).not.toHaveClass(/is-hidden/);
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await expect(track).toHaveClass(/is-hidden/);
+  await page.getByRole("tab", { name: "Groups" }).click();
+  await expect(track).not.toHaveClass(/is-hidden/);
+  await page.locator("[data-page-search]:visible").fill("Group 12");
+  await expect(track).toHaveClass(/is-hidden/);
+  await page.locator("[data-page-search]:visible").clear();
+  await expect(track).not.toHaveClass(/is-hidden/);
+  await page.setViewportSize({ width: 1100, height: 3000 });
+  await expect(track).toHaveClass(/is-hidden/);
+});
+
 test("group-scoped IDs prevent false duplicate markers", async ({ page }) => {
   await setup(page, [
     group(),
     { ...group([{ ...rule(1), rule: "unique.example" }]), id: "abcdef13" },
-    { ...group([{ ...rule(1), id: "22222222" }]), id: "abcdef14" },
+    { ...group([{ ...rule(1), id: "22222222", rule: "RULE1.Example.COM" }]), id: "abcdef14" },
   ]);
   await expect(page.locator(".group-duplicate-indicator")).toHaveCount(2);
   await page.locator(".group [data-collapsible-trigger]").nth(1).click();
@@ -136,6 +179,29 @@ test("invalid rules outside the current page block saving and retain the unload 
     )
     .toBe(true);
   expect(saves).toBe(0);
+  await page.getByRole("button", { name: "Show first invalid rule" }).click();
+  await expect(page.locator('.rule[data-index="55"] .pattern-input.invalid')).toBeVisible();
+});
+
+test("invalid rules are reachable alongside duplicates, including on another page", async ({
+  page,
+}) => {
+  const rules = Array.from({ length: 60 }, (_, i) => rule(i + 1));
+  rules[1].rule = "RULE1.example.com";
+  rules[2] = { ...rules[2], rule: "bad..name", enable: false };
+  rules[55].rule = "bad..name";
+  await setup(page, [group(rules)]);
+  const jump = page.getByRole("button", { name: "Show first invalid rule" });
+  await expect(page.locator(".group-duplicate-indicator")).toBeVisible();
+  await expect(jump).toBeVisible();
+  await jump.click();
+  const input = page.locator('.rule[data-index="55"] .pattern-input');
+  await expect(input).toBeVisible();
+  await expect(input).toBeFocused();
+  await input.fill("fixed.example");
+  await expect(jump).toHaveCount(0);
+  await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
+  await expect(page.locator(".group-duplicate-indicator")).toBeVisible();
 });
 
 test("invalid subscription rules can be disabled without losing the remaining edits", async ({
@@ -180,6 +246,8 @@ test("closing a subscription preview cancels stale results before reopening", as
   const add = page.locator('[data-value="Add Subscription"] button');
   await add.click();
   const dialog = page.locator("[data-dialog-content]");
+  await expect(dialog.locator("#sub-url")).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeVisible();
   await dialog.locator("#sub-url").fill("https://old.example/list");
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect.poll(() => Boolean(oldRequest)).toBe(true);

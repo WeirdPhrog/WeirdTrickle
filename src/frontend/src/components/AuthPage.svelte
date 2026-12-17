@@ -1,16 +1,17 @@
 <script lang="ts">
   import { token } from "../data/auth.svelte";
   import { t } from "../data/locale.svelte";
-  import Button from "./ui/Button.svelte";
   import InfoDialog from "./InfoDialog.svelte";
+  import Button from "./ui/Button.svelte";
 
+  import logoUrl from "../assets/logo.png";
   import { toast } from "../utils/events";
   import { fetcher } from "../utils/fetcher";
-  import { Info, Password, User } from "./ui/icons";
-  import logoUrl from "../assets/logo.png";
+  import { Eye, EyeOff, Info, Password, User } from "./ui/icons";
 
   let login = $state("");
   let password = $state("");
+  let showPassword = $state(false);
   let loading = $state(false);
   let error = $state(false);
   let infoIsOpen = $state(false);
@@ -40,7 +41,6 @@
       loading = false;
     }
   }
-
 </script>
 
 <div class="auth-page">
@@ -63,6 +63,10 @@
             <span class="icon"><User size={18} /></span>
             <input
               id="login"
+              name="login"
+              autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
               type="text"
               bind:value={login}
               placeholder="..."
@@ -75,10 +79,24 @@
             <span class="icon"><Password size={18} /></span>
             <input
               id="password"
-              type="password"
+              name="password"
+              autocomplete="current-password"
+              type={showPassword ? "text" : "password"}
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
               bind:value={password}
               placeholder="..."
             />
+            <button
+              type="button"
+              class="password-toggle"
+              aria-label={t(showPassword ? "Hide password" : "Show password")}
+              aria-controls="password"
+              onclick={() => (showPassword = !showPassword)}
+            >
+              {#if showPassword}<EyeOff size={18} />{:else}<Eye size={18} />{/if}
+            </button>
           </div>
         </div>
         <div class="actions">
@@ -88,7 +106,7 @@
           <div class="button-container">
             <Button
               class={error ? "fail" : ""}
-              onclick={submit}
+              type="submit"
               {disabled}
               inactive={disabled}
               style="width: 100%"
@@ -291,6 +309,27 @@
     box-sizing: border-box;
   }
 
+  #password {
+    padding-right: 2.75rem;
+  }
+
+  .password-toggle {
+    position: absolute;
+    right: 0.25rem;
+    display: flex;
+    padding: 0.6rem;
+    background: transparent;
+    border: 0;
+    border-radius: 0.4rem;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+
+  .password-toggle:hover,
+  .password-toggle:focus-visible {
+    color: var(--accent);
+  }
+
   input::placeholder {
     font-family: var(--font);
     color: var(--text-2);
@@ -319,7 +358,9 @@
     gap: 0.35rem;
     opacity: 0;
     transform: translateY(0.15rem);
-    transition: opacity 0.45s ease, transform 0.45s ease;
+    transition:
+      opacity 0.45s ease,
+      transform 0.45s ease;
   }
 
   .helper-text.visible {

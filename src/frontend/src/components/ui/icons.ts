@@ -36,6 +36,8 @@ export { default as LayoutList } from "lucide-svelte/icons/layout-list";
 export { default as Menu } from "lucide-svelte/icons/menu";
 export { default as X } from "lucide-svelte/icons/x";
 export { default as LogOut } from "lucide-svelte/icons/log-out";
+export { default as Eye } from "lucide-svelte/icons/eye";
+export { default as EyeOff } from "lucide-svelte/icons/eye-off";
 export { default as Password } from "lucide-svelte/icons/key-round";
 export { default as Info } from "lucide-svelte/icons/info";
 export { default as TriangleAlert } from "lucide-svelte/icons/triangle-alert";

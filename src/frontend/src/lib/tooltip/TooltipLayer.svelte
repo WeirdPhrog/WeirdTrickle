@@ -5,6 +5,7 @@
 {#if tooltip.visible}
   <div
     id="global-tooltip"
+    role="tooltip"
     class="tooltip-content"
     style:left="{tooltip.x}px"
     style:top="{tooltip.y}px"
@@ -25,7 +26,9 @@
     padding: 0.2rem 0.5rem;
     border-radius: 0.5rem;
     font-size: smaller;
-    white-space: nowrap;
+    max-width: calc(100vw - 1rem);
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
     transition: opacity 0.1s ease-out;
   }
 

@@ -122,11 +122,12 @@
   });
 </script>
 
-<div class="stack" aria-live="polite">
+<div class="stack">
   {#each toasts as toast, index (toast.id)}
     <div class="toast-slot" animate:flip={{ duration: 240, easing: cubicInOut }}>
       <div
         class="toast"
+        role={toast.type === "error" ? "alert" : "status"}
         data-last={index === toasts.length - 1}
         style={`--toast-accent: ${toastAccent(toast.type)};`}
         in:toastEnter
@@ -158,7 +159,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
-    z-index: 15;
+    z-index: 17;
+    pointer-events: none;
     align-items: center;
   }
 

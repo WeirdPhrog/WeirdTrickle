@@ -56,7 +56,7 @@ export type GroupDuplicateConflict = {
   totalRulesWithSameKey: number;
 };
 
-export type DuplicateRuleFocusRequest = {
+export type RuleFocusRequest = {
   groupId: string;
   ruleId: string;
   nonce: number;
@@ -100,7 +100,7 @@ export class GroupsStore extends ListStore<Group> {
   duplicateRules = $state<Set<string>>(new Set());
   duplicateConflictsByGroup = $state<Map<string, GroupDuplicateConflict[]>>(new Map());
   highlightedRuleKey = $state<string | null>(null);
-  duplicateFocusRequest = $state<DuplicateRuleFocusRequest | null>(null);
+  ruleFocusRequest = $state<RuleFocusRequest | null>(null);
 
   #duplicateRuleIdsTimer: number | null = null;
   #highlightedRuleTimer: number | null = null;
@@ -432,10 +432,11 @@ export class GroupsStore extends ListStore<Group> {
 
     for (const group of this.data) {
       for (const rule of group.rules) {
-        const normalizedPattern = rule.rule.trim();
-        if (!normalizedPattern) continue;
+        if (!rule.rule.trim()) continue;
 
-        const key = `${rule.type}:${rule.rule}`;
+        const isDomain =
+          rule.type === "domain" || rule.type === "namespace" || rule.type === "wildcard";
+        const key = `${rule.type}:${isDomain ? rule.rule.toLowerCase() : rule.rule}`;
         let rules = rulesByKey.get(key);
         if (!rules) {
           rules = [];
@@ -583,7 +584,7 @@ export class GroupsStore extends ListStore<Group> {
   isRuleHighlighted = (groupId: string, ruleId: string) =>
     this.highlightedRuleKey === ruleKey(groupId, ruleId);
 
-  requestDuplicateRuleFocus = (groupId: string, ruleId: string) => {
+  requestRuleFocus = (groupId: string, ruleId: string) => {
     const groupIndex = this.data.findIndex((group) => group.id === groupId);
     if (groupIndex < 0) return false;
 
@@ -595,16 +596,16 @@ export class GroupsStore extends ListStore<Group> {
     this.renderLimit = Math.max(this.renderLimit, groupIndex + 1);
     this.open_state[groupId] = true;
 
-    const nonce = (this.duplicateFocusRequest?.nonce ?? 0) + 1;
-    this.duplicateFocusRequest = { groupId, ruleId, nonce };
+    const nonce = (this.ruleFocusRequest?.nonce ?? 0) + 1;
+    this.ruleFocusRequest = { groupId, ruleId, nonce };
     return true;
   };
 
-  consumeDuplicateRuleFocus = (groupId: string, ruleId: string, nonce: number) => {
-    const request = this.duplicateFocusRequest;
+  consumeRuleFocus = (groupId: string, ruleId: string, nonce: number) => {
+    const request = this.ruleFocusRequest;
     if (!request) return;
     if (request.groupId !== groupId || request.ruleId !== ruleId || request.nonce !== nonce) return;
-    this.duplicateFocusRequest = null;
+    this.ruleFocusRequest = null;
   };
 
   getDuplicateConflictsForGroup = (groupId: string): GroupDuplicateConflict[] =>

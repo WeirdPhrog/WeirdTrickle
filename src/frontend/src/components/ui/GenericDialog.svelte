@@ -2,6 +2,8 @@
   import { Dialog } from "bits-ui";
   import { createEventDispatcher } from "svelte";
 
+  import { t } from "../../data/locale.svelte";
+
   import { Add } from "./icons";
 
   export let open = false;
@@ -10,7 +12,7 @@
   export let textareaPlaceholder = "";
   export let maxWidth = 300;
 
-  let textArea: HTMLTextAreaElement;
+  let modal: HTMLDivElement;
 
   export let triedSubmit = false;
 
@@ -27,27 +29,32 @@
     class="dialog"
     escapeKeydownBehavior="close"
     onOpenAutoFocus={(e) => {
-      e.preventDefault();
-      // textArea?.focus();
+      const field =
+        modal?.querySelector<HTMLElement>("[autofocus]:enabled") ??
+        modal?.querySelector<HTMLElement>(
+          "input:enabled:not([type=hidden]), textarea:enabled, select:enabled",
+        );
+      if (field) {
+        e.preventDefault();
+        field.focus();
+      }
     }}
     style={`--generic-dialog-max-width: ${maxWidth}px`}
   >
     {#snippet child({ props })}
-      <div {...props} class="modal">
+      <div {...props} bind:this={modal} class="modal">
         <Dialog.Title class="title">{title}</Dialog.Title>
-        <Dialog.Close class="close">
+        <Dialog.Close class="close" aria-label={t("Close")}>
           <Add size={22} style="transform:rotate(45deg)" />
         </Dialog.Close>
         <form on:submit|preventDefault={() => dispatch("submit")}>
           <div class="body">
             <slot name="body">
               <textarea
-                bind:this={textArea}
                 bind:value={textareaValue}
                 placeholder={textareaPlaceholder}
                 class:invalid={triedSubmit && !textareaValue.trim()}
-                on:input={(e) =>
-                  dispatch("textareaInput", (e.target as HTMLTextAreaElement).value)}
+                on:input={(e) => dispatch("textareaInput", (e.target as HTMLTextAreaElement).value)}
               ></textarea>
             </slot>
           </div>
@@ -86,7 +93,7 @@
     box-shadow: 0 0 0 2px var(--accent-light, #aaf2ff33);
   }
   textarea.invalid {
-    border-color: var(--danger) !important;
+    border-color: var(--red) !important;
   }
 
   .actions {

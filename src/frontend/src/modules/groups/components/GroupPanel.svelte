@@ -27,6 +27,7 @@
     SortAsc,
     SortDesc,
     SortNeutral,
+    TriangleAlert,
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable, droppable } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
@@ -72,6 +73,7 @@
   let hasGroupNameSearchHighlight = $derived(Boolean(groupNameHighlightParts));
   let visibleRuleIndices = $derived(store.visibilityMap.get(group_index));
   let effectiveOpen = $derived(group ? (store.open_state[group.id] ?? false) : false);
+  let invalidRule = $derived(group && store.firstInvalidRule.get(group.id));
   let duplicateConflicts = $derived(group ? store.getDuplicateConflictsForGroup(group.id) : []);
 
   function toggleOpen() {
@@ -185,12 +187,12 @@
   function handleDuplicateConflictClick(groupId: string, ruleId: string) {
     const highlighted = store.highlightRuleTemporarily(groupId, ruleId);
     if (!highlighted) return;
-    store.requestDuplicateRuleFocus(groupId, ruleId);
+    store.requestRuleFocus(groupId, ruleId);
   }
 
   $effect(() => {
     if (!group) return;
-    const request = store.duplicateFocusRequest;
+    const request = store.ruleFocusRequest;
     if (!request || request.groupId !== group.id) return;
 
     void (async () => {
@@ -209,6 +211,9 @@
             `.rule[data-group-uuid="${group.id}"][data-uuid="${request.ruleId}"]`,
           );
           if (row) {
+            if (request.ruleId === invalidRule) {
+              row.querySelector<HTMLInputElement>(".pattern-input")?.focus({ preventScroll: true });
+            }
             const rect = row.getBoundingClientRect();
             const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
             if (!inView) {
@@ -229,7 +234,7 @@
         });
       }
 
-      store.consumeDuplicateRuleFocus(request.groupId, request.ruleId, request.nonce);
+      store.consumeRuleFocus(request.groupId, request.ruleId, request.nonce);
     })();
   });
 
@@ -303,6 +308,18 @@
           </div>
 
           <div class="group-name-wrap">
+            {#if invalidRule}
+              <Tooltip value={t("Show first invalid rule")}>
+                <button
+                  type="button"
+                  class="group-invalid-indicator"
+                  aria-label={t("Show first invalid rule")}
+                  onclick={() => invalidRule && store.requestRuleFocus(group.id, invalidRule)}
+                >
+                  <TriangleAlert size={18} />
+                </button>
+              </Tooltip>
+            {/if}
             <div class="group-name-field">
               <input
                 type="text"
@@ -590,6 +607,15 @@
       outline: none;
       border-bottom: 1px solid var(--accent);
     }
+  }
+
+  .group-invalid-indicator {
+    display: inline-flex;
+    padding: 0.4rem;
+    color: var(--red);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
   }
 
   .group-name-wrap {

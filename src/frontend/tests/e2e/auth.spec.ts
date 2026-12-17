@@ -25,6 +25,16 @@ test.describe("Authentication", () => {
     await authPage.goto();
     await expect(authPage.loginInput).toBeVisible();
     await expect(authPage.passwordInput).toBeVisible();
+    await expect(authPage.loginInput).toHaveAttribute("autocomplete", "username");
+    await expect(authPage.passwordInput).toHaveAttribute("autocomplete", "current-password");
+    await authPage.loginInput.fill("admin");
+    await authPage.passwordInput.fill("test");
+    await expect(authPage.passwordInput).toHaveAttribute("type", "password");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(authPage.passwordInput).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Hide password" }).click();
+    await expect(authPage.passwordInput).toHaveAttribute("type", "password");
+    await expect(authPage.passwordInput).toHaveValue("test");
   });
 
   test("should login successfully", async ({ page }) => {

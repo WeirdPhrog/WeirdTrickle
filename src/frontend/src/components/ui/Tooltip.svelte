@@ -5,15 +5,28 @@
 
   let { value, children }: { value: string; children: Snippet } = $props();
   let triggerEl: HTMLElement;
+
+  function tooltipAnchor(node: HTMLElement) {
+    return { destroy: () => hide(node) };
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  role="tooltip"
   data-value={value}
   bind:this={triggerEl}
+  use:tooltipAnchor
   style:display="inline-flex"
-  onpointerenter={() => show(triggerEl, value)}
-  onpointerleave={hide}
+  onpointerenter={(event) => {
+    if (event.pointerType !== "touch") show(triggerEl, value);
+  }}
+  onpointerleave={() => hide(triggerEl)}
+  onfocusin={(event) => {
+    if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
+      show(triggerEl, value);
+    }
+  }}
+  onfocusout={() => hide(triggerEl)}
 >
   {@render children()}
 </div>
