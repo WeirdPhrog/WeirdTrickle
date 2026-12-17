@@ -110,6 +110,62 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
 }
 
 test.describe("Subscriptions", () => {
+  test("stages deletion, handles cancellation and retains the draft on conflict", async ({
+    page,
+  }) => {
+    const first = makeSubscription("a1b2c3d4", "https://one.example/list.txt");
+    const second = makeSubscription("b1c2d3e4", "https://two.example/list.txt");
+    const state = await setupSubscriptions(page, [first, second]);
+    const panels = page.locator(".subscription-panel");
+    const save = page.locator("#save-subscriptions");
+    const remove = panels.first().locator(".action.delete button");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await remove.click();
+    await expect(panels).toHaveCount(2);
+    await expect(save).toHaveClass(/inactive/);
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await remove.click();
+    await expect(panels).toHaveCount(1);
+    await expect(save).not.toHaveClass(/inactive/);
+    expect(state.savedBody).toBeNull();
+    await page.locator('[data-value="Add Subscription"] button').click();
+    await page.locator("#sub-url").fill(first.url);
+    await expect(page.getByText("Save changes before reusing this URL")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    const url = panels.first().locator(".subscription-url-input");
+    await url.fill(first.url);
+    await panels.first().locator(".action.sync button").click();
+    await expect(page.locator(".toast")).toContainText("Save changes before reusing this URL");
+    expect(state.syncBody).toBeNull();
+    await url.fill(second.url);
+    await panels.first().locator(".action.sync button").click();
+    await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+    await expect(save).not.toHaveClass(/inactive/);
+    await page.route(
+      "**/subscriptions",
+      (route) => route.fulfill({ status: 409, json: { error: "list changed; reload and retry" } }),
+      { times: 1 },
+    );
+    await save.click();
+    await expect(page.getByText(/List changed/)).toBeVisible();
+    await expect(save).not.toHaveClass(/inactive/);
+    await expect(panels).toHaveCount(1);
+    expect(state.savedBody).toBeNull();
+    await page.reload();
+    await expect(panels).toHaveCount(2);
+    page.once("dialog", (dialog) => dialog.accept());
+    await remove.click();
+    await save.click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(state.savedBody?.subscriptions.map((sub) => sub.id)).toEqual([second.id]);
+    await page.reload();
+    await expect(panels).toHaveCount(1);
+    await expect(page.locator(".subscription-url-input")).toHaveValue(second.url);
+  });
+
   test("saves one shared download interface immediately, restores it and resets to default", async ({
     page,
   }) => {

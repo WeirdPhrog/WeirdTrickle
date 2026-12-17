@@ -390,26 +390,10 @@ export class ChangeTracker<T extends object> {
     this.notify();
   }
 
-  acknowledgeDelete(array: any[], itemId: string) {
-    const targetArray = this.targetOf(array);
-    if (!this.originalArrays.has(targetArray)) return;
-
-    const originalIds = this.originalArrays.get(targetArray)!;
-
-    const index = originalIds.findIndex((item) => this.originalObjects.get(item)?.id === itemId);
-    const removed = originalIds[index];
-    if (index !== -1) {
-      originalIds.splice(index, 1);
-    }
-
-    if (this.originalObjects.has(removed)) {
-      const originalSnapshot = this.originalObjects.get(removed);
-      this.clearDirtyStateFor(originalSnapshot);
-      this.removeIndexedState(originalSnapshot);
-    }
-
-    this.checkArrayStructure(targetArray);
-    this.notify();
+  originalItems<U>(array: U[]): readonly Readonly<U>[] {
+    const _ = this.version;
+    const items = this.originalArrays.get(this.targetOf(array)) ?? [];
+    return items.map((item) => this.originalObjects.get(item));
   }
 
   private clearDirtyStateFor(node: any) {

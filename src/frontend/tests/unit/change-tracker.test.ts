@@ -74,10 +74,10 @@ describe("ChangeTracker with IDs scoped to their parent", () => {
     tracker.data[0].rules[0].enable = false;
     tracker.acknowledgeUpdate(tracker.data[1], { lastUpdate: 10 });
     tracker.data.pop();
-    tracker.acknowledgeDelete(tracker.data, "group2");
+    assert.strictEqual(tracker.originalItems(tracker.data)[1].lastUpdate, 10);
     assert.strictEqual(tracker.isDirty, true);
     assert.strictEqual(tracker.changes.mutated.length, 1);
-    assert.strictEqual(tracker.changes.deleted.length, 0);
+    assert.strictEqual(tracker.changes.deleted.length, 2);
   });
 });
 
@@ -266,7 +266,7 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.isDirty, false);
     });
 
-    it("should expose a fresh root proxy after reset so add/delete acknowledgements still work", () => {
+    it("should expose a fresh root proxy after reset so added items are tracked against the new baseline", () => {
       const tracker = new ChangeTracker([createItem({ id: "1" })]);
       const firstProxy = tracker.data;
 
@@ -282,8 +282,11 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.isDirty, false);
 
       secondProxy.pop();
-      tracker.acknowledgeDelete(secondProxy, "2");
-      assert.strictEqual(tracker.isDirty, false);
+      assert.strictEqual(tracker.isDirty, true);
+      assert.deepStrictEqual(
+        tracker.originalItems(secondProxy).map((item) => item.id),
+        ["1", "2"],
+      );
     });
   });
 
@@ -489,7 +492,7 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.changes.deleted.length, 0);
     });
 
-    it("should acknowledge a deletion and make array clean", () => {
+    it("should keep deletions pending until save", () => {
       const item = createItem({ id: "1" });
       const tracker = new ChangeTracker([item]);
       const proxy = tracker.data;
@@ -498,7 +501,9 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.isDirty, true);
       assert.strictEqual(tracker.changes.deleted.length, 1);
 
-      tracker.acknowledgeDelete(proxy, "1");
+      assert.strictEqual(tracker.originalItems(proxy)[0].id, "1");
+      tracker.reset([]);
+      assert.deepStrictEqual(tracker.originalItems(tracker.data), []);
 
       assert.strictEqual(tracker.isDirty, false);
       assert.strictEqual(tracker.changes.deleted.length, 0);
@@ -536,12 +541,8 @@ describe("ChangeTracker", () => {
 
       // Delete parent
       proxy.pop();
-      tracker.acknowledgeDelete(proxy, "p1");
-
-      if (tracker.isDirty) {
-        console.log("Dirty Objects:", tracker["dirtyObjectProps"]);
-        console.log("Dirty Arrays:", tracker["dirtyArrays"]);
-      }
+      assert.strictEqual(tracker.isDirty, true);
+      tracker.reset([]);
 
       assert.strictEqual(
         tracker.isDirty,

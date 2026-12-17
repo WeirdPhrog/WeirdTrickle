@@ -82,6 +82,13 @@ export class SubscriptionsStore extends ListStore<Subscription> {
 
   protected readonly itemsName = "subscriptions";
 
+  // Add and sync persist immediately, even when a deletion is pending.
+  savedUrlInUse(url: string, exceptId?: string) {
+    return this.tracker
+      .originalItems(this.data)
+      .some((saved) => saved.id !== exceptId && normalizeSubscriptionUrl(saved.url) === url);
+  }
+
   constructor() {
     super();
     this.setupEffects();
@@ -195,6 +202,10 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       toast.error(t(urlError));
       return;
     }
+    if (this.savedUrlInUse(normalizedUrl, subscription.id)) {
+      toast.warning(t("Save changes before reusing this URL"));
+      return;
+    }
 
     this.saving = true;
     overlay.show(t("syncing..."));
@@ -225,32 +236,23 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     }
   }
 
-  async deleteSubscription(index: number, confirmed = false) {
-    if (!this.ready || this.saving) return;
-    if (!confirmed && !confirm(t("Delete this subscription?"))) return;
+  deleteSubscriptions(ids: string[]) {
+    if (!this.ready || this.saving || !ids.length) return;
+    const question =
+      ids.length === 1
+        ? t("Delete this subscription?")
+        : `${t("Delete selected items?")} (${ids.length})`;
+    if (!confirm(`${question}\n${t("Deletions take effect when you save.")}`)) return;
 
-    const removed = this.data[index];
-    if (!removed) return;
-
-    this.saving = true;
-    overlay.show(t("deleting subscription..."));
-    try {
-      const saved = await fetcher.delete<{ revision?: string }>(
-        this.actionURL(`/subscriptions/${removed.id}`),
-      );
-      this.revision = saved.revision;
-      this.data.splice(index, 1);
-      this.tracker.acknowledgeDelete(this.data, removed.id);
-      delete this.open_state[removed.id];
-      this.removeForcedGroup(removed.id);
-      this.markDataRevision();
-      toast.success(t("Deleted"));
-    } catch (error) {
-      console.error(error);
-    } finally {
-      this.saving = false;
-      overlay.hide();
+    const remove = new Set(ids);
+    for (let i = this.data.length - 1; i >= 0; i--) {
+      const { id } = this.data[i];
+      if (!remove.has(id)) continue;
+      this.data.splice(i, 1);
+      delete this.open_state[id];
+      this.removeForcedGroup(id);
     }
+    this.markDataRevision();
   }
 
   async addSubscription(payload: AddSubscriptionPayload) {

@@ -14,6 +14,7 @@ for (const kind of ["groups", "subscriptions"] as const) {
       lastUpdate: 0,
     }));
     let saved: typeof items = [];
+    let puts = 0;
     const deleted: string[] = [];
     await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
     await page.route("**/system/interfaces**", (route) =>
@@ -32,7 +33,10 @@ for (const kind of ["groups", "subscriptions"] as const) {
     await page.route(
       kind === "groups" ? "**/groups?save=true" : "**/subscriptions",
       async (route) => {
-        if (route.request().method() === "PUT") saved = route.request().postDataJSON()[kind];
+        if (route.request().method() === "PUT") {
+          puts++;
+          saved = route.request().postDataJSON()[kind];
+        }
         await route.fulfill({
           json: { [kind]: route.request().method() === "PUT" ? saved : items },
         });
@@ -209,10 +213,20 @@ for (const kind of ["groups", "subscriptions"] as const) {
     await page.keyboard.press("Escape");
     await expect(interfaceMenu).toHaveCount(0);
     await expect(bar).toBeVisible();
+    const previousPuts = puts;
     page.once("dialog", (dialog) => dialog.accept());
     await bar.getByRole("button", { name: "Delete selected", exact: true }).click();
     await expect(frames).toHaveCount(0);
     await expect(bar).toHaveCount(0);
-    if (kind === "subscriptions") expect(deleted).toEqual(items.map((item) => item.id));
+    expect(deleted).toEqual([]);
+    expect(saved).toHaveLength(3);
+    expect(puts).toBe(previousPuts);
+    const save = page.locator(kind === "groups" ? "#save-changes" : "#save-subscriptions");
+    await expect(save).not.toHaveClass(/inactive/);
+    await save.click();
+    await expect(save).toHaveClass(/inactive/);
+    expect(puts).toBe(previousPuts + 1);
+    expect(saved).toEqual([]);
+    expect(deleted).toEqual([]);
   });
 }

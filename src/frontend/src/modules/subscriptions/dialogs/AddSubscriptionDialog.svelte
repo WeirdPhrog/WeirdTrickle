@@ -16,9 +16,10 @@
   type DialogProps = {
     open: boolean;
     existingUrls?: string[];
+    savedUrlInUse: (url: string) => boolean;
   };
 
-  let { open, existingUrls = [] }: DialogProps = $props();
+  let { open, existingUrls = [], savedUrlInUse }: DialogProps = $props();
 
   const dispatch = createEventDispatcher();
 
@@ -67,12 +68,19 @@
   let normalizedUrl = $derived(normalizeSubscriptionUrl(url));
   let existingNormalizedUrls = $derived(existingUrls.map(normalizeSubscriptionUrl));
   let isDuplicate = $derived(existingNormalizedUrls.includes(normalizedUrl));
-  let isValidUrl = $derived(validateSubscriptionUrl(url) && !isDuplicate);
+  let pendingRemoval = $derived(
+    open && !!normalizedUrl && !isDuplicate && savedUrlInUse(normalizedUrl),
+  );
+  let isValidUrl = $derived(validateSubscriptionUrl(url) && !isDuplicate && !pendingRemoval);
 
   let displayedError = $derived(
-    isDuplicate ? t("Subscription already exists") : error || t("Request failed"),
+    isDuplicate
+      ? t("Subscription already exists")
+      : pendingRemoval
+        ? t("Save changes before reusing this URL")
+        : error || t("Request failed"),
   );
-  let isErrorVisible = $derived(isDuplicate || fetchError);
+  let isErrorVisible = $derived(isDuplicate || pendingRemoval || fetchError);
   async function handleNext() {
     if (!open || isLoading) return;
     if (!normalizedUrl || !isValidUrl) {
@@ -130,7 +138,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!open) return;
+    if (!open || e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
       if (step === 1) {
@@ -159,7 +167,11 @@
           <!-- svelte-ignore a11y_autofocus -->
           <input
             id="sub-url"
-            type="text"
+            type="url"
+            inputmode="url"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
             bind:value={url}
             disabled={isLoading}
             placeholder="https://example.com/list.txt"
@@ -244,6 +256,7 @@
       {#if step === 1}
         <Button
           class={fetchError ? "fail" : ""}
+          type="button"
           onclick={handleNext}
           disabled={!isValidUrl || isLoading}
           style="width: 100%"
@@ -256,7 +269,7 @@
           </div>
         </Button>
       {:else}
-        <Button onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
+        <Button type="button" onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
           {t("Add")}</Button
         >
       {/if}

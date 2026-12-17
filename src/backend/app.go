@@ -202,9 +202,19 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 	for i, sub := range subscriptions {
 		if sub != nil {
 			stored[i] = new(*sub)
+			if old := current[sub.ID]; old != nil && old.URL == sub.URL {
+				delete(current, sub.ID)
+			}
 		}
 	}
-	return a.setSubscriptionsLocked(stored)
+	revision, err := a.setSubscriptionsLocked(stored)
+	if err == nil {
+		// Only removed feeds and changed URLs remain in current.
+		for id := range current {
+			delete(a.subscriptionRetries, id)
+		}
+	}
+	return revision, err
 }
 
 // Caller holds subscriptionSyncMu and stateMu. next must not share its backing

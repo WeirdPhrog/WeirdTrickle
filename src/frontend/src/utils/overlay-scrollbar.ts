@@ -16,6 +16,15 @@ type OverlayScrollbarOptions = {
   targetSelector?: string;
 };
 
+// A list resizes when mounted, hidden by a tab switch or changed by filtering.
+let scheduleListSync: (() => void) | undefined;
+const listSizes = new ResizeObserver(() => scheduleListSync?.());
+
+export function observeScrollList(node: HTMLElement) {
+  listSizes.observe(node);
+  return { destroy: () => listSizes.unobserve(node) };
+}
+
 const HIDE_DELAY = 900;
 const MIN_THUMB_HEIGHT = 28;
 
@@ -192,13 +201,8 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
 
   track.addEventListener("mouseenter", () => setVisible(track, state));
 
-  const resizeObserver = new ResizeObserver(scheduleSync);
-  resizeObserver.observe(document.documentElement);
-
-  if (options.targetSelector) {
-    const mutationObserver = new MutationObserver(scheduleSync);
-    mutationObserver.observe(document.body, { childList: true, subtree: true });
-  }
+  scheduleListSync = scheduleSync;
+  listSizes.observe(document.documentElement);
 
   thumb.addEventListener("pointerdown", (event) => {
     state.dragging = true;
@@ -218,7 +222,10 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
 
     state.scrollRatio = maxThumbTop > 0 && scrollable > 0 ? scrollable / maxThumbTop : 1;
 
-    state.scrollStart = Math.min(Math.max(state.scrollStart - offsetTop, 0), Math.max(scrollable, 0));
+    state.scrollStart = Math.min(
+      Math.max(state.scrollStart - offsetTop, 0),
+      Math.max(scrollable, 0),
+    );
 
     thumb.setPointerCapture(event.pointerId);
     setVisible(track, state);

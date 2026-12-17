@@ -19,6 +19,7 @@
   import { droppable } from "../../lib/dnd";
   import type { SubscriptionRule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
+  import { observeScrollList } from "../../utils/overlay-scrollbar";
 
   type AddSubscriptionEvent = {
     url: string;
@@ -42,13 +43,8 @@
     for (const item of selectedItems) Object.assign(item, update);
     store.markDataRevision();
   }
-  async function deleteSelected() {
-    if (!confirm(`${t("Delete selected items?")} (${selectedItems.length})`)) return;
-    const ids = selectedItems.map((item) => item.id);
-    for (const id of ids) {
-      const index = store.data.findIndex((item) => item.id === id);
-      if (index >= 0) await store.deleteSubscription(index, true);
-    }
+  function deleteSelected() {
+    store.deleteSubscriptions(selectedItems.map((item) => item.id));
     selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
   }
 
@@ -110,6 +106,7 @@
 
   <div
     class="subscription-list"
+    use:observeScrollList
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
     oninput={store.markDataRevision}
@@ -163,6 +160,7 @@
 <AddSubscriptionDialog
   open={addSubscriptionModal}
   existingUrls={store.data.map((subscription) => subscription.url)}
+  savedUrlInUse={(url) => store.savedUrlInUse(url)}
   on:close={() => (addSubscriptionModal = false)}
   on:add={handleAdd}
 />

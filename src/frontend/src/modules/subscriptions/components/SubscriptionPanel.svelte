@@ -261,7 +261,7 @@
           <div class="action delete">
             {#if is_desktop}
               <Tooltip value={t("Delete Subscription")}>
-                <Button small onclick={() => store.deleteSubscription(subscription_index)}>
+                <Button small onclick={() => store.deleteSubscriptions([subscription.id])}>
                   <Delete size={20} />
                 </Button>
               </Tooltip>
@@ -277,7 +277,7 @@
                   </Button>
                 {/snippet}
                 {#snippet item2()}
-                  <Button general onclick={() => store.deleteSubscription(subscription_index)}>
+                  <Button general onclick={() => store.deleteSubscriptions([subscription.id])}>
                     <div class="dd-icon"><Delete size={20} /></div>
                     <div class="dd-label">{t("Delete Subscription")}</div>
                   </Button>

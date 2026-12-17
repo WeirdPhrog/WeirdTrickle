@@ -59,6 +59,25 @@ func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
 	}
 }
 
+func TestListSaveDropsRetriesOnlyForDeletedOrReplacedFeeds(t *testing.T) {
+	a := &App{subscriptionRevision: "v1"}
+	for i, url := range []string{"https://one.test", "https://two.test", "https://three.test"} {
+		id := intID.ID{byte(i + 1)}
+		a.subscriptions = append(a.subscriptions, &models.Subscription{ID: id, URL: url})
+		a.subscriptionFailed(id, url, time.Now())
+	}
+	next := []*models.Subscription{{ID: intID.ID{2}, URL: "https://two.test"}, {ID: intID.ID{3}, URL: "https://new.test"}}
+	if _, err := a.ReplaceSubscriptionsIfCurrent(next, app.SubscriptionRevision{Value: "stale"}, nil); !errors.Is(err, app.ErrListChanged) || len(a.subscriptionRetries) != 3 {
+		t.Fatalf("conflict changed retry state: %v, %v", err, a.subscriptionRetries)
+	}
+	if _, err := a.ReplaceSubscriptionsIfCurrent(next, app.SubscriptionRevision{Value: "v1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.subscriptionRetries) != 1 || a.subscriptionRetries[intID.ID{2}].delay != time.Minute {
+		t.Fatalf("wrong retry state: %v", a.subscriptionRetries)
+	}
+}
+
 func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.T) {
 	var requests atomic.Int32
 	var success atomic.Bool
@@ -296,6 +315,16 @@ func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
 			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body.String())
 		}
 		return w.Body.String()
+	}
+
+	empty := newApp(t)
+	send(t, empty, "PUT", "", "initial", `{"subscriptions":[]}`, 409)
+	if len(empty.subscriptions) != 2 {
+		t.Fatal("stale bulk deletion changed the active list")
+	}
+	send(t, empty, "PUT", "", empty.subscriptionRevision, `{"subscriptions":[]}`, 200)
+	if len(empty.subscriptions) != 0 {
+		t.Fatal("saving an empty list did not delete all subscriptions")
 	}
 
 	a := newApp(t)

@@ -85,8 +85,3 @@ fetcher.patch = <T>(url: string, body: any) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-
-fetcher.delete = <T>(url: string) =>
-  fetcher<T>(url, {
-    method: "DELETE",
-  });
