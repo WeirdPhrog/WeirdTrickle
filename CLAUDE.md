@@ -55,7 +55,7 @@ go test -tags testing ./models/... # single package
 The root package (`src/backend/*.go`) contains the `App` struct — the central coordinator:
 
 - **`app.go`** — `App` struct and CRUD methods for groups and subscriptions
-- **`config.go`** — validates YAML and schema compatibility before applying it; failed loads prevent startup and saving over the original file; saves use a temporary file and atomic rename
+- **`config.go`** — validates YAML and schema compatibility before applying it. Failed loads prevent startup and saving over the original file. Saves stream the rule lists to a temporary file before atomic rename. When changing the group or subscription schema, update `config/write.go` and its round-trip tests.
 - **`start.go`** — `App.Start()`: wires up DNS MITM proxy, iptables helper, HTTP/Unix API servers, and the netlink watcher
 - **`network_subscription.go`**, **`netlink.go`** — reconnect closed netlink subscriptions with bounded backoff, reconcile current routes and refresh LAN DNS destinations without stopping the daemon or releasing failed rollbacks
 - **`dns.go`**, **`dns_snapshot.go`** — DNS hooks and a conservative prefilter; matching addresses must be routed before returning a usable answer, including pending subscription rules without `Spec.Model`
