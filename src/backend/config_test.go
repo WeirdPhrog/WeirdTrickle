@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -35,7 +36,9 @@ func TestShippedDefaultConfigsLoad(t *testing.T) {
 
 func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
-	group := &models.Group{ID: intID.ID{1}, Name: "exception", Interface: "nwg1", Enable: true, Color: "#112233", Rules: []*models.Rule{{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "example.com", Enable: true}}}
+	a.config.HTTPWeb.AllowedHosts = []string{"router.example"}
+	a.config.SubscriptionFetchInterface = "nwg1"
+	group := &models.Group{ID: intID.ID{1}, Name: "exception", Interface: "nwg1", Enable: true, Color: "#112233", Rules: []*models.Rule{{ID: intID.ID{2}, Name: "Метка: #1", Type: models.RuleTypeDomain, Rule: "example.com", Enable: true}}}
 	if err := a.AddGroup(group); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +73,9 @@ func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 			if err := loaded.loadConfig(filename); err != nil {
 				t.Fatal(err)
 			}
+			if !reflect.DeepEqual(loaded.Config(), a.Config()) {
+				t.Fatal("application settings changed across restart")
+			}
 			if len(loaded.userRuleSets) != 1 || !reflect.DeepEqual(loaded.userRuleSets[0].Model(), group) {
 				t.Fatal("group changed across restart")
 			}
@@ -84,6 +90,20 @@ func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestEmptySkinUsesDefault(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(filename, []byte("configVersion: 0.7.0\napp: {httpWeb: {skin: ''}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{config: constant.DefaultAppConfig}
+	if err := a.loadConfig(filename); err != nil {
+		t.Fatal(err)
+	}
+	if a.Config().HTTPWeb.Skin != "default" {
+		t.Fatal("empty skin did not fall back to default")
 	}
 }
 
@@ -108,6 +128,7 @@ func TestInvalidConfigLeavesExistingGroupsIntact(t *testing.T) {
 		"configVersion: 0.7.0\nsubscriptions: [{interface: direct}]\n",
 		"configVersion: 0.7.0\nsubscriptions: [{id: '01020304'}, {id: '01020304'}]\n",
 		"configVersion: 0.7.0\napp: {httpWeb: {allowedHosts: ['*.example.com']}}\n",
+		"configVersion: 0.7.0\napp: {httpWeb: {skin: '../other'}}\n",
 		"configVersion: 0.7.0\ngroups:\n  - rules:\n      - {type: subnet, rule: 203.0.113.1/33, enable: true}\n",
 		"configVersion: 0.7.0\nsubscriptions:\n  - rules:\n      - {type: subnet6, rule: 203.0.113.0/24, enable: true}\n",
 		"configVersion: 0.7.0\ngroups:\n  - rules:\n      - {type: unsupported, rule: example.com, enable: true}\n",
@@ -123,6 +144,30 @@ func TestInvalidConfigLeavesExistingGroupsIntact(t *testing.T) {
 		if len(a.userRuleSets) != 1 || a.userRuleSets[0].Model() != group {
 			t.Fatal("invalid config destroyed current groups")
 		}
+	}
+}
+
+func TestPartialConfigWriteLeavesOriginalIntact(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fail := errors.New("disk full")
+	err := writeConfigAtomically(path, func(w io.Writer) error {
+		if _, err := io.WriteString(w, "partial"); err != nil {
+			return err
+		}
+		return fail
+	})
+	if !errors.Is(err, fail) {
+		t.Fatalf("write: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+		t.Fatalf("original changed: %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("temporary file left behind: %v, %v", entries, err)
 	}
 }
 

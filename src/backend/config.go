@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -96,7 +97,15 @@ func applyAppConfig(nextConfig *models.AppConfig, cfg *config.Config) error {
 	if cfg.App != nil {
 		if cfg.App.HTTPWeb != nil {
 			applyIfSet(&nextConfig.HTTPWeb.Enabled, cfg.App.HTTPWeb.Enabled)
-			applyIfSet(&nextConfig.HTTPWeb.Skin, cfg.App.HTTPWeb.Skin)
+			if skin := cfg.App.HTTPWeb.Skin; skin != nil {
+				if *skin == "" {
+					nextConfig.HTTPWeb.Skin = constant.DefaultAppConfig.HTTPWeb.Skin
+				} else if !models.ValidSkinName(*skin) {
+					return fmt.Errorf("app.httpWeb.skin must be a single directory name")
+				} else {
+					nextConfig.HTTPWeb.Skin = *skin
+				}
+			}
 			applyIfSet(&nextConfig.HTTPWeb.AllowedHosts, cfg.App.HTTPWeb.AllowedHosts)
 			if cfg.App.HTTPWeb.Host != nil {
 				applyIfSet(&nextConfig.HTTPWeb.Host.Address, cfg.App.HTTPWeb.Host.Address)
@@ -340,28 +349,24 @@ func (a *App) saveConfigLocked(filename string) error {
 	if len(a.config.HTTPWeb.AllowedHosts) > 0 {
 		cfg.App.HTTPWeb.AllowedHosts = &a.config.HTTPWeb.AllowedHosts
 	}
-	out, err := yaml.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to marshal config file: %w", err)
-	}
 	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 		return fmt.Errorf("failed to create config folder: %w", err)
 	}
-	if err := writeConfigAtomically(filename, out); err != nil {
+	if err := writeConfigAtomically(filename, cfg.WriteYAML); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 	a.subscriptionSavePending.Store(false)
 	return nil
 }
 
-func writeConfigAtomically(filename string, data []byte) error {
+func writeConfigAtomically(filename string, write func(io.Writer) error) error {
 	f, err := os.CreateTemp(filepath.Dir(filename), ".config-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err := f.Write(data); err != nil {
+	if err := write(f); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {

@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type AppConfig struct {
 	HTTPWeb                    AppConfigHTTPWeb
@@ -22,6 +25,10 @@ type AppConfigHTTPWeb struct {
 
 type AppConfigAuth struct {
 	Enabled bool
+}
+
+func ValidSkinName(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
 }
 
 type AppConfigHTTPWebServer struct {
