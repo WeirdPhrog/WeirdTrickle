@@ -1,13 +1,13 @@
 <script lang="ts">
   import { type Snippet } from "svelte";
 
-  import { hide, show } from "../../lib/tooltip/tooltip.svelte";
+  import { hide, show, update } from "../../lib/tooltip/tooltip.svelte";
 
   let { value, children }: { value: string; children: Snippet } = $props();
   let triggerEl: HTMLElement;
 
-  function tooltipAnchor(node: HTMLElement) {
-    return { destroy: () => hide(node) };
+  function tooltipAnchor(node: HTMLElement, _value: string) {
+    return { update: (text: string) => update(node, text), destroy: () => hide(node) };
   }
 </script>
 
@@ -15,7 +15,7 @@
 <div
   data-value={value}
   bind:this={triggerEl}
-  use:tooltipAnchor
+  use:tooltipAnchor={value}
   style:display="inline-flex"
   onpointerenter={(event) => {
     if (event.pointerType !== "touch") show(triggerEl, value);

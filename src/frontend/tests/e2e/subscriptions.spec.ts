@@ -110,6 +110,82 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
 }
 
 test.describe("Subscriptions", () => {
+  test("invalidates only edited subscription rules and rechecks replacement arrays", async ({
+    page,
+  }) => {
+    const item = makeSubscription("12345678", "https://one.example/list");
+    const state = await setupSubscriptions(page, [item]);
+    const save = page.locator("#save-subscriptions");
+    const issue = page.locator(".subscription-panel .rule-issue");
+    await page.locator(".action.collapse button").click();
+    const type = page.locator(".subscription-rule-type [data-select-trigger]");
+    await type.click();
+    await page.getByRole("option", { name: "IPv4 subnet", exact: true }).click();
+    await expect(issue).toBeVisible();
+    await expect(save).toHaveAccessibleName("Invalid rules");
+    await page.locator(".subscription-name").fill("changed");
+    await expect(save).toHaveClass(/inactive/);
+    await page.keyboard.press("Control+s");
+    expect(state.savedBody).toBeNull();
+    await type.click();
+    await page.getByRole("option", { name: "Domain", exact: true }).click();
+    await expect(issue).toHaveCount(0);
+    await expect(save).not.toHaveClass(/inactive/);
+    await page.route("**/subscriptions/*/sync", (route) =>
+      route.fulfill({
+        json: {
+          rules: [{ ...item.rules[0], type: "subnet" }],
+          lastUpdate: 1800000001,
+          rulesRevision: "new",
+        },
+      }),
+    );
+    await page.locator(".action.sync button").click();
+    await expect(issue).toBeVisible();
+    await expect(save).toHaveAccessibleName("Invalid rules");
+    await page.locator(".subscription-rule [role=switch]").click();
+    await expect(issue).toHaveCount(0);
+    await expect(save).not.toHaveClass(/inactive/);
+  });
+
+  test("shows missing interfaces consistently and keeps the configured value", async ({ page }) => {
+    const first = makeSubscription("11111111", "https://one.example/list.txt");
+    first.interface = "offline-vpn";
+    await setupSubscriptions(page, [
+      first,
+      makeSubscription("22222222", "https://two.example/list.txt"),
+    ]);
+    const interfaces = page.locator(".subscription-interface [data-select-trigger]");
+    await expect(interfaces.first()).toContainText("offline-vpn");
+    await expect(interfaces.first()).toHaveCSS("color", "rgb(170, 170, 170)");
+    await expect(interfaces.last()).not.toHaveCSS("color", "rgb(170, 170, 170)");
+    await expect(page.locator("#save-subscriptions")).toHaveAccessibleName("No changes to save");
+  });
+
+  test("adding a subscription reveals it at the end of a long filtered list", async ({ page }) => {
+    const items = Array.from({ length: 18 }, (_, i) =>
+      makeSubscription(String(10000000 + i), `https://test.example/${i}`, "Original " + i),
+    );
+    await setupSubscriptions(page, items);
+    await page.locator("[data-page-search]:visible").fill("original");
+    await page.route("**/subscriptions/rules?url=**", (route) =>
+      route.fulfill({ json: { rules: items[0].rules } }),
+    );
+    await page.route("**/subscriptions", (route) =>
+      route.fulfill({ json: { subscription: route.request().postDataJSON() } }),
+    );
+    await page.locator('[data-value="Add Subscription"] button').click();
+    await page.locator("#sub-url").fill("https://new.example/list");
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.locator("#sub-name").fill("New feed");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const panels = page.locator(".subscription-panel");
+    await expect(panels).toHaveCount(19);
+    await expect(panels.last().locator(".subscription-name")).toHaveValue("New feed");
+    await expect(panels.last().locator(".subscription-header")).toBeInViewport({ ratio: 0.95 });
+    await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+  });
+
   test("stages deletion, handles cancellation and retains the draft on conflict", async ({
     page,
   }) => {
@@ -255,6 +331,15 @@ test.describe("Subscriptions", () => {
     await urlInputs.first().fill("https://two.example/list.txt");
 
     await expect(urlInputs.first()).toHaveClass(/invalid/);
+    await expect(page.locator(".subscription-panel .rule-issue")).toHaveCount(2);
+    await expect(page.locator("#save-subscriptions")).toHaveAccessibleName(
+      "Subscription already exists",
+    );
+    await page.locator(".subscription-panel .rule-issue").first().click();
+    await expect(urlInputs.first()).toBeFocused();
+    await urlInputs.first().fill("bad url");
+    await expect(page.locator("#save-subscriptions")).toHaveAccessibleName("Invalid URL");
+    await expect(page.locator(".subscription-panel .rule-issue")).toHaveCount(1);
     await expect(page.locator(".url-error")).toHaveCount(0);
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
   });
@@ -273,7 +358,8 @@ test.describe("Subscriptions", () => {
       "https://new.example/list.txt",
     );
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
-    await expect(page.locator(".subscription-rule")).toContainText("synced.example.com");
+    await page.locator(".action.collapse button").click();
+    await expect(page.locator(".subscription-rule:visible")).toContainText("synced.example.com");
   });
 
   test("syncing another subscription preserves an unsaved same-ID rule", async ({ page }) => {
@@ -287,6 +373,8 @@ test.describe("Subscriptions", () => {
     await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
 
     await panels.last().locator(".action.sync button").click();
+    await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+    await panels.last().locator(".action.collapse button").click();
     await expect(panels.last().locator(".subscription-rule")).toContainText("synced.example.com");
     await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
     await page.locator("#save-subscriptions").click();

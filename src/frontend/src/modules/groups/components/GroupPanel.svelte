@@ -6,6 +6,7 @@
   import Pagination from "../../../components/Pagination.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
+  import RuleIssue from "../../../components/ui/RuleIssue.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
@@ -27,7 +28,6 @@
     SortAsc,
     SortDesc,
     SortNeutral,
-    TriangleAlert,
   } from "../../../components/ui/icons";
   import { createDragPreview, draggable, droppable } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
@@ -115,7 +115,7 @@
   });
 
   let displayedRules = $derived.by(() => {
-    if (!group) return [];
+    if (!group || !effectiveOpen) return [];
     let rulesToRender: { rule: Rule; originalIndex: number }[] = [];
 
     const sourceIndices = searchActive ? visibleRuleIndices : null;
@@ -139,7 +139,7 @@
   let reportedFinished = false;
   $effect(() => {
     if (searchActive) return;
-    if (!reportedFinished && (totalRulesCount === 0 || displayedRules.length > 0)) {
+    if (!reportedFinished && group) {
       reportedFinished = true;
       store.handleItemFinished();
     }
@@ -309,16 +309,10 @@
 
           <div class="group-name-wrap">
             {#if invalidRule}
-              <Tooltip value={t("Show first invalid rule")}>
-                <button
-                  type="button"
-                  class="group-invalid-indicator"
-                  aria-label={t("Show first invalid rule")}
-                  onclick={() => invalidRule && store.requestRuleFocus(group.id, invalidRule)}
-                >
-                  <TriangleAlert size={18} />
-                </button>
-              </Tooltip>
+              <RuleIssue
+                label={t("Show first invalid rule")}
+                onclick={() => invalidRule && store.requestRuleFocus(group.id, invalidRule)}
+              />
             {/if}
             <div class="group-name-field">
               <input
@@ -607,15 +601,6 @@
       outline: none;
       border-bottom: 1px solid var(--accent);
     }
-  }
-
-  .group-invalid-indicator {
-    display: inline-flex;
-    padding: 0.4rem;
-    color: var(--red);
-    background: transparent;
-    border: 0;
-    cursor: pointer;
   }
 
   .group-name-wrap {

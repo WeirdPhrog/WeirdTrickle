@@ -12,6 +12,10 @@ let describedTarget: HTMLElement | null = null;
 let activeAnchor: HTMLElement | null = null;
 let showSeq = 0;
 
+export function update(anchor: HTMLElement, text: string) {
+  if (activeAnchor === anchor) void show(anchor, text);
+}
+
 function clearDescribedBy() {
   if (describedTarget?.getAttribute("aria-describedby") === "global-tooltip") {
     describedTarget.removeAttribute("aria-describedby");

@@ -80,14 +80,12 @@ export async function prependGroups(
 ) {
   const used = new Set(target.map((g) => g.id));
   for (const group of groups) group.id = reserveId(used, group.id);
+  if (groups.length === 1) openState[groups[0].id] = true;
   for (let end = groups.length; end > 0; end -= chunkSize) {
     const start = Math.max(0, end - chunkSize);
     const chunk = groups.slice(start, end);
 
     target.unshift(...chunk);
-    for (let i = 0; i < chunk.length; i++) {
-      openState[chunk[i].id] = true;
-    }
 
     if (yieldToMain && start > 0) {
       await yieldToMain();
@@ -141,8 +139,4 @@ function replaceRules(target: Rule[], rules: Rule[]) {
   for (let i = 0; i < rules.length; i += 300) {
     target.push(...rules.slice(i, i + 300));
   }
-}
-
-export function toConfigPayload(groups: Group[]) {
-  return { groups: structuredClone(groups) };
 }

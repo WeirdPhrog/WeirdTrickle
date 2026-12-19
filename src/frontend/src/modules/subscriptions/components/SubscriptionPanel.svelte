@@ -21,12 +21,13 @@
 
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { getContext } from "svelte";
+  import { getContext, tick } from "svelte";
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
+  import RuleIssue from "../../../components/ui/RuleIssue.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
@@ -81,6 +82,33 @@
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
   let urlError = $derived(subscription ? store.subscriptionUrlErrors.get(subscription.id) : null);
+  let invalidRule = $derived(subscription && store.firstInvalidRule.get(subscription.id));
+  let issue = $derived(urlError || (invalidRule ? "Show first invalid rule" : ""));
+  let panel = $state<HTMLDivElement>();
+
+  async function showIssue() {
+    if (urlError) {
+      panel?.querySelector<HTMLInputElement>(".subscription-url-input")?.focus();
+      return;
+    }
+    if (!invalidRule) return;
+    const index = subscription.rules.findIndex((r) => r.id === invalidRule);
+    if (index < 0) return;
+    if (searchActive) {
+      store.forceVisibleRule(subscription.id, invalidRule);
+      store.performSearch();
+      await tick();
+    }
+    const position = visibleRuleIndices?.indexOf(index) ?? index;
+    currentPage = Math.floor(Math.max(position, 0) / PAGE_SIZE) + 1;
+    store.open_state[subscription.id] = true;
+    await tick();
+    panel
+      ?.querySelector<HTMLElement>(
+        `.subscription-rule[data-index="${index}"] [data-select-trigger]`,
+      )
+      ?.focus();
+  }
 
   function toggleOpen() {
     if (!subscription) return;
@@ -96,9 +124,7 @@
   let usePagination = $derived(totalRulesCount > PAGE_SIZE);
 
   $effect(() => {
-    if (searchActive && visibleRuleIndices) {
-      currentPage = 1;
-    }
+    if (store.normalizedSearch) currentPage = 1;
   });
 
   $effect(() => {
@@ -109,7 +135,7 @@
   });
 
   let displayedRules = $derived.by(() => {
-    if (!subscription) return [];
+    if (!subscription || !effectiveOpen) return [];
 
     let rulesToRender: { rule: SubscriptionRule; originalIndex: number }[] = [];
 
@@ -134,7 +160,7 @@
   let reportedFinished = false;
   $effect(() => {
     if (searchActive) return;
-    if (!reportedFinished && (totalRulesCount === 0 || displayedRules.length > 0)) {
+    if (!reportedFinished && subscription) {
       reportedFinished = true;
       store.handleItemFinished();
     }
@@ -159,6 +185,7 @@
 {#if subscription}
   <div
     class="subscription-panel"
+    bind:this={panel}
     role="listitem"
     data-uuid={subscription.id}
     use:draggable={{
@@ -186,6 +213,9 @@
           <div class="subscription-grip" title={t("Drag Subscription")}>
             <Grip />
           </div>
+          {#if issue}
+            <RuleIssue label={t(issue)} onclick={showIssue} />
+          {/if}
           <div class="subscription-info">
             <input
               type="text"
@@ -201,6 +231,7 @@
                   type="url"
                   class="subscription-url-input"
                   class:invalid={Boolean(urlError)}
+                  aria-invalid={Boolean(urlError)}
                   bind:value={subscription.url}
                   placeholder="https://example.com/list.txt"
                   aria-label={t("URL")}

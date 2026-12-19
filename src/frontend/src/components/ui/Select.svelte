@@ -13,6 +13,7 @@
     trigger?: Snippet;
     triggerClass?: string;
     disabled?: boolean;
+    class?: string;
     [key: string]: any;
   };
 
@@ -24,6 +25,7 @@
     trigger,
     triggerClass,
     disabled = false,
+    class: className = "",
     ...rest
   }: Props = $props();
 
@@ -36,7 +38,7 @@
   );
 </script>
 
-<div class="select-wrap" class:missing={missing_selection} {...rest}>
+<div class={["select-wrap", className]} class:missing={missing_selection} {...rest}>
   <Select.Root type="single" {onValueChange} {disabled} items={options} bind:value={selected}>
     <Select.Trigger aria-label={ariaLabel} class={triggerClass}>
       {#if trigger}
@@ -56,7 +58,7 @@
       {/if}
     </Select.Trigger>
 
-    <Select.Content align="start" sideOffset={4} aria-label={ariaLabel}>
+    <Select.Content align="start" sideOffset={4} preventScroll aria-label={ariaLabel}>
       {#each options as option}
         <Select.Item value={option.value} label={option.label}>
           {#snippet children({ selected })}
@@ -79,7 +81,7 @@
 </div>
 
 <style>
-  .select-wrap {
+  :where(.select-wrap) {
     display: inline-block;
     width: max-content;
     max-width: 90vw;
@@ -124,6 +126,7 @@
     box-shadow: var(--shadow-popover);
     max-height: min(12rem, var(--bits-select-content-available-height));
     overflow-y: auto;
+    overscroll-behavior: contain;
     width: max-content;
     min-width: var(--bits-select-anchor-width);
     z-index: 10;

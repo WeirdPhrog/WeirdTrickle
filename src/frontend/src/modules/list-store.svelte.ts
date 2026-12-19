@@ -88,6 +88,11 @@ export abstract class ListStore<T extends ListItem> {
   #dispose: (() => void) | null = null;
 
   abstract canSave: boolean;
+  get saveLabel() {
+    if (this.saving) return t("saving changes...");
+    if (!this.valid_rules) return t("Invalid rules");
+    return this.tracker.isDirty ? t("Save Changes") : t("No changes to save");
+  }
   /** Plural noun used in load error logs. */
   protected abstract readonly itemsName: string;
   protected abstract fetchItems(): Promise<T[]>;
@@ -123,6 +128,7 @@ export abstract class ListStore<T extends ListItem> {
       });
 
       $effect(() => {
+        this.tracker;
         this.dataRevision;
         if (typeof window === "undefined") return;
         const timer = setTimeout(() => this.checkRulesValidityState(), 10);
@@ -207,9 +213,6 @@ export abstract class ListStore<T extends ListItem> {
       this.tracker = new ChangeTracker(items);
       this.dataLoaded = true;
       this.dataRevision = 0;
-      if (typeof window !== "undefined") {
-        setTimeout(() => this.checkRulesValidityState(), 10);
-      }
     } catch (error) {
       this.fetchError = true;
       console.error(`Failed to load ${this.itemsName}:`, error);
@@ -220,7 +223,7 @@ export abstract class ListStore<T extends ListItem> {
 
   async saveChanges() {
     if (!this.ready || this.saving) return;
-    this.checkRulesValidityState();
+    this.checkRulesValidityState(true);
     if (!this.canSave) return;
     this.saving = true;
     overlay.show(t("saving changes..."));
@@ -238,11 +241,19 @@ export abstract class ListStore<T extends ListItem> {
     }
   }
 
-  checkRulesValidityState = () => {
+  protected invalidRule(rule: T["rules"][number]) {
+    return rule.enable && !isValidRule(rule);
+  }
+
+  protected findInvalidRule(item: T, _force: boolean) {
+    return item.rules.find((rule) => this.invalidRule(rule))?.id;
+  }
+
+  checkRulesValidityState = (force = false) => {
     const invalid = new Map<string, string>();
     for (const item of this.data) {
-      const first = item.rules.find((rule) => rule.enable && !isValidRule(rule));
-      if (first) invalid.set(item.id, first.id);
+      const first = this.findInvalidRule(item, force);
+      if (first !== undefined) invalid.set(item.id, first);
     }
     this.firstInvalidRule = invalid;
     this.valid_rules = invalid.size === 0;

@@ -242,12 +242,22 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.dataRevision, 1);
   });
 
-  it("addRuleToGroup prepends and marks rules invalid for empty fields", async () => {
+  it("omits a blank new row from the detached export, but keeps existing and named rows", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
-    await store.addRuleToGroup(0, makeRule("r2", "", ""), false);
+    await store.addRuleToGroup(0, { ...makeRule("r2", "", ""), type: "namespace" }, false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
+    store.checkRulesValidityState();
+    assert.strictEqual(store.valid_rules, true);
+    assert.deepStrictEqual(
+      store.toConfigPayload().groups[0].rules.map((r) => r.id),
+      ["r1"],
+    );
+    store.data[0].rules[0].name = "keep";
+    store.data[0].rules[1].rule = "";
+    store.checkRulesValidityState();
     assert.strictEqual(store.valid_rules, false);
+    assert.strictEqual(store.toConfigPayload().groups[0].rules.length, 2);
     assert.strictEqual(store.dataRevision, 1);
 
     await store.addRuleToGroup(99, makeRule("r3"), false);
@@ -325,8 +335,8 @@ describe("GroupsStore mutations and validation", () => {
 
     await store.addGroups([makeGroup("g1"), makeGroup("g2")]);
     assert.deepStrictEqual(groupIds(store), ["g1", "g2", "base"]);
-    assert.strictEqual(store.open_state.g1, true);
-    assert.strictEqual(store.open_state.g2, true);
+    assert.strictEqual(store.open_state.g1, undefined);
+    assert.strictEqual(store.open_state.g2, undefined);
 
     store.renderLimit = 5;
     store.finishedCount = 9;

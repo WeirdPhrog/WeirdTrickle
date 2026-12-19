@@ -25,6 +25,22 @@ const createItem = (overrides: Partial<RuleItem> = {}): RuleItem => ({
 });
 
 describe("ChangeTracker with IDs scoped to their parent", () => {
+  it("keeps the original array baseline for unchanged rows after a partial sync", () => {
+    const tracker = new ChangeTracker([
+      { id: "a", name: "A", rules: [createItem({ id: "same" })] },
+      { id: "b", name: "B", rules: [createItem({ id: "same" })] },
+    ]);
+    const [a, b] = tracker.data;
+    a.rules[0].enable = false;
+    tracker.acknowledgeUpdate(b, { name: "new" });
+    assert.strictEqual(tracker.hasChangesIn(a.rules), true);
+    assert.strictEqual(tracker.hasChangesIn(b.rules), false);
+    a.rules[0].enable = true;
+    assert.strictEqual(tracker.isDirty, false);
+    b.rules[0].enable = false;
+    assert.strictEqual(tracker.hasChangesIn(b.rules), true);
+  });
+
   it("tracks a rule independently of a rule with the same ID in another group", () => {
     const tracker = new ChangeTracker([
       { id: "group1", rules: [createItem({ id: "shared", enable: true })] },

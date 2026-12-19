@@ -7,7 +7,6 @@ import {
   prependRules,
   restoreGroupRulesOrder,
   sortGroupRules,
-  toConfigPayload,
 } from "../../src/modules/groups/groups-data";
 import type { Group, Rule } from "../../src/types";
 
@@ -46,9 +45,9 @@ describe("Groups data API", () => {
     );
   });
 
-  it("prepends groups in source order and updates open state", async () => {
+  it("keeps bulk imports collapsed without changing the order or existing panels", async () => {
     const target: Group[] = [];
-    const openState: Record<string, boolean> = {};
+    const openState: Record<string, boolean> = { previous: true };
 
     await prependGroups(target, openState, [makeGroup("g1"), makeGroup("g2")]);
 
@@ -56,8 +55,7 @@ describe("Groups data API", () => {
       target.map((group) => group.id),
       ["g1", "g2"],
     );
-    assert.strictEqual(openState.g1, true);
-    assert.strictEqual(openState.g2, true);
+    assert.deepStrictEqual(openState, { previous: true });
   });
 
   it("prepends rules with stable order", async () => {
@@ -116,14 +114,5 @@ describe("Groups data API", () => {
     assert.notStrictEqual(cloned[0].id, "g1");
     assert.notStrictEqual(cloned[0].rules[0].id, "r1");
     assert.notStrictEqual(cloned[0].rules[1].id, "r2");
-  });
-
-  it("creates detached config payload", () => {
-    const groups = [makeGroup("g1", [makeRule("r1")])];
-    const payload = toConfigPayload(groups);
-
-    payload.groups[0].name = "mutated";
-
-    assert.strictEqual(groups[0].name, "group-g1");
   });
 });

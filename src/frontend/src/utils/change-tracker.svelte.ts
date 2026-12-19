@@ -51,14 +51,14 @@ export class ChangeTracker<T extends object> {
     }
 
     if ("id" in stateNode && stateNode.id) {
-      const snapshot = { ...snapshotNode };
-      this.snapshotTargets.set(snapshot, stateNode);
-      this.originalObjects.set(stateNode, snapshot);
+      this.originalObjects.set(stateNode, snapshotNode);
     }
 
-    for (const key in stateNode) {
-      if (typeof stateNode[key] === "object") {
-        this.indexAndLink(stateNode[key], snapshotNode?.[key]);
+    // Read scalar fields from the detached snapshot to avoid creating
+    // reactive properties for every field in a collapsed list.
+    for (const key in snapshotNode) {
+      if (snapshotNode[key] && typeof snapshotNode[key] === "object") {
+        this.indexAndLink(stateNode[key], snapshotNode[key]);
       }
     }
   }
@@ -213,6 +213,7 @@ export class ChangeTracker<T extends object> {
   }
 
   private pruneDirtyState() {
+    if (!this.isDirty) return;
     const liveIds = new Set<object>();
     const liveArrays = new Set<object>();
 
@@ -255,7 +256,8 @@ export class ChangeTracker<T extends object> {
     const array = this.targetOf(items);
     return (
       this.dirtyArrays.has(array) ||
-      array.some((item: object) => this.dirtyObjectProps.has(this.targetOf(item)))
+      (this.dirtyObjectProps.size > 0 &&
+        array.some((item: object) => this.dirtyObjectProps.has(this.targetOf(item))))
     );
   }
 
@@ -344,19 +346,16 @@ export class ChangeTracker<T extends object> {
       target[field] = value;
     }
 
-    const snapshot = $state.snapshot(target);
-
-    nextOriginalSnapshot.id = snapshot.id;
-
+    nextOriginalSnapshot.id = target.id;
     for (const [field] of fieldEntries) {
-      nextOriginalSnapshot[field] = snapshot[field];
+      nextOriginalSnapshot[field] = $state.snapshot(target[field]);
     }
 
     this.snapshotTargets.set(nextOriginalSnapshot, target);
     this.originalObjects.set(target, nextOriginalSnapshot);
 
     for (const [field] of fieldEntries) {
-      this.indexAndLink(target[field], snapshot[field]);
+      this.indexAndLink(target[field], nextOriginalSnapshot[field]);
       this.clearDirtyStateFor(target[field]);
       this.clearDirtyField(target, field);
     }
@@ -397,6 +396,7 @@ export class ChangeTracker<T extends object> {
   }
 
   private clearDirtyStateFor(node: any) {
+    if (!this.isDirty) return;
     if (!node || typeof node !== "object") return;
 
     if (Array.isArray(node)) {

@@ -73,7 +73,7 @@
       onAdd={() => (addSubscriptionModal = true)}
       onSave={() => store.saveChanges()}
       saveButtonId="save-subscriptions"
-      saveLabel={t("Save Changes")}
+      saveLabel={store.saveLabel}
       bind:searchValue={store.searchValue}
       searchPlaceholder={t("Search subscriptions and rules...")}
     />

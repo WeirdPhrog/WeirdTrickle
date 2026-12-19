@@ -7,7 +7,6 @@ import { type Group, type Rule } from "../../types";
 import { defaultGroup, defaultRule, randomId } from "../../utils/defaults";
 import { fetcher } from "../../utils/fetcher";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
-import { isValidRule } from "../../utils/rule-validators";
 import {
   cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
   cloneGroupWithNewIds as cloneGroupWithNewIdsData,
@@ -15,7 +14,6 @@ import {
   prependRules as prependRulesData,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
   sortGroupRules as sortGroupRulesData,
-  toConfigPayload as toConfigPayloadData,
 } from "./groups-data";
 import { captureRuleMove } from "./rule-motion";
 
@@ -85,6 +83,34 @@ type SearchHighlightSegment = {
 };
 
 export class GroupsStore extends ListStore<Group> {
+  // Never drop a saved or imported rule when its pattern is cleared.
+  #placeholders = new WeakSet<Rule>();
+
+  isPlaceholder(rule: Rule) {
+    return (
+      !rule.rule.trim() &&
+      !rule.name &&
+      rule.enable &&
+      rule.type === "namespace" &&
+      this.#placeholders.has(rule)
+    );
+  }
+
+  protected override invalidRule(rule: Rule) {
+    return super.invalidRule(rule) && !this.isPlaceholder(rule);
+  }
+
+  protected override snapshotForSave() {
+    const groups = super.snapshotForSave();
+    for (const [i, group] of groups.entries()) {
+      if (group.rules.some((rule) => !rule.rule.trim())) {
+        const rules = this.data[i].rules;
+        group.rules = group.rules.filter((_, j) => !this.isPlaceholder(rules[j]));
+      }
+    }
+    return groups;
+  }
+
   // Imports yield between batches. Do not persist a partial draft.
   importing = $state(false);
   canSave = $derived(
@@ -616,10 +642,9 @@ export class GroupsStore extends ListStore<Group> {
     if (!group) return;
     while (group.rules.some((item) => item.id === rule.id)) rule.id = randomId();
     group.rules.unshift(rule);
+    if (!rule.rule && !rule.name) this.#placeholders.add(group.rules[0]);
     this.markDataRevision();
-    if (!isValidRule(rule)) {
-      this.valid_rules = false;
-    }
+    if (this.invalidRule(group.rules[0])) this.valid_rules = false;
     if (this.searchActive) {
       this.forceVisibleRule(group.id, rule.id);
     }
@@ -630,7 +655,6 @@ export class GroupsStore extends ListStore<Group> {
     );
     if (el) {
       el.querySelector<HTMLInputElement>("div.name input")?.focus();
-      el.querySelector<HTMLInputElement>("div.pattern input")?.classList.add("invalid");
       this.checkRulesValidityState();
     }
   }
@@ -770,7 +794,7 @@ export class GroupsStore extends ListStore<Group> {
   }
 
   toConfigPayload() {
-    return toConfigPayloadData($state.snapshot(this.data));
+    return { groups: this.snapshotForSave() };
   }
 
   async cloneGroupsWithNewIds(groups: Group[]) {
@@ -809,6 +833,7 @@ export class GroupsStore extends ListStore<Group> {
     if (!group || !rules.length) return;
 
     await prependRulesData(group, rules, () => this.#yieldToMain(), IMPORT_RULES_CHUNK_SIZE);
+    this.open_state[group.id] = true;
     this.markDataRevision();
   }
 

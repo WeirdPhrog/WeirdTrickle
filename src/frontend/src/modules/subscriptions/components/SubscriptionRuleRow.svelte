@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, tick } from "svelte";
+  import { getContext } from "svelte";
 
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
@@ -27,11 +27,8 @@
     return !isValidRule(rule);
   }
 
-  async function handleTypeChange(value: string) {
-    rule.type = value;
-    store.markDataRevision();
-    await tick();
-    store.checkRulesValidityState();
+  function ruleChanged() {
+    store.ruleChanged(subscription_index);
   }
 </script>
 
@@ -51,11 +48,11 @@
     </div>
     <div class="subscription-rule-type">
       <div class="label">{t("Type")}</div>
-      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={handleTypeChange} />
+      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={ruleChanged} />
     </div>
     <div class="subscription-rule-actions">
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
-        <Switch bind:checked={rule.enable} onCheckedChange={store.markDataRevision} />
+        <Switch bind:checked={rule.enable} onCheckedChange={ruleChanged} />
       </Tooltip>
     </div>
   </div>

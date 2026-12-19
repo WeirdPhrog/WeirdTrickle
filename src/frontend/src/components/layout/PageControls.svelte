@@ -53,7 +53,14 @@
 
   <div class={`page-controls-actions ${actionsClass}`}>
     <Tooltip value={saveLabel}>
-      <Button onclick={onSave} id={saveButtonId} class="accent" inactive={!canSave}>
+      <Button
+        onclick={onSave}
+        id={saveButtonId}
+        class="accent"
+        inactive={!canSave}
+        aria-label={saveLabel}
+        aria-disabled={!canSave}
+      >
         <Save size={22} />
       </Button>
     </Tooltip>

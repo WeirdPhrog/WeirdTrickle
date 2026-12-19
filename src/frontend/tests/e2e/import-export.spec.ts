@@ -38,7 +38,33 @@ test.describe("Import/Export", () => {
     expect(download.suggestedFilename()).toBe("config.mtrickle");
     const config = JSON.parse(fs.readFileSync(await download.path(), "utf8"));
     expect(config.groups[0].name).toBe("Exported Group");
+    expect(config.groups[0].rules).toEqual([]);
+    expect(config).not.toHaveProperty("subscriptions");
     await expect(page.locator("body")).toHaveAttribute("data-released-url", download.url());
+  });
+
+  test("keeps multi-group imports collapsed and validates the hidden rules", async ({ page }) => {
+    const groups = ["One", "Two"].map((name, i) => ({
+      name,
+      interface: "eth0",
+      rules: [
+        { name: "rule", rule: i ? "wrong..domain" : "one.example", type: "domain", enable: true },
+      ],
+    }));
+    await page.locator(".group-controls input[type=file]").setInputFiles({
+      name: "groups.mtrickle",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ groups })),
+    });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "All", exact: true }).click();
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(page.locator(".group")).toHaveCount(2);
+    await expect(page.locator(".rule")).toHaveCount(0);
+    await expect(groupsPage.saveButton).toHaveAccessibleName("Invalid rules");
+    await page.locator(".group .rule-issue").click();
+    await expect(page.locator(".rule .pattern-input")).toHaveValue("wrong..domain");
+    await expect(page.locator(".rule .name input")).toHaveValue("rule");
   });
 
   test("should import config", async ({ page }) => {

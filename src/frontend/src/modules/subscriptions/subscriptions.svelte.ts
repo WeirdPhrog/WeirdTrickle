@@ -1,3 +1,5 @@
+import { tick } from "svelte";
+
 import { t } from "../../data/locale.svelte";
 import { ListStore, type VisibleItem } from "../list-store.svelte";
 
@@ -45,6 +47,23 @@ type AddSubscriptionPayload = {
 };
 
 export class SubscriptionsStore extends ListStore<Subscription> {
+  // Sync replaces the array. Only type and enabled edits mutate its rows in place.
+  #invalidByRules = new WeakMap<SubscriptionRule[], string | undefined>();
+
+  protected override findInvalidRule(item: Subscription, force: boolean) {
+    const rules = item.rules;
+    if (force || !this.#invalidByRules.has(rules)) {
+      this.#invalidByRules.set(rules, super.findInvalidRule(item, force));
+    }
+    return this.#invalidByRules.get(rules);
+  }
+
+  ruleChanged(index: number) {
+    const item = this.data[index];
+    if (item) this.#invalidByRules.delete(item.rules);
+    this.markDataRevision();
+  }
+
   subscriptionUrlErrors = $derived.by(() => {
     const errors = new Map<string, string>();
     const idsByUrl = new Map<string, string[]>();
@@ -81,6 +100,11 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   );
 
   protected readonly itemsName = "subscriptions";
+
+  override get saveLabel() {
+    const error = this.subscriptionUrlErrors.values().next().value;
+    return error ? t(error) : super.saveLabel;
+  }
 
   // Add and sync persist immediately, even when a deletion is pending.
   savedUrlInUse(url: string, exceptId?: string) {
@@ -280,17 +304,28 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       this.data.push(item);
       this.tracker.acknowledgeNewItem(this.data, item, "end");
       this.open_state[item.id] = true;
+      this.renderLimit = this.data.length;
       if (this.searchActive) {
         this.forceVisibleGroup(item.id);
+        this.performSearch();
       }
       this.markDataRevision();
       toast.success(t("Added"));
     } catch (error) {
       console.error(error);
+      return;
     } finally {
       this.saving = false;
       overlay.hide();
     }
+    await tick();
+    const header = document.querySelector<HTMLElement>(
+      ".subscription-wrapper:last-child .subscription-header",
+    );
+    header?.scrollIntoView({
+      block: "nearest",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
   }
 
   handleSubscriptionSlotDrop = (source: SubscriptionDragData, target: SubscriptionDropSlotData) => {

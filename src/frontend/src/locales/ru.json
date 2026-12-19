@@ -8,6 +8,8 @@
   "Retry": "Повторить",
   "For all subscriptions. Saves automatically. If unavailable, retries via the system default route.": "Для всех подписок. Сохраняется автоматически. При недоступности — повторная попытка через системный маршрут.",
   "Save Changes": "Сохранить изменения",
+  "No changes to save": "Нет изменений для сохранения",
+  "Invalid rules": "Есть некорректные правила",
   "Export Config": "Экспортировать конфиг",
   "Empty config exported": "Экспортирован пустой конфиг",
   "Import Config": "Импортировать конфиг",

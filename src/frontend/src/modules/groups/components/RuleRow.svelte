@@ -204,7 +204,7 @@
           type="text"
           placeholder={t("rule pattern...")}
           class="table-input pattern-input"
-          class:invalid={!isValidRule(rule)}
+          class:invalid={!store.isPlaceholder(rule) && !isValidRule(rule)}
           class:search-text-hidden={hasPatternSearchHighlight}
           bind:value={rule.rule}
           oninput={patternValidation}

@@ -62,6 +62,34 @@ test.describe("Groups Management", () => {
     await expect(page.locator(".rule")).toHaveCount(2);
   });
 
+  test("ignores new blank placeholders but protects named and previously saved rules", async ({
+    page,
+  }) => {
+    let saved: { rules: { name: string; rule: string }[] }[] = [];
+    await page.route("**/groups?save=true", (route) => {
+      saved = route.request().postDataJSON().groups;
+      return route.fulfill({ json: { groups: saved } });
+    });
+    await groupsPage.createGroup();
+    await groupsPage.setRulePattern(0, 0, "saved.example");
+    await groupsPage.addRuleToGroup(0);
+    await groupsPage.setRuleName(0, 0, "Keep this");
+    await expect(groupsPage.saveButton).toHaveAccessibleName("Invalid rules");
+    await groupsPage.setRuleName(0, 0, "");
+    await expect(groupsPage.saveButton).not.toHaveClass(/inactive/);
+    await groupsPage.save();
+    await expect(page.locator(".rule")).toHaveCount(1);
+    expect(saved[0].rules.map((r) => r.rule)).toEqual(["saved.example"]);
+    await groupsPage.setRulePattern(0, 0, "");
+    await expect(page.locator(".group .rule-issue")).toBeVisible();
+    await expect(groupsPage.saveButton).toHaveClass(/inactive/);
+    await page.locator(".group .rule-issue").hover();
+    await page.locator(".group-controls [data-value='Invalid rules']").hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Invalid rules");
+    await groupsPage.setRulePattern(0, 0, "fixed.example");
+    await expect(page.getByRole("tooltip")).toHaveText("Save Changes");
+  });
+
   test("should save changes", async ({ page }) => {
     await groupsPage.createGroup();
 

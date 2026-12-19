@@ -128,6 +128,11 @@ test("group-scoped IDs keep name and pattern matches independent", async ({ page
     group([{ ...rule(1), name: "Needle" }]),
     { ...group([{ ...rule(1), rule: "needle.example" }]), id: "abcdef13" },
   ]);
+  const triggers = page.locator(".group [data-collapsible-trigger]");
+  await expect(triggers).toHaveCount(2);
+  await triggers.nth(0).click();
+  await triggers.nth(1).click();
+  await expect(page.locator(".rule:visible")).toHaveCount(2);
   await page.locator("[data-page-search]:visible").fill("needle");
   await expect(page.locator('.rule[data-group-index="0"] .name mark')).toHaveText("Needle");
   await expect(page.locator('.rule[data-group-index="1"] .pattern mark')).toHaveText("needle");
@@ -144,6 +149,7 @@ test("moving a same-ID rule between groups keeps the list editable and saveable"
   const groups = page.locator(".group-wrapper");
   await groups.first().locator(".rule .grip").dragTo(groups.last().locator(".group-header"));
   await expect(groups.first().locator(".rule")).toHaveCount(0);
+  await groups.last().locator("[data-collapsible-trigger]").click();
   const rules = groups.last().locator(".rule");
   await expect(rules).toHaveCount(2);
   await expect(rules.nth(0).locator(".name input")).toHaveValue("Moving");
@@ -162,6 +168,8 @@ test("invalid rules outside the current page block saving and retain the unload 
   await setup(page, [group(rules)]);
   const groups = new GroupsPage(page);
   await groups.setGroupName(0, "Edited group");
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await expect(page.locator(".rule:visible")).toHaveCount(50);
   await expect(page.locator('.rule[data-index="55"]')).toHaveCount(0);
   await expect(groups.saveButton).toHaveClass(/inactive/);
   await groups.search("rule1.example.com");
@@ -226,10 +234,59 @@ test("invalid subscription rules can be disabled without losing the remaining ed
   await page.getByRole("tab", { name: "Subscriptions" }).click();
   await page.locator(".subscription-url-input").fill("https://two.example/list");
   await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
-  await page.locator(".subscription-panel .action.collapse button").click();
+  await expect(page.locator(".subscription-rule")).toHaveCount(0);
+  await expect(page.locator("#save-subscriptions")).toHaveAccessibleName("Invalid rules");
+  await page.getByRole("button", { name: "Show first invalid rule" }).click();
   await expect(page.locator(".subscription-rule .invalid")).toBeVisible();
   await page.locator(".subscription-rule [role=switch]").click();
   await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  await expect(page.locator(".subscription-panel .rule-issue")).toHaveCount(0);
+});
+
+test("collapsed cards render rules on demand and keep the first invalid page reachable", async ({
+  page,
+}) => {
+  const rules = Array.from({ length: 85 }, (_, i) => rule(i + 1));
+  rules[70] = { ...rules[70], type: "subnet", rule: "203.0.113.1/33" };
+  await setup(
+    page,
+    [group(rules)],
+    [
+      {
+        id: "abcdef10",
+        name: "One",
+        interface: "eth0",
+        enable: true,
+        url: "https://one.example/list",
+        rules,
+      },
+      {
+        id: "abcdef11",
+        name: "Two",
+        interface: "eth0",
+        enable: true,
+        url: "https://two.example/list",
+        rules,
+      },
+    ],
+  );
+  await expect(page.locator(".subscription-panel")).toHaveCount(2);
+  await expect(page.locator(".rule, .subscription-rule")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await page.locator("[data-page-search]:visible").fill("example.com");
+  await expect(page.locator(".subscription-panel:visible")).toHaveCount(2);
+  const panels = page.locator(".subscription-panel");
+  await panels.first().locator(".rule-issue").click();
+  const bad = panels.first().locator('.subscription-rule[data-index="70"]');
+  await expect(bad.locator("[data-select-trigger]")).toBeFocused();
+  await expect(panels.first().locator(".subscription-rule")).toHaveCount(35);
+  await expect(panels.last().locator(".subscription-rule")).toHaveCount(0);
+  await bad.locator("[role=switch]").click();
+  await expect(panels.first().locator(".rule-issue")).toHaveCount(0);
+  await expect(panels.last().locator(".rule-issue")).toHaveCount(1);
+  await panels.first().locator(".action.collapse button").click();
+  await expect(page.locator(".subscription-rule")).toHaveCount(0);
+  await expect(page.locator("#save-subscriptions")).toHaveAccessibleName("Invalid rules");
 });
 
 test("closing a subscription preview cancels stale results before reopening", async ({ page }) => {

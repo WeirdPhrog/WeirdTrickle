@@ -133,7 +133,8 @@ test.describe("Groups Search", () => {
 
     await groupsPage.goto();
 
-    await expect(page.locator(".rule")).toHaveCount(2);
+    await page.locator(".group [data-collapsible-trigger]").click();
+    await expect(page.locator(".rule:visible")).toHaveCount(2);
 
     await groupsPage.search("Alpha");
     await expect(page.locator(".rule")).toHaveCount(1);
@@ -181,6 +182,7 @@ test.describe("Groups Search", () => {
     await groupsPage.goto();
 
     // Search by pattern part
+    await page.locator(".group [data-collapsible-trigger]").click();
     await groupsPage.search("192");
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule .pattern input").first()).toHaveValue("192.168.1.1");
@@ -228,6 +230,7 @@ test.describe("Groups Search", () => {
 
     const group = page.locator(".group-wrapper").first();
     const groupNameOverlay = group.locator(".group-name-field .group-name-search-overlay");
+    await group.locator("[data-collapsible-trigger]").click();
 
     await groupsPage.search("zeta");
     await expect(page.locator(".group-wrapper:visible")).toHaveCount(1);
@@ -239,9 +242,9 @@ test.describe("Groups Search", () => {
     await expect(group.locator(".rule")).toHaveCount(1);
     const nameMatchedRule = group.locator('.rule[data-uuid="r-name"]');
     await expect(nameMatchedRule.locator(".name .search-highlight-overlay mark")).toHaveCount(1);
-    await expect(nameMatchedRule.locator(".name .search-highlight-overlay mark").first()).toHaveText(
-      "Alpha",
-    );
+    await expect(
+      nameMatchedRule.locator(".name .search-highlight-overlay mark").first(),
+    ).toHaveText("Alpha");
     await expect(nameMatchedRule.locator(".pattern .search-highlight-overlay mark")).toHaveCount(0);
     await expect(groupNameOverlay.locator("mark")).toHaveCount(0);
 

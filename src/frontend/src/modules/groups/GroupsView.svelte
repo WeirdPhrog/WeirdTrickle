@@ -211,7 +211,7 @@
       onImport={importConfig}
       onSave={() => store.saveChanges()}
       saveButtonId="save-changes"
-      saveLabel={t("Save Changes")}
+      saveLabel={store.saveLabel}
       bind:searchValue={store.searchValue}
       searchPlaceholder={t("Search groups and rules...")}
     />
