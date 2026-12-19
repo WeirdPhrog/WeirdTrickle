@@ -190,6 +190,17 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('S99magitrickle check', calls)
         self.assertEqual(calls.count('S99magitrickle restart'), 1)
 
+    def test_conflicting_mt_c_package_stops_before_install(self):
+        control = self.opt / 'lib/opkg/info/mt-c.control'
+        control.parent.mkdir(parents=True, exist_ok=True)
+        control.write_text('Package: mt-c\n')
+        calls = self.run_installer(success=False)
+        self.assertIn('mt-c', self.last_result.stderr)
+        self.assertNotIn('opkg update', calls)
+        self.assertNotIn('opkg flag', calls)
+        self.assertNotIn('S99magitrickle', calls)
+        self.assertFalse((self.root / 'installed').exists())
+
     def test_standalone_opkg_starts_service(self):
         config = self.existing_config()
         subprocess.run(['sh', str(self.root / 'postinst'), 'configure'], env=self.env, check=True)

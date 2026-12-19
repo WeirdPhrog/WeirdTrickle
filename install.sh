@@ -134,6 +134,9 @@ main() {
         printf 'Installed package is not identified as WeirdTrickle; migration is required.\n'
     fi
     [ "$check_only" = false ] || return 0
+    if [ -f /opt/lib/opkg/info/mt-c.control ]; then
+        die 'mt-c uses the same service and configuration paths. Cannot install WeirdTrickle alongside mt-c.'
+    fi
     # opkg uses Debian relations: ">" includes equality, ">>" is strictly newer.
     if [ -n "$installed" ] && [ "$explicit_version" = false ] && "$opkg" compare-versions "$installed" '>>' "$version-1"; then
         if printf '%s\n' "$installed" | grep -Eq "^${legacy_version}-[0-9]+$"; then
