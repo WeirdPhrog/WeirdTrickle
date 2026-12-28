@@ -98,7 +98,7 @@ func TestEnabledUnsupportedRuleTypesAreRejected(t *testing.T) {
 
 func bulkRuleFixture(count int) (*models.Group, types.GroupReq, *models.Subscription, types.SubscriptionReq) {
 	group := &models.Group{ID: intID.ID{1}, Rules: make([]*models.Rule, count)}
-	subscription := &models.Subscription{ID: intID.ID{2}, Rules: make([]*models.SubscriptionRule, count), LastCheck: 123, LastUpdate: 100}
+	subscription := &models.Subscription{ID: intID.ID{2}, URL: "https://example.com/list", Rules: make([]*models.SubscriptionRule, count), LastCheck: 123, LastUpdate: 100}
 	groupRules := make([]*types.RuleReq, count)
 	subscriptionRules := make([]*types.SubscriptionRuleReq, count)
 	for i := 0; i < count; i++ {
