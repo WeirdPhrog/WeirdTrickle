@@ -146,6 +146,8 @@ export abstract class ListStore<T extends ListItem> {
           this.#debounceTimer = null;
         }
 
+        this.#resetForcedVisibility(query);
+
         if (!query) {
           this.onSearchCleared();
           this.showAllItems();
@@ -272,7 +274,7 @@ export abstract class ListStore<T extends ListItem> {
     }));
   }
 
-  protected resetForcedVisibility(searchKey: string) {
+  #resetForcedVisibility(searchKey: string) {
     if (!this.#forcedSearchKey) return;
     if (this.#forcedSearchKey !== searchKey) {
       this.forcedItemIds.clear();

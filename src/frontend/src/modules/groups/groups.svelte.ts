@@ -214,6 +214,13 @@ export class GroupsStore extends ListStore<Group> {
     this.visibleItems[targetIndex] = target;
   }
 
+  /** Shows a rule added at the top at once, before the search runs again. */
+  #syncRuleInsertion(groupIndex: number) {
+    const target = this.visibleItems.find((entry) => entry.group_index === groupIndex);
+    if (!target?.ruleIndices) return;
+    target.ruleIndices = [0, ...target.ruleIndices.map((index) => index + 1)];
+  }
+
   #clearSearchMatches() {
     this.searchMatchedGroupIds = new Set();
     this.searchRuleMatches = new Map();
@@ -363,7 +370,6 @@ export class GroupsStore extends ListStore<Group> {
 
   performSearch() {
     const query = this.normalizedSearch;
-    this.resetForcedVisibility(query);
 
     if (!query) {
       this.showAllItems();
@@ -647,6 +653,7 @@ export class GroupsStore extends ListStore<Group> {
     if (this.invalidRule(group.rules[0])) this.valid_rules = false;
     if (this.searchActive) {
       this.forceVisibleRule(group.id, rule.id);
+      this.#syncRuleInsertion(group_index);
     }
     if (!focus) return;
     await tick();
@@ -753,6 +760,11 @@ export class GroupsStore extends ListStore<Group> {
     this.markDataRevision();
     if (this.searchActive) {
       this.forceVisibleGroup(group.id);
+      // Show it at once, before the search runs again. The others moved down.
+      this.visibleItems = [
+        { group_index: 0, ruleIndices: null },
+        ...this.visibleItems.map((item) => ({ ...item, group_index: item.group_index + 1 })),
+      ];
     }
     await this.addRuleToGroup(0, defaultRule(), false);
     await tick();

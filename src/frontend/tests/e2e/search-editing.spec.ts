@@ -160,3 +160,72 @@ test("a subscription found by its address stays visible while it is replaced", a
   await expect(page.locator(".subscription-header")).toBeInViewport();
   await expect(page.getByText("No matches found")).toHaveCount(0);
 });
+
+test("repeating a search does not bring back rows that stopped matching", async ({ page }) => {
+  await setup(
+    page,
+    [group("abcdef12", "Work", [rule(1, "old-site.com"), rule(2, "old-shop.com")])],
+    [
+      {
+        id: "11111111",
+        name: "Feed",
+        interface: "eth0",
+        enable: true,
+        url: "https://lists.example/a.txt",
+        rulesRevision: "one",
+        lastUpdate: 1700000000,
+        interval: 86400,
+        rules: [rule(1, "one.example")],
+      },
+    ],
+  );
+  const groups = new GroupsPage(page);
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await groups.search("old-");
+  await page.locator(".pattern-input").first().fill("new-site.com");
+  await expect(page.locator(".rule")).toHaveCount(2);
+
+  await groups.searchInput.fill("");
+  await page.waitForTimeout(250);
+  await groups.searchInput.fill("old-");
+  await expect(page.locator(".rule")).toHaveCount(1);
+  await expect(page.locator(".pattern-input")).toHaveValue("old-shop.com");
+
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  const search = page.locator("[data-page-search]:visible");
+  await search.fill("lists.example");
+  await page.locator(".subscription-url-input").fill("https://other.test/a.txt");
+  await page.waitForTimeout(250);
+  await expect(page.locator(".subscription-header")).toBeVisible();
+  // Typing on and back again within the search delay also counts.
+  await search.press("End");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Backspace");
+  await expect(page.getByText("No matches found")).toBeVisible();
+});
+
+test("rules and groups added during a search get focus and keep it", async ({ page }) => {
+  await setup(page, [
+    group("abcdef12", "Hidden", [rule(1, "one.example")]),
+    group("abcdef13", "Work", [rule(2, "two.example"), rule(3, "found.example")]),
+  ]);
+  const groups = new GroupsPage(page);
+  await groups.search("found");
+  await expect(page.locator(".group:visible")).toHaveCount(1);
+  await page.locator(".group:visible [data-collapsible-trigger]").click();
+  await expect(page.locator(".rule:visible")).toHaveCount(1);
+
+  await groups.addRuleToGroup(1);
+  const name = page.locator('.rule[data-index="0"] .name input:visible');
+  await expect(name).toBeFocused();
+  await page.waitForTimeout(400);
+  await expect(name).toBeFocused();
+  await expect(page.locator(".rule:visible")).toHaveCount(2);
+
+  await groups.createGroup();
+  const groupName = page.locator('.group-header[data-group-index="0"] .group-name');
+  await expect(groupName).toBeFocused();
+  await page.waitForTimeout(400);
+  await expect(groupName).toBeFocused();
+  await expect(page.locator(".group:visible")).toHaveCount(2);
+});

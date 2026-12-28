@@ -188,7 +188,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
 
   performSearch() {
     const query = this.normalizedSearch;
-    this.resetForcedVisibility(query);
 
     if (!query) {
       this.showAllItems();
