@@ -211,12 +211,11 @@ define _copy_files
 endef
 
 prepare_files: build
-	rm -rf "$(ROOT_DIR)"
+	rm -rf "$(ROOT_DIR)" "$(IPK_CONTROL_DIR)"
 	mkdir -p "$(BIN_DIR)"
 	cp "$(COMPILE_DIR)/magitrickled" "$(BIN_DIR)/magitrickled"
 	mkdir -p "$(USRSHARE_DIR)/magitrickle/skins/default"
 	cp -r ./src/frontend/dist/* "$(USRSHARE_DIR)/magitrickle/skins/default"
-	$(call _copy_files,./files/common)
 	$(if $(filter entware,$(PLATFORM)), $(call _copy_files,./files/entware))
 	$(if $(filter entware,$(PLATFORM)), $(if $(filter %_kn,$(TARGET)), $(call _copy_files,./files/entware_kn)))
 	$(if $(filter openwrt,$(PLATFORM)), $(call _copy_files,./files/openwrt))
@@ -270,12 +269,10 @@ ifeq ($(PLATFORM),openwrt)
 endif
 
 	tar -C "$(IPK_CONTROL_DIR)" -czvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
-	# opkg unpacks in this order. The template takes the place of the user's config until opkg puts that back,
-	# so it goes last. install.sh relies on the daemon being the last file before it.
+	# opkg unpacks in this order. install.sh relies on the daemon being the last file.
 	{ \
-		find "$(ROOT_DIR)" ! -name magitrickled ! -name config.yaml -printf './%P\n'; \
+		find "$(ROOT_DIR)" ! -name magitrickled -printf './%P\n'; \
 		find "$(ROOT_DIR)" -name magitrickled -printf './%P\n'; \
-		find "$(ROOT_DIR)" -name config.yaml -printf './%P\n'; \
 	} | tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 --no-recursion -T -
 	tar -C "$(IPK_DIR)" -czvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
 

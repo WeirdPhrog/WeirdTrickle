@@ -48,8 +48,12 @@ class PackageTests(unittest.TestCase):
                 names = data.getnames()
                 self.assertEqual(len(names), len(set(names)))
                 self.assertIn('/usr/share/magitrickle/skins/default/index.html', ''.join(names))
-                # The user's config is replaced last, right after the daemon.
-                self.assertEqual([Path(name).name for name in names[-2:]], ['magitrickled', 'config.yaml'])
+                self.assertEqual(Path(names[-1]).name, 'magitrickled')
+                # On Entware, opkg must not know about the user's config.yaml.
+                configs = [name for name in names if name.endswith('/config.yaml')]
+                self.assertEqual(configs, ['./opt/usr/share/magitrickle/config.yaml'] if platform == 'entware'
+                                 else ['./etc/magitrickle/state/config.yaml'])
+                self.assertEqual('./conffiles' in control.getnames(), platform == 'openwrt')
                 seen = set()
                 for member in data:
                     self.assertTrue(member.name == '.' or str(Path(member.name).parent) in seen, member.name)

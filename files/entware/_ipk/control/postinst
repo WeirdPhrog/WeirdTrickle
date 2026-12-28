@@ -1,5 +1,21 @@
 #!/bin/sh
 
+# The package has no config.yaml of its own, so that opkg never replaces the
+# user's file. Create it if it is missing.
+config=/opt/var/lib/magitrickle/config.yaml
+if [ ! -e "$config" ]; then
+    mkdir -p "${config%/*}" || exit 1
+    if [ -s "$config-opkg.backup" ]; then
+        # Packages up to 2.6.2 contain config.yaml. opkg deletes it as obsolete
+        # when it replaces them, and leaves the user's settings in this copy, which
+        # must be on the disk before it becomes the only one.
+        sync
+        mv "$config-opkg.backup" "$config" || exit 1
+    else
+        cp /opt/usr/share/magitrickle/config.yaml "$config.new" && mv "$config.new" "$config" || exit 1
+    fi
+fi
+
 # The updater (including 2.5.3) restarts after restoring the user's config.
 [ -d /tmp/magitrickle-update.lock ] && exit 0
 
