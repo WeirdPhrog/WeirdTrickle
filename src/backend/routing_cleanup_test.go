@@ -48,6 +48,7 @@ func TestRoutingCleanup(t *testing.T) {
 		{"running", 700 * time.Millisecond},
 		{"persistentLock", 3 * time.Second},
 		{"lockOnGroup", 3 * time.Second},
+		{"lockUntilGroups", 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { testRoutingCleanup(t, tc.name, tc.elapsed) })
@@ -130,13 +131,17 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 					v6.busyUntil = v4.busyUntil
 				}
 			default:
-				if scenario == "running" || scenario == "persistentLock" {
+				if scenario != "cancel" {
 					finishStartup()
 				}
 				cancel()
 				v4.busyUntil = time.Now().Add(500 * time.Millisecond)
-				if scenario == "persistentLock" {
+				if scenario == "persistentLock" || scenario == "lockUntilGroups" {
 					v4.busyUntil = time.Now().Add(time.Minute)
+				}
+				if scenario == "lockUntilGroups" {
+					// Too late for the first attempt to unlink DNS.
+					v4.onGroupChange = func() { v4.busyUntil, v6.busyUntil = time.Time{}, time.Time{} }
 				}
 			}
 			v6.busyUntil = v4.busyUntil
@@ -146,9 +151,15 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 		}
 	}
 	start := time.Now()
-	a.cleanupRouting()
-	if elapsed := time.Since(start); elapsed != wantWait {
-		t.Fatalf("cleanup waited %v, want %v", elapsed, wantWait)
+	stops := 0
+	a.cleanupRouting(func() {
+		stops++
+		if scenario != "persistentLock" && (v4.ChainExists("nat", "MT_DNSOR") || v6.ChainExists("nat", "MT_DNSOR")) {
+			t.Error("the DNS proxy was stopped before its redirect was removed")
+		}
+	})
+	if elapsed := time.Since(start); elapsed != wantWait || stops == 0 {
+		t.Fatalf("cleanup waited %v, want %v; DNS stops: %d", elapsed, wantWait, stops)
 	}
 	if scenario == "persistentLock" {
 		return

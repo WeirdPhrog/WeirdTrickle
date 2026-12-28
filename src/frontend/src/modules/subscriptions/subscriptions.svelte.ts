@@ -188,7 +188,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
 
   performSearch() {
     const query = this.normalizedSearch;
-    this.resetForcedVisibility(query);
 
     if (!query) {
       this.showAllItems();
@@ -224,7 +223,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         }
       }
 
-      if (matchedRuleIndices.length > 0) {
+      if (matchedRuleIndices.length > 0 || this.keptItemIds.has(subscription.id)) {
         nextVisible.push({ group_index: i, ruleIndices: matchedRuleIndices });
       }
     }

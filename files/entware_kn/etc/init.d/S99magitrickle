@@ -7,6 +7,9 @@ PREARGS=""
 DESC="WeirdTrickle Daemon"
 PATH=/opt/sbin:/opt/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# A closed SSH session must not end a restart between stop and start.
+trap '' HUP
+
 ACTION=$1
 CALLER=$2
 
@@ -82,8 +85,10 @@ start() {
 stop() {
   echo -e -n "$ansi_white Shutting down $PROC... $ansi_std"
   killall $PROC 2>/dev/null
+  # Many rule sets take a while to remove on a slow router. If this gives up
+  # earlier than the daemon, a restart leaves the service stopped.
   COUNTER=0
-  LIMIT=10
+  LIMIT=60
   while running && [ "$COUNTER" -le "$LIMIT" ]; do
     sleep 1;
     COUNTER=$((COUNTER + 1))
@@ -128,8 +133,12 @@ for PROC in $PROCS; do
       running && stop
       ;;
     restart)
+      # Ctrl-C while waiting for the old process would leave no new one.
+      trap '' INT
       if running; then stop || exit $?; fi
-      start && wait_ready
+      start || exit $?
+      trap - INT
+      wait_ready
       ;;
     check|status)
       check

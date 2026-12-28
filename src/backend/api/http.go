@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -32,7 +33,9 @@ const (
 
 var versionedAsset = regexp.MustCompile(`^/assets/[^/]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2|png|svg)$`)
 
-func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
+// SetupHTTP starts the WebUI server. Cancelling ctx also cancels the downloads
+// that running requests wait for; Shutdown alone would wait for them.
+func SetupHTTP(ctx context.Context, a app.Main, errChan chan error) (*http.Server, error) {
 	if !a.Config().HTTPWeb.Enabled {
 		log.Info().Msg("HTTP WebUI disabled by configuration")
 		return nil, nil
@@ -49,6 +52,7 @@ func SetupHTTP(a app.Main, errChan chan error) (*http.Server, error) {
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	log.Info().Msgf("Starting HTTP server on %s", addr)

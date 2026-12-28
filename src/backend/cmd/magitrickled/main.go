@@ -34,6 +34,11 @@ func main() {
 		return
 	}
 
+	// Leave the session of the terminal that ran the init script. Otherwise its
+	// Ctrl-C or hangup reaches the daemon and the iptables commands it runs. The
+	// call fails only for a foreground start, where Ctrl-C must keep working.
+	_, _ = syscall.Setsid()
+
 	// Настройка zerolog
 	consoleLogger := zerolog.ConsoleWriter{Out: os.Stdout}
 
@@ -63,7 +68,20 @@ func main() {
 
 	// Обработка системных сигналов для graceful shutdown
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+
+	// A reload can wait for downloads, so it must not hold back or displace a
+	// request to stop.
+	reloadChan := make(chan os.Signal, 1)
+	signal.Notify(reloadChan, syscall.SIGHUP)
+	go func() {
+		for sig := range reloadChan {
+			log.Info().Msgf("received signal: %v", sig)
+			if err := app.ReloadConfig(); err != nil {
+				log.Error().Err(err).Msg("failed to reload config")
+			}
+		}
+	}()
 
 	var once sync.Once
 	shutdown := func() {
@@ -90,14 +108,7 @@ func main() {
 			return
 		case sig := <-sigChan:
 			log.Info().Msgf("received signal: %v", sig)
-			switch sig {
-			case os.Interrupt, syscall.SIGTERM:
-				once.Do(shutdown)
-			case syscall.SIGHUP:
-				if err := app.ReloadConfig(); err != nil {
-					log.Error().Err(err).Msg("failed to reload config")
-				}
-			}
+			once.Do(shutdown)
 		}
 	}
 }

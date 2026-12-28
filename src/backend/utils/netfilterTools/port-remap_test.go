@@ -100,6 +100,29 @@ func TestDNSRemapUpdatesAddressesAndPreservesPreviousOnFailure(t *testing.T) {
 	}
 }
 
+func TestFailedDNSRemapRemovalCanBeRepeated(t *testing.T) {
+	v4 := &remapExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4)}
+	helper := &Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(v4)}
+	if err := helper.IPTables4.RegisterChainPatch("nat", "PREROUTING"); err != nil {
+		t.Fatal(err)
+	}
+	r := helper.PortRemap("DNSOR", 53, 3553, []netlink.Addr{remapAddr("192.0.2.1")})
+	if err := r.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	v4.failNext = true
+	if err := r.Disable(); err == nil || !v4.ChainExists("nat", "MT_DNSOR") {
+		t.Fatalf("expected a failed removal: %v", err)
+	}
+	if err := r.Disable(); err != nil || v4.ChainExists("nat", "MT_DNSOR") || len(v4.GetRules("nat", "PREROUTING")) != 0 {
+		t.Fatalf("the redirect was not removed: %v", err)
+	}
+	commits := v4.commits
+	if err := r.Disable(); err != nil || v4.commits != commits {
+		t.Fatalf("a completed removal was repeated: %v", err)
+	}
+}
+
 func TestDNSRemapRepairsFailedRollbackWhenLANReturns(t *testing.T) {
 	v4 := &remapExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4)}
 	v6 := &remapExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv6)}

@@ -204,12 +204,9 @@ func (r *PortRemap) disable() error {
 	if !r.enabled.Load() {
 		return nil
 	}
-	defer r.enabled.Store(false)
-
-	var errs []error
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
-	return errors.Join(errs...)
+	err := errors.Join(r.deleteIPTablesRules(r.nh.IPTables4), r.deleteIPTablesRules(r.nh.IPTables6))
+	r.enabled.Store(err != nil) // Leave a failed removal for the next call.
+	return err
 }
 
 func (r *PortRemap) Disable() error {

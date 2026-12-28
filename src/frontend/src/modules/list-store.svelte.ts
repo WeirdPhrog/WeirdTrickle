@@ -82,6 +82,7 @@ export abstract class ListStore<T extends ListItem> {
   renderTimeout: number | null = null;
 
   protected forcedItemIds = new Set<string>();
+  protected keptItemIds = new Set<string>();
   protected forcedRuleIdsByItem = new Map<string, Set<string>>();
   #forcedSearchKey = "";
   #debounceTimer: number | null = null;
@@ -144,6 +145,8 @@ export abstract class ListStore<T extends ListItem> {
           clearTimeout(this.#debounceTimer);
           this.#debounceTimer = null;
         }
+
+        this.#resetForcedVisibility(query);
 
         if (!query) {
           this.onSearchCleared();
@@ -271,10 +274,11 @@ export abstract class ListStore<T extends ListItem> {
     }));
   }
 
-  protected resetForcedVisibility(searchKey: string) {
+  #resetForcedVisibility(searchKey: string) {
     if (!this.#forcedSearchKey) return;
     if (this.#forcedSearchKey !== searchKey) {
       this.forcedItemIds.clear();
+      this.keptItemIds.clear();
       this.forcedRuleIdsByItem.clear();
       this.#forcedSearchKey = "";
     }
@@ -283,6 +287,22 @@ export abstract class ListStore<T extends ListItem> {
   forceVisibleGroup(groupId: string) {
     if (!this.normalizedSearch) return;
     this.forcedItemIds.add(groupId);
+    this.#forcedSearchKey = this.normalizedSearch;
+  }
+
+  /**
+   * Called when a name or address of the item gets focus. An edit may stop it
+   * matching the query, and hiding it would cut the typing short. Rules shown
+   * under it stay the same: all of them, or only the matching ones.
+   */
+  keepVisibleWhileEditing(itemIndex: number) {
+    const item = this.data[itemIndex];
+    if (!item || !this.normalizedSearch) return;
+    if (this.visibilityMap.get(itemIndex) === null) {
+      this.forceVisibleGroup(item.id);
+      return;
+    }
+    this.keptItemIds.add(item.id);
     this.#forcedSearchKey = this.normalizedSearch;
   }
 
@@ -299,6 +319,7 @@ export abstract class ListStore<T extends ListItem> {
 
   removeForcedGroup(groupId: string) {
     this.forcedItemIds.delete(groupId);
+    this.keptItemIds.delete(groupId);
     this.forcedRuleIdsByItem.delete(groupId);
   }
 

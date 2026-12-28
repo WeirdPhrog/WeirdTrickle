@@ -22,6 +22,8 @@ start_service() {
         procd_set_param stdout 1
         procd_set_param stderr 1
         procd_set_param respawn
+        # procd kills after 5 seconds by default. The firewall rules would stay.
+        procd_set_param term_timeout 60
 
         procd_close_instance
 }

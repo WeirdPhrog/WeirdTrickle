@@ -1,10 +1,13 @@
 """Exercise the Keenetic init script with a fake process table."""
+import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 
@@ -28,7 +31,7 @@ socat() {
 }
 """
             source = INIT.read_text().replace('magitrickled', 'test_daemon')
-            source = source.replace('-S "$socket"', '-f ready').replace('left=120', 'left=4')
+            source = source.replace('-S "$socket"', '-f ready').replace('left=120', 'left=4').replace('LIMIT=60', 'LIMIT=5')
             script.write_bytes((mock + source).encode())
 
             def action(name, code=0):
@@ -56,6 +59,34 @@ socat() {
             action('restart', 1)
             action('check', 1)
             self.assertEqual((root / 'starts').read_text().splitlines(), ['launch'] * 4)
+
+    def test_restart_survives_a_closed_terminal_and_ctrl_c(self):
+        for sent in [signal.SIGHUP, signal.SIGINT]:
+            with self.subTest(signal=sent.name), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                script = root / 'init.sh'
+                script.write_text("""pidof() { if [ -f alive ]; then echo 42; fi; }
+killall() { touch stopping; }
+test_daemon() { touch alive started; }
+logger() { :; }
+socat() { echo 'HTTP/1.0 200 OK'; }
+sleep() {
+  command sleep 0.05
+  if [ -f release ]; then rm -f alive release; fi
+}
+""" + INIT.read_text().replace('magitrickled', 'test_daemon').replace('-S "$socket"', '-f alive'))
+                (root / 'alive').touch()
+                # Its own process group, as a job of an interactive shell has.
+                process = subprocess.Popen(['sh', str(script), 'restart'], cwd=root, start_new_session=True,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.monotonic() + 5
+                while not (root / 'stopping').exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                os.killpg(process.pid, sent)
+                time.sleep(0.1)
+                (root / 'release').touch()
+                self.assertEqual(process.wait(timeout=6), 0)
+                self.assertTrue((root / 'started').exists())
 
     @unittest.skipUnless(shutil.which('socat') and hasattr(socket, 'AF_UNIX'), 'needs socat and Unix sockets')
     def test_check_contacts_the_local_api(self):

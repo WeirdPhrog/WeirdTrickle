@@ -20,15 +20,25 @@ func (e *commandFailure) Error() string {
 }
 func (e *commandFailure) Unwrap() error { return e.err }
 
+func (e *commandFailure) forbidden() bool {
+	message := strings.ToLower(e.stderr)
+	return strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted")
+}
+
+// mayBeConflict reports whether a failed command could succeed after reading
+// the tables again.
+func mayBeConflict(err error) bool {
+	var failure *commandFailure
+	return errors.As(err, &failure) && !failure.forbidden() && !failure.cannotOpenTable() &&
+		!errors.Is(err, exec.ErrNotFound)
+}
+
 func isLockFailure(err error) bool {
 	var failure *commandFailure
-	if !errors.As(err, &failure) {
+	if !errors.As(err, &failure) || failure.forbidden() {
 		return false
 	}
 	message := strings.ToLower(failure.stderr)
-	if strings.Contains(message, "permission denied") || strings.Contains(message, "operation not permitted") {
-		return false
-	}
 	return strings.Contains(message, "xtables lock") || strings.Contains(message, "xtables-lock") || strings.Contains(message, "resource temporarily unavailable")
 }
 

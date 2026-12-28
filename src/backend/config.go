@@ -34,10 +34,12 @@ func applyIfSet[T any](dst *T, src *T) {
 	}
 }
 
+var errReloadNotReady = errors.New("cannot reload configuration while starting or stopping")
+
 func (a *App) ReloadConfig() error {
 	// SIGHUP must not try to enable new groups before netfilter is ready.
 	if !a.ready.Load() {
-		return errors.New("cannot reload configuration while starting or stopping")
+		return errReloadNotReady
 	}
 	return a.loadConfig(cfgFileLocation)
 }
@@ -194,6 +196,10 @@ func (a *App) loadConfig(filename string) (err error) {
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
+	// A reload can wait above until the service is already removing its rules.
+	if a.enabled.Load() && !a.ready.Load() {
+		return errReloadNotReady
+	}
 	if a.configSnapshot.Load() == nil {
 		a.publishConfigLocked()
 	}

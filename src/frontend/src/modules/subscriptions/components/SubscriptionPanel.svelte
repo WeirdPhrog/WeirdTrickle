@@ -222,6 +222,7 @@
               placeholder={t("subscription name...")}
               class="subscription-name"
               bind:value={subscription.name}
+              onfocus={() => store.keepVisibleWhileEditing(subscription_index)}
             />
             <div class="subscription-url">
               <label class="url-line" for={`subscription-url-${subscription.id}`}>
@@ -236,6 +237,7 @@
                   placeholder="https://example.com/list.txt"
                   aria-label={t("URL")}
                   title={subscription.url}
+                  onfocus={() => store.keepVisibleWhileEditing(subscription_index)}
                   onblur={() => store.normalizeSubscriptionUrl(subscription_index)}
                 />
               </label>
