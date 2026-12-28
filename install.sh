@@ -86,12 +86,16 @@ program_is_intact() {
 }
 
 check_space() {
+    tar -xzOf "$mt_tmp/$package" ./data.tar.gz | tar -tvzf - > "$mt_tmp/files" || die 'Cannot read the package. Nothing installed.'
+    needed=$(awk '{ size += $3 + 4096 } END { print int(size / 1024) }' "$mt_tmp/files") || needed=
+    available=$(df -Pk /opt) || available=
+    available=$(printf '%s\n' "$available" | awk 'NR == 2 { print $4 }')
+    case "$needed:$available" in
+        :*|*:|*[!0-9:]*) die 'Cannot determine the free space in /opt or the package size. Nothing installed.' ;;
+    esac
     # opkg copies the config, and so does the backup.
-    needed=$(tar -xzOf "$mt_tmp/$package" ./data.tar.gz | gzip -dc | wc -c)
-    [ ! -f "$config" ] || needed=$((needed + 2 * $(wc -c < "$config")))
-    needed=$((needed / 1024 + 1))
-    available=$(df -Pk /opt | awk 'NR == 2 { print $4 }')
-    [ -z "$available" ] || [ "$available" -gt "$needed" ] ||
+    [ ! -f "$mt_tmp/config.yaml" ] || needed=$((needed + 2 * $(wc -c < "$mt_tmp/config.yaml") / 1024))
+    [ "$available" -gt "$needed" ] ||
         die "Not enough free space in /opt: $needed KB needed, $available KB available. Nothing installed."
 }
 
@@ -154,6 +158,9 @@ main() {
     mt_tmp=$(mktemp -d /tmp/magitrickle-update.XXXXXX)
     mt_locked=false
     mt_backup_pending=
+    # Exists from the start of an installation until its result is verified.
+    mt_unfinished=/opt/var/backups/magitrickle/.unfinished
+    config=/opt/var/lib/magitrickle/config.yaml
     trap 'if [ -n "$mt_backup_pending" ]; then rm -f "$mt_backup_pending" || :; fi; rm -rf "$mt_tmp"; if [ "$mt_locked" = true ]; then rmdir /tmp/magitrickle-update.lock; fi' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -210,8 +217,10 @@ main() {
     rm -f "$mt_backup_pending"
     rotate_backups
     repairing=false
-    # A missing or empty file means a damaged package. Reinstalling restores it.
+    # Reinstall after an interrupted or unverified installation, even if opkg
+    # still has this version: its files may be cut or belong to another one.
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
+        [ ! -e "$mt_unfinished" ] && [ ! -s "$config-opkg.backup" ] &&
         [ -s /opt/bin/magitrickled ] && [ -s /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
         # The previous update may have failed to restore the hold.
@@ -244,8 +253,14 @@ main() {
     printf '%s  %s\n' "$checksum" "$package" > "$mt_tmp/checksum"
     (cd "$mt_tmp" && sha256sum -c checksum) || die 'Package checksum mismatch; nothing installed.'
     extract_program
-    if [ "$repairing" = true ] && program_is_intact; then
-        die 'The service did not start, although the program is intact. Check the router log.'
+    if [ "$installed" = "$version-1" ]; then
+        program_state=0
+        program_is_intact || program_state=$?
+        if [ "$program_state" = 2 ]; then
+            die 'Cannot read the installed program. Check the storage of /opt. Nothing installed.'
+        elif [ "$program_state" = 0 ] && [ "$repairing" = true ]; then
+            die 'The service did not start, although the program is intact. Check the router log.'
+        fi
     fi
 
     mkdir -p /opt/etc/opkg
@@ -255,7 +270,6 @@ main() {
     "$opkg" update || printf 'Some package lists were not refreshed; continuing with the available ones.\n' >&2
 
     # Capture edits made while opkg was refreshing its package indexes.
-    config=/opt/var/lib/magitrickle/config.yaml
     recover_config
     if [ -f "$config" ]; then
         cp -p "$config" "$mt_tmp/config.yaml"
@@ -276,13 +290,15 @@ main() {
         mv "$mt_backup_pending" "$backup"
         mt_backup_pending=
         rotate_backups "$backup"
-        # A power loss while opkg replaces the files must not take the archive too.
-        sync
         printf 'Configuration backup: %s\n' "$backup"
     fi
     if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
         die 'Configuration changed during the update. Please retry. Nothing installed.'
     fi
+    mkdir -p "${mt_unfinished%/*}"
+    : > "$mt_unfinished"
+    # A power loss while opkg replaces the files must not take the backup too.
+    sync
     set -- --force-downgrade
     # opkg otherwise skips a different package with the same name and version.
     if [ "$installed" = "$version-1" ]; then set -- "$@" --force-reinstall; fi
@@ -308,11 +324,13 @@ main() {
     # packed after all other files except the config.
     program_is_intact || case "$?" in
         1)
-            # Without the program, the next run reinstalls the package.
+            # It is useless and takes up the space needed for the next attempt.
             rm -f /opt/bin/magitrickled
             die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.' ;;
-        *) die 'Cannot read the installed program, so the service was not restarted. Check the storage of /opt, then run: /opt/etc/init.d/S99magitrickle restart' ;;
+        *) die 'Cannot read the installed program. The service was not restarted. Before rebooting, check the storage of /opt and run the same command again.' ;;
     esac
+    sync
+    rm -f "$mt_unfinished"
     trap 'exit 130' INT
     /opt/etc/init.d/S99magitrickle restart
     sleep 2

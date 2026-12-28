@@ -424,7 +424,7 @@ class InstallerTests(unittest.TestCase):
         old = self.seed_backups(2)
         self.env['FAKE_PARTIAL_INSTALL_FAIL'] = '1'
         self.run_installer(success=False)
-        archives = set(old[0].parent.iterdir())
+        archives = set(old[0].parent.glob('*.tar.gz'))
         self.assertEqual(len(archives), 2)
         self.assertIn(old[1], archives)
         current = next(path for path in archives if path != old[1])
@@ -544,13 +544,33 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('S99magitrickle stop', calls)
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
 
-    def test_unreadable_program_is_not_deleted(self):
-        self.existing_config()
-        self.executable(self.opt / 'bin/sha256sum', f'#!/bin/sh\n! grep -q force-downgrade "{self.root}/calls" || exit 1\n'
-                                                    f'exec {shutil.which("sha256sum")} "$@"\n')
+    def test_unverified_installation_is_repeated(self):
+        config = self.existing_config()
+        before = config.read_bytes()
+        self.executable(self.opt / 'bin/sha256sum', '#!/bin/sh\nif [ -n "$FAKE_READ_FAIL" ] && grep -q force-downgrade '
+                                                    f'"{self.root}/calls"; then exit 1; fi\nexec {shutil.which("sha256sum")} "$@"\n')
+        self.env.update(FAKE_DISK_FULL='1', FAKE_READ_FAIL='1')
         self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
         self.assertIn('Cannot read the installed program', self.last_result.stderr)
+        # The reading error says nothing about the program, so it stays.
+        self.assertEqual((self.opt / 'bin/magitrickled').read_bytes(), FAKE.encode()[:100])
+
+        # The old service still runs, but this must not hide the cut program.
+        del self.env['FAKE_DISK_FULL'], self.env['FAKE_READ_FAIL']
+        self.assertIn('opkg --force-downgrade --force-reinstall install', self.run_installer())
         self.assertEqual((self.opt / 'bin/magitrickled').read_bytes(), FAKE.encode())
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+        (self.root / 'calls').unlink()
+        self.assertNotIn('opkg --force-downgrade', self.run_installer())
+
+    def test_unreadable_program_is_not_reinstalled(self):
+        self.existing_config(self.version + '-1')
+        program = self.opt / 'bin/magitrickled'
+        program.unlink()
+        program.mkdir()  # Reading it fails even for root.
+        self.env.update(FAKE_CHECK='1', FAKE_START_FAIL='1')
+        self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
+        self.assertIn('Cannot read the installed program', self.last_result.stderr)
 
     def test_failed_reinstall_keeps_the_service_and_registration(self):
         config = self.existing_config(self.version + '-1')
@@ -579,6 +599,16 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual('opkg flag ok' in self.run_installer(success=success), success)
                 self.assertEqual('Not enough free space' in self.last_result.stderr, not success)
                 self.assertEqual((self.opt / 'var/backups/magitrickle').exists(), success)
+
+    def test_unknown_space_or_size_stops_before_any_changes(self):
+        self.existing_config()
+        for name, source in [('df', 'exit 1'), ('tar', f'case "$1" in -t*) exit 1 ;; esac\nexec {shutil.which("tar")} "$@"')]:
+            with self.subTest(failing=name):
+                self.executable(self.opt / 'bin' / name, f'#!/bin/sh\n{source}\n')
+                self.assertNotIn('opkg flag', self.run_installer(success=False))
+                self.assertIn('Nothing installed', self.last_result.stderr)
+                self.assertFalse((self.opt / 'var/backups/magitrickle').exists())
+                (self.opt / 'bin' / name).unlink()
 
     def test_cut_program_is_reinstalled_when_the_service_does_not_start(self):
         self.existing_config(self.version + '-1')
@@ -612,6 +642,20 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual((self.root / 'checked').read_bytes(), before)
                 self.assertEqual((self.root / 'started_with').read_bytes(), before)
                 self.assertFalse(saved.exists())
+
+    def test_config_is_recovered_when_opkg_still_has_the_requested_version(self):
+        config = self.existing_config(self.version + '-1')
+        before = config.read_bytes()
+        config.with_name('config.yaml-opkg.backup').write_bytes(before)
+        config.write_bytes(TEMPLATE)
+        for check in ['0', '1']:  # The service runs or has stopped.
+            with self.subTest(check=check):
+                self.env['FAKE_CHECK'] = check
+                self.assertIn('opkg --force-downgrade --force-reinstall install', self.run_installer())
+                self.assertEqual((self.root / 'started_with').read_bytes(), before)
+                (self.root / 'started_with').unlink()
+                config.with_name('config.yaml-opkg.backup').write_bytes(before)
+                config.write_bytes(TEMPLATE)
 
     def test_partial_opkg_backup_is_ignored(self):
         config = self.existing_config()
