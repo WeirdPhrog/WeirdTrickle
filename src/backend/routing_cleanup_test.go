@@ -8,10 +8,13 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"magitrickle/models"
+	"magitrickle/utils/intID"
 	"magitrickle/utils/iptables"
 	"magitrickle/utils/netfilterTools"
 
@@ -187,4 +190,32 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 			t.Fatalf("family %d retained owned chains", f.Proto())
 		}
 	}
+}
+
+// Only the cancellation itself is expected during a stop. A firewall error at
+// that moment must still reach the log.
+func TestRoutingErrorDuringStopIsLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		output := captureLog(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		firewall := &shutdownFirewall{
+			FakeIPTables:  iptables.NewFakeIPTables(iptables.ProtocolIPv4),
+			busyUntil:     time.Now().Add(time.Hour),
+			onGroupChange: cancel,
+		}
+		a := &App{
+			nfHelper: &netfilterTools.Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(firewall)},
+			// Without an interface only the order of the rule sets is committed.
+			subscriptions:     []*models.Subscription{{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 86400}},
+			subscriptionFetch: func(context.Context, string, string) (string, error) { return "new.example", nil },
+			configLoadErr:     errors.New("test: skip writing configuration"),
+		}
+		a.enabled.Store(true)
+		a.StartSubscriptionAutoUpdate(ctx)
+		for _, want := range []string{"failed to sync subscriptions", "failed to rollback subscription sync"} {
+			if !strings.Contains(output.String(), want) {
+				t.Errorf("%q is missing in the log: %s", want, output)
+			}
+		}
+	})
 }

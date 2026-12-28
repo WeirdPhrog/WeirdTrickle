@@ -197,6 +197,50 @@ func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.
 	}
 }
 
+// Stopping the service cancels an update. The log must not report it as an
+// error, and the lists fetched so far must not reach rules that are about to be
+// removed, or the config.
+func TestStoppedSyncIsNotAFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last func(context.Context) (string, error)
+	}{
+		{"during the last download", func(ctx context.Context) (string, error) { return "", ctx.Err() }},
+		{"after the last download", func(context.Context) (string, error) { return "new.example", nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := captureLog(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			first := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 86400}
+			second := &models.Subscription{ID: intID.ID{2}, Enable: true, URL: "https://two.test", Interval: 86400}
+			a := &App{
+				config:        constant.DefaultAppConfig,
+				subscriptions: []*models.Subscription{first, second},
+				subscriptionFetch: func(ctx context.Context, url, _ string) (string, error) {
+					if url == second.URL {
+						cancel()
+						return tc.last(ctx)
+					}
+					return "new.example", nil
+				},
+				configLoadErr: errors.New("test: skip writing configuration"),
+			}
+			a.StartSubscriptionAutoUpdate(ctx)
+			if output.Len() != 0 {
+				t.Errorf("logged a cancelled update: %s", output)
+			}
+			for _, sub := range a.subscriptions {
+				if len(sub.Rules) != 0 || sub.LastCheck != 0 || sub.LastUpdate != 0 {
+					t.Errorf("a cancelled update changed the subscription: %+v", sub)
+				}
+			}
+			if a.subscriptionSavePending.Load() || len(a.subscriptionRetries) != 0 {
+				t.Errorf("a cancelled update left work: save=%t, %v", a.subscriptionSavePending.Load(), a.subscriptionRetries)
+			}
+		})
+	}
+}
+
 func TestSubscriptionBackoffIsBoundedAndDoesNotDelayChangedURL(t *testing.T) {
 	a := &App{}
 	id := intID.ID{1}
@@ -227,7 +271,7 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{
 		{ID: id, URL: server.URL, Enable: true, Interval: 60, Rules: oldRules},
 		{ID: id, URL: server.URL, Enable: true, Interval: 0, Rules: oldRules},
-	}}
+	}, configLoadErr: errors.New("test: skip writing configuration")}
 	now := time.Unix(1800000000, 0)
 	for _, offset := range []time.Duration{0, 75 * time.Second} {
 		if _, err := a.SyncDueSubscriptions(now.Add(offset)); err == nil {
@@ -255,6 +299,40 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	}
 	if requests.Load() != 4 || len(a.subscriptionRetries) != 0 || a.subscriptions[0].Rules[0].Rule != "new.example" {
 		t.Fatal("manual recovery did not bypass and reset the apply backoff")
+	}
+}
+
+// A rolled back update has nothing to save. Writing anyway would wear the flash
+// and store edits that another request made with save=false.
+func TestFailedFirstRefreshDoesNotSaveConfig(t *testing.T) {
+	// Duplicate runtime IDs make applying the rules fail.
+	sub := func(interval uint32) *models.Subscription {
+		return &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: interval}
+	}
+	a := &App{
+		config:            constant.DefaultAppConfig,
+		subscriptions:     []*models.Subscription{sub(86400), sub(0)},
+		subscriptionFetch: func(context.Context, string, string) (string, error) { return "new.example", nil },
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	now := time.Unix(1800000000, 0)
+	if _, err := a.syncDueSubscriptionsTo(t.Context(), now, filename); err == nil {
+		t.Fatal("expected an apply failure")
+	}
+	if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) || a.subscriptionSavePending.Load() {
+		t.Fatalf("a rolled back update was saved: %v, pending=%t", err, a.subscriptionSavePending.Load())
+	}
+	// The next attempt succeeds and must be saved.
+	a.subscriptions = a.subscriptions[:1]
+	if _, err := a.syncDueSubscriptionsTo(t.Context(), now.Add(time.Hour), filename); err != nil {
+		t.Fatal(err)
+	}
+	loaded := &App{config: constant.DefaultAppConfig}
+	if err := loaded.loadConfig(filename); err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.subscriptions[0]; got.LastUpdate == 0 || len(got.Rules) != 1 {
+		t.Fatalf("saved subscription: %+v", got)
 	}
 }
 

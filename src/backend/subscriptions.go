@@ -99,9 +99,14 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		return
 	}
 
-	if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil {
-		log.Error().Err(err).Msg("failed to sync subscriptions")
+	refresh := func() {
+		// Stopping the service cancels the update, which is not a failure. A
+		// joined error may also hold a routing failure, so do not use errors.Is.
+		if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && err != ctx.Err() {
+			log.Error().Err(err).Msg("failed to sync subscriptions")
+		}
 	}
+	refresh()
 
 	ticker := time.NewTicker(subscriptionAutoUpdateTick)
 	defer ticker.Stop()
@@ -111,9 +116,7 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil {
-				log.Error().Err(err).Msg("failed to sync subscriptions")
-			}
+			refresh()
 		}
 	}
 }
@@ -270,6 +273,8 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 		if err != nil {
 			if ctx.Err() == nil {
 				a.subscriptionFailed(item.id, item.url, now.Add(time.Since(started)))
+			} else if errors.Is(err, context.Canceled) {
+				return false, ctx.Err()
 			}
 			log.Error().Err(err).Str("subscription", item.id.String()).Msg("failed to fetch subscription")
 			continue
@@ -303,9 +308,16 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 	}
 
 	a.stateMu.Lock()
+	// The service may have been stopped since the last download. Its rules are
+	// about to be removed, so leave them and the saved lists as they are.
+	if err := ctx.Err(); err != nil {
+		a.stateMu.Unlock()
+		return false, err
+	}
 
 	var rollback []rollbackEntry
 	anyChanged := false
+	firstCheck := false
 
 	for _, p := range plans {
 		sub := findSubscriptionByID(a.subscriptions, p.id)
@@ -322,7 +334,7 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 		sub.LastCheck = nowSeconds
 		if sub.LastUpdate == 0 {
 			sub.LastUpdate = nowSeconds
-			a.subscriptionSavePending.Store(true)
+			firstCheck = true
 		}
 		if p.changed {
 			sub.Rules = p.refreshed
@@ -334,6 +346,9 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 	if !anyChanged {
 		for _, p := range plans {
 			delete(a.subscriptionRetries, p.id)
+		}
+		if firstCheck {
+			a.subscriptionSavePending.Store(true)
 		}
 		a.stateMu.Unlock()
 		return false, nil
