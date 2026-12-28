@@ -26,7 +26,7 @@ func guardHelper(t *testing.T, executable iptables.Executable, addresses *[]net.
 		must(t, ipt.RegisterChainPatch(table, chain))
 	}
 	must(t, nh.InitRouting())
-	nh.InitEgressGuard()
+	must(t, nh.InitEgressGuard())
 	return nh
 }
 
@@ -134,7 +134,7 @@ func TestEgressGuardRefreshRecoversFromPartialFailure(t *testing.T) {
 		must(t, ipt.RegisterChainPatch("mangle", "PREROUTING"))
 	}
 	must(t, nh.InitRouting())
-	nh.InitEgressGuard()
+	must(t, nh.InitEgressGuard())
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
 		must(t, nh.guardLink(ipt, "mt_a", guardedLink{"nwg0", 101}))
 		must(t, ipt.Commit())
@@ -167,15 +167,19 @@ func TestEgressGuardRefreshRecoversFromPartialFailure(t *testing.T) {
 	}
 }
 
-// noRawOut rejects the table, or only rules in it, as an incomplete kernel would.
+// noRawOut has no such table, or rejects our rules in it, as an incomplete
+// kernel would.
 type noRawOut struct {
 	*iptables.FakeIPTables
 	rulesOnly bool
 }
 
 func (f noRawOut) Restore(data []byte) error {
-	if bytes.Contains(data, []byte("*raw_out")) && (!f.rulesOnly || bytes.Contains(data, []byte("-A POSTROUTING ! -o lo"))) {
-		return errors.New("can't initialize iptables table `raw_out'")
+	if bytes.Contains(data, []byte("*raw_out")) && !f.rulesOnly {
+		return iptables.FakeTableError("raw_out")
+	}
+	if bytes.Contains(data, []byte("-A POSTROUTING ! -o lo")) {
+		return errors.New("no chain/target/match by that name")
 	}
 	return f.FakeIPTables.Restore(data)
 }
@@ -183,8 +187,20 @@ func (f noRawOut) Restore(data []byte) error {
 func TestRoutingWorksWithoutEgressGuard(t *testing.T) {
 	for _, rulesOnly := range []bool{false, true} {
 		fake := noRawOut{iptables.NewFakeIPTables(iptables.ProtocolIPv4), rulesOnly}
-		addresses := ipNets(t, "192.168.1.1/24")
-		nh := guardHelper(t, fake, &addresses)
+		nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_", IPTables4: iptables.NewIPTables(fake)}
+		nh.guard = egressGuard{table: "raw_out", listAddrs: func() ([]net.Addr, error) { return ipNets(t, "192.168.1.1/24"), nil }}
+		for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
+			must(t, nh.IPTables4.RegisterChainPatch(table, chain))
+		}
+		must(t, nh.InitRouting())
+		// A missing table is final. Anything else might pass, but not forever.
+		attempts := 1
+		for nh.InitEgressGuard() != nil {
+			attempts++
+		}
+		if want := map[bool]int{false: 1, true: maxGuardFailures}[rulesOnly]; attempts != want {
+			t.Fatalf("rulesOnly=%t: gave up after %d attempts, want %d", rulesOnly, attempts, want)
+		}
 		link := nh.IPSetToLink("a", "nwg0", nh.IPSet("a"), false)
 		link.mark = 101
 		must(t, link.insertIPTablesRules(nh.IPTables4))
@@ -192,8 +208,62 @@ func TestRoutingWorksWithoutEgressGuard(t *testing.T) {
 		if len(fake.GetRules("mangle", "MT_GROUPS")) != 1 || fake.ChainExists("raw_out", "MT_GUARD") {
 			t.Fatalf("rulesOnly=%t: routing depends on the guard", rulesOnly)
 		}
-		if outdated, err := nh.EgressGuardOutdated(); err != nil || outdated {
-			t.Fatalf("inactive guard: outdated=%t, %v", outdated, err)
+		if outdated, err := nh.EgressGuardOutdated(); err != nil || outdated || nh.EgressGuardPending() {
+			t.Fatalf("inactive guard: outdated=%t, %v, pending=%t", outdated, err, nh.EgressGuardPending())
 		}
+	}
+}
+
+// A failure at startup must not leave a family unguarded until the restart. By
+// the next attempt, rule sets are enabled and the addresses may have changed.
+func TestEgressGuardInitRecoversFromTemporaryFailures(t *testing.T) {
+	var listErr error
+	fail := false
+	v4, v6 := iptables.NewFakeIPTables(iptables.ProtocolIPv4), iptables.NewFakeIPTables(iptables.ProtocolIPv6)
+	nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_",
+		IPTables4: iptables.NewIPTables(&failingRestore{v4, func() bool { return fail }}),
+		IPTables6: iptables.NewIPTables(v6)}
+	addresses := ipNets(t, "192.0.2.1/24", "2001:db8::1/64")
+	nh.guard = egressGuard{table: "raw_out", listAddrs: func() ([]net.Addr, error) { return addresses, listErr }}
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		must(t, ipt.RegisterChainPatch("mangle", "PREROUTING"))
+	}
+	must(t, nh.InitRouting())
+
+	attempt := func(wantErr, guarded4, guarded6 bool) {
+		t.Helper()
+		if err := nh.InitEgressGuard(); (err != nil) != wantErr || nh.EgressGuardPending() != wantErr {
+			t.Fatalf("got %v, pending=%t", err, nh.EgressGuardPending())
+		}
+		for fake, want := range map[*iptables.FakeIPTables]bool{v4: guarded4, v6: guarded6} {
+			if got := len(fake.GetRules("raw_out", "POSTROUTING")) == 1; got != want {
+				t.Fatalf("family %d: guarded=%t, want %t", fake.Proto(), got, want)
+			}
+		}
+	}
+	listErr = errors.New("netlink: no buffer space")
+	attempt(true, false, false)
+	listErr, fail = nil, true
+	attempt(true, false, true)
+
+	fail = false
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		must(t, nh.guardLink(ipt, "mt_a", guardedLink{"nwg0", 101}))
+		must(t, ipt.Commit())
+	}
+	addresses = ipNets(t, "192.0.2.2/24", "2001:db8::2/64")
+	attempt(false, true, true)
+	for want, fake := range map[string]*iptables.FakeIPTables{"192.0.2.2": v4, "2001:db8::1": v6} {
+		if rules := fake.GetRules("raw_out", "MT_BLOCK"); len(rules) != 2 || rules[0][3] != want {
+			t.Fatalf("family %d: %v, want %s", fake.Proto(), rules, want)
+		}
+	}
+	// Enabling IPv4 must not hide that the IPv6 rules are now outdated.
+	if outdated, err := nh.EgressGuardOutdated(); err != nil || !outdated {
+		t.Fatalf("outdated=%t, %v", outdated, err)
+	}
+	must(t, nh.RefreshEgressGuard())
+	if rules := v6.GetRules("raw_out", "MT_BLOCK"); rules[0][3] != "2001:db8::2" {
+		t.Fatalf("IPv6 kept the old address: %v", rules)
 	}
 }

@@ -3,6 +3,7 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/netip"
@@ -27,49 +28,84 @@ type egressGuard struct {
 	listAddrs func() ([]net.Addr, error)
 
 	repairPending bool // a failed refresh left the kernel state unknown
+
+	settled  [2]bool // enabled or given up, by iptables.Protocol
+	failures [2]int
 }
+
+// Some failures never pass, such as a match the kernel lacks. Do not keep
+// rewriting the firewall and logging errors because of them.
+const maxGuardFailures = 10
 
 type guardedLink struct {
 	iface string
 	mark  uint32
 }
 
-// InitEgressGuard enables the guard for every family that has the table.
-// Routing works without it, so a failure is only reported. Call once after
-// InitRouting, before enabling any rule sets.
-func (nh *Helper) InitEgressGuard() {
-	if nh.guard.table == "" {
-		return
-	}
+// EgressGuardPending reports whether InitEgressGuard should be called again.
+func (nh *Helper) EgressGuardPending() bool {
 	nh.mu.Lock()
 	defer nh.mu.Unlock()
+	return nh.guardPendingLocked(nh.IPTables4) || nh.guardPendingLocked(nh.IPTables6)
+}
+
+func (nh *Helper) guardPendingLocked(ipt *iptables.IPTables) bool {
+	return nh.guard.table != "" && ipt != nil && !nh.guard.settled[ipt.Proto()]
+}
+
+// InitEgressGuard enables the guard for every family that has the table.
+// Routing works without it, so a missing table is only logged. An error means
+// that a family is still unguarded and the call is worth repeating. Call after
+// InitRouting. A commit includes every table, so no other firewall change may
+// be in progress.
+func (nh *Helper) InitEgressGuard() error {
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
+	if !nh.guardPendingLocked(nh.IPTables4) && !nh.guardPendingLocked(nh.IPTables6) {
+		return nil
+	}
 	addresses, err := nh.guard.routerAddresses()
 	if err != nil {
-		log.Warn().Err(err).Msg("egress guard is disabled")
-		return
+		return fmt.Errorf("failed to enable egress guard: %w", err)
 	}
-	nh.guard.addresses = addresses
+	var errs []error
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
-		if ipt == nil {
+		if !nh.guardPendingLocked(ipt) {
 			continue
 		}
-		family := "IPv4"
-		if ipt.Proto() == iptables.ProtocolIPv6 {
+		proto, family := ipt.Proto(), "IPv4"
+		if proto == iptables.ProtocolIPv6 {
 			family = "IPv6"
 		}
-		if err := nh.initGuardLocked(ipt); err != nil {
+		// The other family may be active with older addresses. Leave those for
+		// EgressGuardOutdated to notice.
+		nh.guard.addresses[proto] = addresses[proto]
+		err := nh.initGuardLocked(ipt)
+		if err == nil {
+			nh.guard.settled[proto] = true
+			log.Info().Str("family", family).Str("table", nh.guard.table).Msg("egress guard is enabled")
+			continue
+		}
+		nh.guard.failures[proto]++
+		if errors.Is(err, iptables.ErrUnavailable) || nh.guard.failures[proto] >= maxGuardFailures {
+			nh.guard.settled[proto] = true
 			log.Warn().Err(err).Str("family", family).Msg("egress guard is disabled")
 			continue
 		}
-		log.Info().Str("family", family).Str("table", nh.guard.table).Msg("egress guard is enabled")
+		errs = append(errs, fmt.Errorf("failed to enable %s egress guard: %w", family, err))
 	}
+	return errors.Join(errs...)
 }
 
 func (nh *Helper) initGuardLocked(ipt *iptables.IPTables) error {
 	table := nh.guard.table
 	if err := ipt.Probe(table); err != nil {
-		if !loadGuardModule(ipt.Proto()) {
+		switch loadErr := loadGuardModule(ipt.Proto()); {
+		case errors.Is(loadErr, fs.ErrNotExist):
 			return err
+		case loadErr != nil:
+			// The table may be missing only because of this failure.
+			return fmt.Errorf("%v; failed to load its module: %w", err, loadErr)
 		}
 		if err := ipt.Probe(table); err != nil {
 			return err

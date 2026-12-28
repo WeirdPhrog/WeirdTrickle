@@ -164,10 +164,19 @@ func (a *App) refreshEgressGuard() error {
 	return a.nfHelper.RefreshEgressGuard()
 }
 
+func (a *App) enableEgressGuard() error {
+	if a.nfHelper == nil || !a.nfHelper.EgressGuardPending() {
+		return nil
+	}
+	a.stateMu.Lock() // See refreshDNSRemap.
+	defer a.stateMu.Unlock()
+	return a.nfHelper.InitEgressGuard()
+}
+
 // A nil batch reconciles everything after reconnect and once a minute.
 // DHCP may install its gateway after the last address notification.
 func (a *App) resyncNetworkState() error {
-	return a.applyNetworkChanges(nil)
+	return errors.Join(a.reapplyFirewall(), a.enableEgressGuard(), a.applyNetworkChanges(nil))
 }
 
 func (a *App) applyNetworkChanges(changes networkChanges) error {

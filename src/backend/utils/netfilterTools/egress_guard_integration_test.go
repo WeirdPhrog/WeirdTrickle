@@ -88,7 +88,7 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 	}
 	check(nh.InitRouting())
 	defer nh.CleanIPTables()
-	nh.InitEgressGuard()
+	check(nh.InitEgressGuard())
 	if nh.guard.active != [2]bool{true, true} {
 		t.Fatalf("guard is not active: %v", nh.guard.active)
 	}

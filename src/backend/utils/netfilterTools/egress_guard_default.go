@@ -2,8 +2,12 @@
 
 package netfilterTools
 
-import "magitrickle/utils/iptables"
+import (
+	"io/fs"
+
+	"magitrickle/utils/iptables"
+)
 
 const egressGuardTable = ""
 
-func loadGuardModule(iptables.Protocol) bool { return false }
+func loadGuardModule(iptables.Protocol) error { return fs.ErrNotExist }
