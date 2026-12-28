@@ -356,6 +356,42 @@ test.describe("Subscriptions", () => {
     await expect(panel.locator(".subscription-rule")).toContainText("a1b2c3d4.example.com");
   });
 
+  test("blocks keyboard edits until the save completes", async ({ page }) => {
+    await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://old.example/list.txt", "Original name"),
+    ]);
+    let release = () => {};
+    const syncStarted = new Promise<void>((started) => {
+      const gate = new Promise<void>((open) => (release = open));
+      void page.route("**/subscriptions/*/sync", async (route) => {
+        started();
+        await gate;
+        await route.fallback();
+      });
+    });
+    const url = page.locator(".subscription-url-input");
+    const name = page.locator(".subscription-panel").getByRole("textbox").first();
+    await expect(name).toHaveValue("Original name");
+    await url.fill("https://new.example/list.txt");
+    await url.press("Control+s");
+    await syncStarted;
+
+    // The overlay stops the mouse. Look for the field with the keyboard.
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press("Tab");
+      if (await name.evaluate((input) => input === document.activeElement)) break;
+    }
+    await page.keyboard.type("Lost edit");
+    await expect(name).toHaveValue("Original name");
+    await expect(url).toHaveValue("https://new.example/list.txt");
+
+    release();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(url).toBeFocused();
+    await name.fill("New name");
+    await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  });
+
   test("does not download unchanged sources when saving", async ({ page }) => {
     const state = await setupSubscriptions(page, [
       makeSubscription("a1b2c3d4", "https://one.example/list.txt"),
