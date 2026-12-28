@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,6 +74,29 @@ func TestSyslogGetsWarningsAndErrorsOnly(t *testing.T) {
 func TestSyslogSendsAfterAStall(t *testing.T) {
 	path, conn := listenSyslog(t)
 	newSyslogWriter(path).send(time.Now().Add(-2*syslogTimeout), syslogWarning, "WRN late line")
+	if line := readSyslog(t, conn); !strings.HasSuffix(line, ": WRN late line\n") {
+		t.Fatalf("line: %q", line)
+	}
+}
+
+type stalledConn struct {
+	net.Conn
+	stalls int
+}
+
+func (c *stalledConn) Write(p []byte) (int, error) {
+	if c.stalls > 0 {
+		c.stalls--
+		return 0, os.ErrDeadlineExceeded
+	}
+	return c.Conn.Write(p)
+}
+
+func TestSyslogSendsAfterAStallDuringTheSend(t *testing.T) {
+	path, conn := listenSyslog(t)
+	writer := newSyslogWriter(path)
+	writer.conn = &stalledConn{Conn: dialSyslog(path), stalls: 1}
+	writer.send(time.Now(), syslogWarning, "WRN late line")
 	if line := readSyslog(t, conn); !strings.HasSuffix(line, ": WRN late line\n") {
 		t.Fatalf("line: %q", line)
 	}

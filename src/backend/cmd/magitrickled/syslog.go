@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -106,17 +107,30 @@ func (s *syslogWriter) send(now time.Time, severity int, message string) {
 			return
 		}
 	}
-	line := fmt.Sprintf("<%d>%s %s[%d]: %s\n", syslogDaemon|severity, now.Format(time.Stamp), syslogTag, os.Getpid(), message)
-	_ = s.conn.SetWriteDeadline(time.Now().Add(syslogTimeout)) // now may be long past
-	if _, err := s.conn.Write([]byte(line)); err != nil {
+	line := fmt.Appendf(nil, "<%d>%s %s[%d]: %s\n", syslogDaemon|severity, now.Format(time.Stamp), syslogTag, os.Getpid(), message)
+	var err error
+	// The first deadline can also pass because this process stalled: then the
+	// line was not even tried. Give the log daemon a second chance.
+	for range 2 {
+		var n int
+		_ = s.conn.SetWriteDeadline(time.Now().Add(syslogTimeout)) // now may be long past
+		n, err = s.conn.Write(line)
+		line = line[n:]
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+	}
+	if err != nil {
 		_ = s.conn.Close()
 		s.conn, s.pausedUntil = nil, now.Add(syslogRetry)
 	}
 }
 
+// Connecting to a local socket never waits, so a timeout could only hit a stall
+// of this process.
 func dialSyslog(path string) net.Conn {
 	for _, network := range []string{"unixgram", "unix"} {
-		if conn, err := net.DialTimeout(network, path, syslogTimeout); err == nil {
+		if conn, err := net.Dial(network, path); err == nil {
 			return conn
 		}
 	}
