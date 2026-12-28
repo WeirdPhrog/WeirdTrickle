@@ -270,16 +270,17 @@ func (a *App) cleanupRouting(stopDNS func()) {
 		}
 		stopDNS()
 	}()
-	// A running reload must neither add rules from here on nor use up the
-	// shared retry budget.
-	a.stateMu.Lock()
+	// Wait for a running reload: it must neither add rules from here on nor use
+	// up the shared retry budget. Answers for routed domains need the same lock,
+	// so do not block its readers or hold it while waiting for the firewall.
+	a.stateMu.RLock()
 	iptables.CleanupRetries(a.nfHelper.IPTables4, a.nfHelper.IPTables6)
+	a.stateMu.RUnlock()
 	var err error
 	if a.dnsOverrider != nil {
 		// Unlink port 53 before group removal can exhaust the budget.
 		err = a.dnsOverrider.Disable()
 	}
-	a.stateMu.Unlock()
 	if err == nil {
 		stopDNS() // Otherwise keep answering until the last attempt above.
 	}
