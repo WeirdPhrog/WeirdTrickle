@@ -25,6 +25,8 @@ type egressGuard struct {
 	links     map[string]guardedLink
 	addresses [2][]string // the router's own
 	listAddrs func() ([]net.Addr, error)
+
+	repairPending bool // a failed refresh left the kernel state unknown
 }
 
 type guardedLink struct {
@@ -159,7 +161,8 @@ func (nh *Helper) stageGuardLocked(ipt *iptables.IPTables) error {
 	return nil
 }
 
-// EgressGuardOutdated reports whether the router's addresses changed.
+// EgressGuardOutdated reports whether the router's addresses changed or the
+// last refresh failed.
 func (nh *Helper) EgressGuardOutdated() (bool, error) {
 	nh.mu.Lock()
 	defer nh.mu.Unlock()
@@ -170,6 +173,9 @@ func (nh *Helper) EgressGuardOutdated() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if nh.guard.repairPending {
+		return true, nil
+	}
 	for family, active := range nh.guard.active {
 		if active && !slices.Equal(addresses[family], nh.guard.addresses[family]) {
 			return true, nil
@@ -179,7 +185,9 @@ func (nh *Helper) EgressGuardOutdated() (bool, error) {
 }
 
 // RefreshEgressGuard applies the current router addresses. A commit includes
-// every table, so no other firewall change may be in progress.
+// every table, so no other firewall change may be in progress. If one family
+// fails, the other may already have the new rules. Both are then committed
+// again, even if the addresses have changed back in the meantime.
 func (nh *Helper) RefreshEgressGuard() error {
 	nh.mu.Lock()
 	defer nh.mu.Unlock()
@@ -187,8 +195,8 @@ func (nh *Helper) RefreshEgressGuard() error {
 	if err != nil {
 		return err
 	}
-	previous := nh.guard.addresses
-	nh.guard.addresses = addresses
+	nh.guard.addresses, nh.guard.repairPending = addresses, false
+	var errs []error
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
 		if ipt == nil || !nh.guard.active[ipt.Proto()] {
 			continue
@@ -198,12 +206,11 @@ func (nh *Helper) RefreshEgressGuard() error {
 			err = ipt.Commit()
 		}
 		if err != nil {
-			// Still outdated: the next reconciliation tries again.
-			nh.guard.addresses = previous
-			return fmt.Errorf("failed to refresh egress guard: %w", err)
+			nh.guard.repairPending = true
+			errs = append(errs, fmt.Errorf("failed to refresh egress guard: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (g *egressGuard) routerAddresses() (addresses [2][]string, err error) {

@@ -81,6 +81,7 @@ func (nh *Helper) CleanIPTables() error {
 	nh.directSets = nil
 	nh.guard.links = nil
 	nh.guard.active = [2]bool{}
+	nh.guard.repairPending = false
 	nh.mu.Unlock()
 	var errs []error
 	errs = append(errs, nh.cleanIPTables(nh.IPTables4))

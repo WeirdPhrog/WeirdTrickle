@@ -118,6 +118,55 @@ func TestEgressGuardFollowsRuleSets(t *testing.T) {
 	}
 }
 
+// One family takes the new address, the other fails, and the address changes
+// back before the retry. Comparing addresses alone would leave the first family
+// with rules for an address the router no longer has.
+func TestEgressGuardRefreshRecoversFromPartialFailure(t *testing.T) {
+	fail := false
+	v4, v6 := iptables.NewFakeIPTables(iptables.ProtocolIPv4), iptables.NewFakeIPTables(iptables.ProtocolIPv6)
+	nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_",
+		IPTables4: iptables.NewIPTables(v4),
+		IPTables6: iptables.NewIPTables(&failingRestore{v6, func() bool { return fail }})}
+	first, second := ipNets(t, "192.0.2.1/24", "2001:db8::1/64"), ipNets(t, "192.0.2.2/24", "2001:db8::2/64")
+	addresses := first
+	nh.guard = egressGuard{table: "raw_out", listAddrs: func() ([]net.Addr, error) { return addresses, nil }}
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		must(t, ipt.RegisterChainPatch("mangle", "PREROUTING"))
+	}
+	must(t, nh.InitRouting())
+	nh.InitEgressGuard()
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		must(t, nh.guardLink(ipt, "mt_a", guardedLink{"nwg0", 101}))
+		must(t, ipt.Commit())
+	}
+	check := func(want4, want6 string) {
+		t.Helper()
+		for want, fake := range map[string]*iptables.FakeIPTables{want4: v4, want6: v6} {
+			rules := fake.GetRules("raw_out", "MT_BLOCK")
+			if len(rules) != 2 || rules[0][3] != want {
+				t.Fatalf("family %d: %v, want %s", fake.Proto(), rules, want)
+			}
+		}
+	}
+	check("192.0.2.1", "2001:db8::1")
+
+	addresses, fail = second, true
+	if err := nh.RefreshEgressGuard(); err == nil {
+		t.Fatal("failure was not reported")
+	}
+	check("192.0.2.2", "2001:db8::1")
+
+	addresses, fail = first, false
+	if outdated, err := nh.EgressGuardOutdated(); err != nil || !outdated {
+		t.Fatalf("partial refresh was taken for a complete one: %t, %v", outdated, err)
+	}
+	must(t, nh.RefreshEgressGuard())
+	check("192.0.2.1", "2001:db8::1")
+	if outdated, err := nh.EgressGuardOutdated(); err != nil || outdated {
+		t.Fatalf("still outdated after the repair: %t, %v", outdated, err)
+	}
+}
+
 // noRawOut rejects the table, or only rules in it, as an incomplete kernel would.
 type noRawOut struct {
 	*iptables.FakeIPTables
