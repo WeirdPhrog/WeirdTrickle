@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"magitrickle/api/v1"
 	"magitrickle/api/v1/types"
 	"magitrickle/app"
+	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
@@ -75,6 +77,58 @@ func TestListSaveDropsRetriesOnlyForDeletedOrReplacedFeeds(t *testing.T) {
 	}
 	if len(a.subscriptionRetries) != 1 || a.subscriptionRetries[intID.ID{2}].delay != time.Minute {
 		t.Fatalf("wrong retry state: %v", a.subscriptionRetries)
+	}
+}
+
+// Saving a new URL keeps the old rules until the new source answers, and the
+// scheduler must not wait for the interval counted from the old source.
+func TestReplacedURLIsRefreshedAtNextTick(t *testing.T) {
+	const content = "same.example"
+	id := intID.ID{1}
+	now := time.Unix(1800000000, 0)
+	var fetched []string
+	a := &App{
+		config: constant.DefaultAppConfig, subscriptionRevision: "v1",
+		subscriptions: []*models.Subscription{{ID: id, Enable: true, URL: "https://old.test", Interval: 86400}},
+		subscriptionFetch: func(_ context.Context, url, _ string) (string, error) {
+			fetched = append(fetched, url)
+			return content, nil
+		},
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	tick := func() {
+		t.Helper()
+		now = now.Add(time.Minute)
+		if _, err := a.syncDueSubscriptionsTo(t.Context(), now, filename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick()
+	tick()
+	if len(fetched) != 1 {
+		t.Fatalf("refetched before the interval: %v", fetched)
+	}
+	edited := *a.subscriptions[0]
+	edited.URL, edited.LastCheck, edited.LastUpdate = "https://new.test", 0, 0
+	if _, err := a.ReplaceSubscriptionsIfCurrent([]*models.Subscription{&edited}, app.SubscriptionRevision{Value: a.subscriptionRevision}, map[intID.ID]bool{id: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.subscriptions[0].Rules) != 1 {
+		t.Fatal("old rules were dropped before the new source answered")
+	}
+	tick()
+	tick()
+	if len(fetched) != 2 || fetched[1] != "https://new.test" {
+		t.Fatalf("new URL was not fetched once: %v", fetched)
+	}
+	// The new source returned the same rules. Its time must still be saved, or
+	// every restart would fetch it again.
+	loaded := &App{config: constant.DefaultAppConfig}
+	if err := loaded.loadConfig(filename); err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.subscriptions[0]; got.URL != "https://new.test" || got.LastUpdate == 0 || a.subscriptionSavePending.Load() {
+		t.Fatalf("saved subscription: %+v", got)
 	}
 }
 

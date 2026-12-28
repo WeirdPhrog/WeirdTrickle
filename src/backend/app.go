@@ -192,7 +192,9 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 		if live == nil {
 			continue
 		}
-		s.LastCheck = live.LastCheck
+		if s.URL == live.URL {
+			s.LastCheck = live.LastCheck
+		}
 		if !edits[s.ID] {
 			s.Rules, s.LastUpdate, s.RulesRevision = live.Rules, live.LastUpdate, live.RulesRevision
 		} else if s.RulesRevision != live.RulesRevision {
