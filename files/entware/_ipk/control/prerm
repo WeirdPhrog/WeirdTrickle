@@ -1,0 +1,8 @@
+#!/bin/sh
+
+# opkg passes "upgrade" during an update, which restarts the service afterwards.
+case "${1:-}" in
+    remove) /opt/etc/init.d/S99magitrickle stop ;;
+esac
+
+exit 0

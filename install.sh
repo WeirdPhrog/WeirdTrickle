@@ -32,10 +32,29 @@ select_target() {
     esac
 }
 
+register_target() {
+    printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
+}
+
 restore_config() {
     if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" /opt/var/lib/magitrickle/config.yaml; then
         cp -p "$mt_tmp/config.yaml" /opt/var/lib/magitrickle/config.yaml
     fi
+}
+
+package_file() {
+    tar -xzOf "$mt_tmp/$package" ./data.tar.gz | tar -xzOf - "$1"
+}
+
+recover_config() {
+    # opkg interrupted while unpacking may leave its template as config.yaml and
+    # the user's file next to it. A config changed since then is not a template.
+    [ -s "$config-opkg.backup" ] || return 0
+    if [ -s "$config" ] && ! package_file ./opt/var/lib/magitrickle/config.yaml | cmp -s - "$config"; then
+        return 0
+    fi
+    mv "$config-opkg.backup" "$config"
+    printf 'The previous installation was interrupted. Restored your config.yaml.\n'
 }
 
 check_config() {
@@ -46,8 +65,7 @@ check_config() {
             return 0 ;;
     esac
     printf 'Checking config.yaml with WeirdTrickle %s...\n' "$version"
-    tar -xzOf "$mt_tmp/$package" ./data.tar.gz |
-        tar -xzOf - ./opt/bin/magitrickled > "$mt_tmp/check-config" ||
+    package_file ./opt/bin/magitrickled > "$mt_tmp/check-config" ||
         die 'Cannot extract the configuration checker. Nothing installed.'
     [ -s "$mt_tmp/check-config" ] || die 'Missing configuration checker. Nothing installed.'
     chmod 700 "$mt_tmp/check-config"
@@ -157,9 +175,9 @@ main() {
     mt_backup_pending=/opt/var/backups/magitrickle/.backup.incomplete
     rm -f "$mt_backup_pending"
     rotate_backups
-    # A missing init script means a damaged package. Reinstalling restores it.
+    # A missing or empty file means a damaged package. Reinstalling restores it.
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
-        [ -e /opt/etc/init.d/S99magitrickle ]; then
+        [ -s /opt/bin/magitrickled ] && [ -s /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
         # The previous update may have failed to restore the hold.
         held=true
@@ -189,13 +207,14 @@ main() {
     (cd "$mt_tmp" && sha256sum -c checksum) || die 'Package checksum mismatch; nothing installed.'
 
     mkdir -p /opt/etc/opkg
-    printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
+    register_target
     # opkg fails if any feed does, even one unrelated to WeirdTrickle. A missing
     # dependency still stops the installation below.
     "$opkg" update || printf 'Some package lists were not refreshed; continuing with the available ones.\n' >&2
 
     # Capture edits made while opkg was refreshing its package indexes.
     config=/opt/var/lib/magitrickle/config.yaml
+    recover_config
     if [ -f "$config" ]; then
         cp -p "$config" "$mt_tmp/config.yaml"
         check_config
@@ -213,6 +232,8 @@ main() {
         mv "$mt_backup_pending" "$backup"
         mt_backup_pending=
         rotate_backups "$backup"
+        # A power loss while opkg replaces the files must not take the archive too.
+        sync
         printf 'Configuration backup: %s\n' "$backup"
     fi
     if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
@@ -232,7 +253,17 @@ main() {
     fi
     restore_config
     held=true
+    # Reinstalling removes the old package first, and this file with it. opkg
+    # ignores a package of an unregistered architecture.
+    [ -e /opt/etc/opkg/magitrickle-fork.conf ] || register_target || held=false
     "$opkg" flag hold magitrickle || held=false
+    # opkg reports success even if it could not write some files. The program is
+    # packed after all other files except the config.
+    if ! package_file ./opt/bin/magitrickled | cmp -s - /opt/bin/magitrickled; then
+        # Without the program, the next run reinstalls the package.
+        rm -f /opt/bin/magitrickled
+        die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.'
+    fi
     trap 'exit 130' INT
     /opt/etc/init.d/S99magitrickle restart
     sleep 2

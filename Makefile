@@ -256,6 +256,8 @@ package_ipk: prepare_files
 	echo 'Section: net' >> $(IPK_CONTROL_DIR)/control
 	echo 'Priority: optional' >> $(IPK_CONTROL_DIR)/control
 	echo 'Conflicts: mt-c' >> $(IPK_CONTROL_DIR)/control
+	# opkg ignores a full disk while unpacking. With the size in bytes, it refuses to start instead.
+	echo "Installed-Size: $$(du -sb "$(ROOT_DIR)" | cut -f1)" >> $(IPK_CONTROL_DIR)/control
 ifeq ($(PLATFORM),entware)
 	@DEPS="libc, iptables, ca-bundle"; \
 	if echo "$(TARGET)" | grep -q '_kn$$'; then \
@@ -268,7 +270,13 @@ ifeq ($(PLATFORM),openwrt)
 endif
 
 	tar -C "$(IPK_CONTROL_DIR)" -czvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
-	tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 .
+	# opkg unpacks in this order. The template takes the place of the user's config until opkg puts that back,
+	# so it goes last. install.sh relies on the daemon being the last file before it.
+	{ \
+		find "$(ROOT_DIR)" ! -name magitrickled ! -name config.yaml -printf './%P\n'; \
+		find "$(ROOT_DIR)" -name magitrickled -printf './%P\n'; \
+		find "$(ROOT_DIR)" -name config.yaml -printf './%P\n'; \
+	} | tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 --no-recursion -T -
 	tar -C "$(IPK_DIR)" -czvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
 
 package_apk: prepare_files $(BUILD_KEY_APK_SEC)
