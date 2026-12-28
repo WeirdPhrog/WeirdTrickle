@@ -1,7 +1,6 @@
 package magitrickle
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,9 +19,6 @@ import (
 	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
-
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 )
 
 func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
@@ -201,34 +197,47 @@ func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.
 	}
 }
 
-// Stopping the service cancels a download. The log must not report it as an
-// error, and lists fetched before it must not reach the rules being removed.
+// Stopping the service cancels an update. The log must not report it as an
+// error, and the lists fetched so far must not reach rules that are about to be
+// removed, or the config.
 func TestStoppedSyncIsNotAFailure(t *testing.T) {
-	var output bytes.Buffer
-	previous := log.Logger
-	log.Logger = zerolog.New(&output)
-	defer func() { log.Logger = previous }()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	first := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 86400}
-	second := &models.Subscription{ID: intID.ID{2}, Enable: true, URL: "https://two.test", Interval: 86400}
-	a := &App{
-		config:        constant.DefaultAppConfig,
-		subscriptions: []*models.Subscription{first, second},
-		subscriptionFetch: func(ctx context.Context, url, _ string) (string, error) {
-			if url == second.URL {
-				cancel()
-				return "", ctx.Err()
+	for _, tc := range []struct {
+		name string
+		last func(context.Context) (string, error)
+	}{
+		{"during the last download", func(ctx context.Context) (string, error) { return "", ctx.Err() }},
+		{"after the last download", func(context.Context) (string, error) { return "new.example", nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := captureLog(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			first := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 86400}
+			second := &models.Subscription{ID: intID.ID{2}, Enable: true, URL: "https://two.test", Interval: 86400}
+			a := &App{
+				config:        constant.DefaultAppConfig,
+				subscriptions: []*models.Subscription{first, second},
+				subscriptionFetch: func(ctx context.Context, url, _ string) (string, error) {
+					if url == second.URL {
+						cancel()
+						return tc.last(ctx)
+					}
+					return "new.example", nil
+				},
+				configLoadErr: errors.New("test: skip writing configuration"),
 			}
-			return "new.example", nil
-		},
-	}
-	a.StartSubscriptionAutoUpdate(ctx)
-	if output.Len() != 0 {
-		t.Fatalf("logged a cancelled download: %s", &output)
-	}
-	if len(first.Rules) != 0 || first.LastCheck != 0 || len(a.subscriptionRetries) != 0 {
-		t.Fatalf("a cancelled sync changed the subscriptions: %+v, %v", first, a.subscriptionRetries)
+			a.StartSubscriptionAutoUpdate(ctx)
+			if output.Len() != 0 {
+				t.Errorf("logged a cancelled update: %s", output)
+			}
+			for _, sub := range a.subscriptions {
+				if len(sub.Rules) != 0 || sub.LastCheck != 0 || sub.LastUpdate != 0 {
+					t.Errorf("a cancelled update changed the subscription: %+v", sub)
+				}
+			}
+			if a.subscriptionSavePending.Load() || len(a.subscriptionRetries) != 0 {
+				t.Errorf("a cancelled update left work: save=%t, %v", a.subscriptionSavePending.Load(), a.subscriptionRetries)
+			}
+		})
 	}
 }
 

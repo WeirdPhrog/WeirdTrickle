@@ -100,8 +100,9 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 	}
 
 	refresh := func() {
-		// Stopping the service cancels a download. That is not a failure.
-		if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		// Stopping the service cancels the update, which is not a failure. A
+		// joined error may also hold a routing failure, so do not use errors.Is.
+		if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && err != ctx.Err() {
 			log.Error().Err(err).Msg("failed to sync subscriptions")
 		}
 	}
@@ -270,10 +271,11 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 		}
 		list, err := a.FetchSubscriptionList(ctx, item.url)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() == nil {
+				a.subscriptionFailed(item.id, item.url, now.Add(time.Since(started)))
+			} else if errors.Is(err, context.Canceled) {
 				return false, ctx.Err()
 			}
-			a.subscriptionFailed(item.id, item.url, now.Add(time.Since(started)))
 			log.Error().Err(err).Str("subscription", item.id.String()).Msg("failed to fetch subscription")
 			continue
 		}
@@ -306,6 +308,12 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 	}
 
 	a.stateMu.Lock()
+	// The service may have been stopped since the last download. Its rules are
+	// about to be removed, so leave them and the saved lists as they are.
+	if err := ctx.Err(); err != nil {
+		a.stateMu.Unlock()
+		return false, err
+	}
 
 	var rollback []rollbackEntry
 	anyChanged := false

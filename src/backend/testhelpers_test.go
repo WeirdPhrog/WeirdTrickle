@@ -1,13 +1,28 @@
 package magitrickle
 
 import (
+	"bytes"
 	"context"
+	"testing"
 	"time"
 
 	"magitrickle/app"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
+
+// captureLog redirects the global logger until the end of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var output bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&output)
+	t.Cleanup(func() { log.Logger = previous })
+	return &output
+}
 
 func (a *App) ReplaceGroups(groups []*models.Group) error {
 	_, r := a.GroupSnapshot()
