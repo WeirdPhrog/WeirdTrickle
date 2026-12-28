@@ -317,6 +317,7 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 
 	var rollback []rollbackEntry
 	anyChanged := false
+	firstCheck := false
 
 	for _, p := range plans {
 		sub := findSubscriptionByID(a.subscriptions, p.id)
@@ -333,7 +334,7 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 		sub.LastCheck = nowSeconds
 		if sub.LastUpdate == 0 {
 			sub.LastUpdate = nowSeconds
-			a.subscriptionSavePending.Store(true)
+			firstCheck = true
 		}
 		if p.changed {
 			sub.Rules = p.refreshed
@@ -345,6 +346,9 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 	if !anyChanged {
 		for _, p := range plans {
 			delete(a.subscriptionRetries, p.id)
+		}
+		if firstCheck {
+			a.subscriptionSavePending.Store(true)
 		}
 		a.stateMu.Unlock()
 		return false, nil

@@ -302,6 +302,40 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	}
 }
 
+// A rolled back update has nothing to save. Writing anyway would wear the flash
+// and store edits that another request made with save=false.
+func TestFailedFirstRefreshDoesNotSaveConfig(t *testing.T) {
+	// Duplicate runtime IDs make applying the rules fail.
+	sub := func(interval uint32) *models.Subscription {
+		return &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: interval}
+	}
+	a := &App{
+		config:            constant.DefaultAppConfig,
+		subscriptions:     []*models.Subscription{sub(86400), sub(0)},
+		subscriptionFetch: func(context.Context, string, string) (string, error) { return "new.example", nil },
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	now := time.Unix(1800000000, 0)
+	if _, err := a.syncDueSubscriptionsTo(t.Context(), now, filename); err == nil {
+		t.Fatal("expected an apply failure")
+	}
+	if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) || a.subscriptionSavePending.Load() {
+		t.Fatalf("a rolled back update was saved: %v, pending=%t", err, a.subscriptionSavePending.Load())
+	}
+	// The next attempt succeeds and must be saved.
+	a.subscriptions = a.subscriptions[:1]
+	if _, err := a.syncDueSubscriptionsTo(t.Context(), now.Add(time.Hour), filename); err != nil {
+		t.Fatal(err)
+	}
+	loaded := &App{config: constant.DefaultAppConfig}
+	if err := loaded.loadConfig(filename); err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.subscriptions[0]; got.LastUpdate == 0 || len(got.Rules) != 1 {
+		t.Fatalf("saved subscription: %+v", got)
+	}
+}
+
 func TestUnsupportedDownloadedRuleRetainsRulesAndBacksOff(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
