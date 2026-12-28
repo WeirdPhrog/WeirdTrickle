@@ -40,15 +40,32 @@ register_target() {
     fi
 }
 
+remember_config() {
+    rm -f "$mt_tmp/replaced"
+    [ ! -e "$config" ] || cp "$config" "$mt_tmp/replaced"
+}
+
+# The service may save its config at any time. Returns 2, and changes nothing,
+# if config.yaml is no longer the remembered file.
+replace_config() {
+    if [ -e "$config" ] && ! cmp -s "$config" "$mt_tmp/replaced"; then return 2; fi
+    mv -f "$1" "$config"
+}
+
 # A failed copy must not leave a cut config.
 put_config() {
-    mkdir -p "${config%/*}" && cp -p "$1" "$config.restore" && sync && mv -f "$config.restore" "$config" && return 0
+    put_status=1
+    if mkdir -p "${config%/*}" && cp -p "$1" "$config.restore" && sync; then
+        put_status=0
+        replace_config "$config.restore" || put_status=$?
+    fi
     rm -f "$config.restore"
-    return 1
+    return "$put_status"
 }
 
 restore_config() {
-    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config" && ! put_config "$mt_tmp/config.yaml"; then
+    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config" &&
+        ! { remember_config && put_config "$mt_tmp/config.yaml"; }; then
         printf 'Cannot restore config.yaml. Before rebooting, check the storage of /opt and run the same command again. To restore only the config, run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$backup" >&2
         return 1
     fi
@@ -85,16 +102,20 @@ recover_config() {
 To keep the current file, move this archive to another directory. Then run the same command again. Nothing installed."
     fi
     [ -s "$saved" ] || return 0
-    if [ -e "$config" ]; then
-        if is_beginning "$saved" "$config"; then return 0; fi
+    remember_config || die 'Cannot read config.yaml. Nothing installed.'
+    if [ -e "$mt_tmp/replaced" ]; then
+        if is_beginning "$saved" "$mt_tmp/replaced"; then return 0; fi
         package_file ./opt/var/lib/magitrickle/config.yaml > "$mt_tmp/template" || die 'Cannot read the package. Nothing installed.'
-        is_beginning "$config" "$mt_tmp/template" || die "$differ"
+        is_beginning "$mt_tmp/replaced" "$mt_tmp/template" || die "$differ"
     fi
+    recovered=0
     if [ -n "$mt_unrestored" ]; then
-        put_config "$saved" || die 'Cannot restore config.yaml. Check the storage of /opt. Nothing installed.'
+        put_config "$saved" || recovered=$?
     else
-        mv "$saved" "$config"
+        replace_config "$saved" || recovered=$?
     fi
+    [ "$recovered" != 2 ] || die "$differ"
+    [ "$recovered" = 0 ] || die 'Cannot restore config.yaml. Check the storage of /opt. Nothing installed.'
     printf 'The previous installation was interrupted. Restored your config.yaml.\n'
 }
 

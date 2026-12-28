@@ -705,6 +705,38 @@ class InstallerTests(unittest.TestCase):
         self.run_installer()
         self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [new]\n')
 
+    def test_config_saved_during_its_recovery_is_not_replaced(self):
+        config, before = self.fail_config_restoration()
+        self.run_installer(success=False)
+        (self.opt / 'bin/cp').unlink()
+        (self.root / 'calls').unlink()
+        self.env['FAKE_EDIT_DURING_SYNC'] = '1'
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        del self.env['FAKE_EDIT_DURING_SYNC']
+        self.assertIn('config.yaml differs from its copy', self.last_result.stderr)
+        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+        self.assertEqual(list(config.parent.iterdir()), [config])
+
+        # The next run must still know about the archive.
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        command = self.last_result.stderr.split('copy, run: ')[1].splitlines()[0]
+        subprocess.run(command.split(), check=True)
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_config_saved_during_recovery_from_the_opkg_backup_is_not_replaced(self):
+        config = self.existing_config()
+        saved = config.with_name('config.yaml-opkg.backup')
+        saved.write_bytes(config.read_bytes())
+        config.write_bytes(TEMPLATE)
+        # Save a new config while the template is being read from the package.
+        self.executable(self.opt / 'bin/tar', f'#!/bin/sh\ncase "$*" in *./opt/var/lib/magitrickle/config.yaml) echo "groups: [edited]" > "{config}" ;; esac\n'
+                                              f'exec {shutil.which("tar")} "$@"\n')
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        self.assertIn('two different configs', self.last_result.stderr)
+        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+        self.assertTrue(saved.exists())
+
     def test_unknown_space_or_size_stops_before_any_changes(self):
         self.existing_config()
         for name, source in [('df', 'exit 1'), ('tar', f'case "$1" in -t*) exit 1 ;; esac\nexec {shutil.which("tar")} "$@"')]:
