@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [2.6.0] — 2026-12-28
+
 ### Маршрутизация
 
 - На Keenetic и Netcraze добавлена защита от утечек при перестройке firewall прошивкой. Пока правила WeirdTrickle не восстановлены, пакеты к адресам из групп и подписок блокируются, а не уходят через WAN. Защите нужна таблица `raw_out` в ядре. Если её нет, в журнал пишется предупреждение, а маршрутизация работает как раньше.
@@ -446,7 +448,8 @@ curl -fsSL https://github.com/WeirdPhrog/WeirdTrickle/releases/latest/download/i
 
 Выпуски до 1.0.0 использовали номера `2026.x.x.x`; последний из них — `2026.10.16.20`. Их файлы и заметки доступны на странице [Releases](https://github.com/WeirdPhrog/WeirdTrickle/releases).
 
-[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.9...develop
+[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.6.0...develop
+[2.6.0]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.9...v2.6.0
 [2.5.9]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.8...v2.5.9
 [2.5.8]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.7...v2.5.8
 [2.5.7]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.6...v2.5.7
