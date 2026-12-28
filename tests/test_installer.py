@@ -24,11 +24,14 @@ name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 with (root / 'calls').open('a') as f:
     f.write(name + ' ' + ' '.join(args) + '\n')
+def edit_config():  # Like the service, which may save its config at any time.
+    (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
 if name == 'id':
     print('0')
 elif name == 'sync':
-    if os.environ.get('FAKE_EDIT_DURING_SYNC'):
-        (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+    moment = os.environ.get('FAKE_EDIT_DURING_SYNC')
+    if moment == '1' or moment == 'after' and '--force-downgrade' in (root / 'calls').read_text():
+        edit_config()
 elif name == 'curl':
     url = next(x for x in args if x.startswith('https://'))
     filename = url.rsplit('/', 1)[1]
@@ -60,6 +63,8 @@ elif name == 'opkg':
         sys.exit(0 if matches else 1)
     elif command == 'flag':
         if args[1] == 'hold' and os.environ.get('FAKE_HOLD_FAIL'): sys.exit(1)
+        if args[1] == 'ok' and os.environ.get('FAKE_EDIT_DURING_FLAG'): edit_config()
+        if args[1] == 'ok' and os.environ.get('FAKE_FLAG_FAIL'): sys.exit(1)
         (root / 'flag').write_text(args[1])
         if args[1] == 'ok' and 'FAKE_CTRL_C_DURING_FLAG' in os.environ:
             # opkg handles Ctrl-C itself: it saves the flag and exits with 130.
@@ -77,7 +82,9 @@ elif name == 'opkg':
                     subprocess.run(['sh', str(root / script), 'remove'], check=True)
             for path in ['installed', 'opt/bin/magitrickled', 'opt/etc/init.d/S99magitrickle']:
                 (root / path).unlink(missing_ok=True)
-        if os.environ.get('FAKE_INSTALL_FAIL'): sys.exit(1)
+        if os.environ.get('FAKE_INSTALL_FAIL'):
+            if os.environ.get('FAKE_EDIT_DURING_INSTALL'): edit_config()
+            sys.exit(1)
         (root / 'installed').write_text(pathlib.Path(args[-1]).name.split('_')[1])
         control = root / 'opt/lib/opkg/info/magitrickle.control'
         control.parent.mkdir(parents=True, exist_ok=True)
@@ -93,13 +100,13 @@ elif name == 'opkg':
         init = root / 'opt/etc/init.d/S99magitrickle'
         if not init.exists(): shutil.copy(sys.argv[0], init)
         subprocess.run(['sh', str(root / 'postinst'), 'configure'], check=True)
+        if os.environ.get('FAKE_EDIT_DURING_INSTALL'): edit_config()
         if 'FAKE_SIGNAL_DURING_INSTALL' in os.environ:
             # A terminal signals the whole foreground process group.
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             os.killpg(0, int(os.environ['FAKE_SIGNAL_DURING_INSTALL']))
     elif command == 'update':
-        if os.environ.get('FAKE_EDIT_DURING_UPDATE'):
-            (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+        if os.environ.get('FAKE_EDIT_DURING_UPDATE'): edit_config()
         if os.environ.get('FAKE_FEED_FAIL'): sys.exit(1)
     else:
         raise SystemExit('Unexpected opkg command: ' + command)
@@ -120,8 +127,7 @@ elif name == 'check-config':
     snapshot = pathlib.Path(args[1])
     assert snapshot == pathlib.Path(sys.argv[0]).parent / 'config.yaml'
     shutil.copyfile(snapshot, root / 'checked')
-    if os.environ.get('FAKE_EDIT_DURING_CHECK'):
-        (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+    if os.environ.get('FAKE_EDIT_DURING_CHECK'): edit_config()
     if os.environ.get('FAKE_INVALID_CONFIG'):
         sys.exit('invalid dnsProxy.maxConcurrent')
 else:
@@ -350,7 +356,8 @@ class InstallerTests(unittest.TestCase):
         config = self.existing_config()
         self.env['FAKE_EDIT_DURING_CHECK'] = '1'
         calls = self.run_installer(success=False)
-        self.assertNotIn('opkg flag', calls)
+        self.assertNotIn('opkg --force-downgrade', calls)
+        self.assertEqual((self.root / 'flag').read_text(), 'hold')
         self.assertNotIn('S99magitrickle', calls)
         self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
 
@@ -606,15 +613,30 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual('Not enough free space' in self.last_result.stderr, not success)
                 self.assertEqual((self.opt / 'var/backups/magitrickle').exists(), success)
 
-    def test_config_saved_during_sync_is_not_overwritten(self):
-        config = self.existing_config()
-        self.env['FAKE_EDIT_DURING_SYNC'] = '1'
-        self.assertNotIn('opkg flag', self.run_installer(success=False))
-        self.assertIn('Configuration changed', self.last_result.stderr)
-        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
-        del self.env['FAKE_EDIT_DURING_SYNC']
-        self.run_installer()
-        self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [edited]\n')
+    def test_config_saved_during_the_update_is_never_overwritten(self):
+        for env, touched, success in [
+            ({'FAKE_EDIT_DURING_SYNC': '1'}, False, False),
+            ({'FAKE_EDIT_DURING_FLAG': '1'}, False, False),
+            ({'FAKE_EDIT_DURING_FLAG': '1', 'FAKE_FLAG_FAIL': '1'}, False, False),
+            ({'FAKE_EDIT_DURING_INSTALL': '1', 'FAKE_INSTALL_FAIL': '1'}, True, False),
+            ({'FAKE_EDIT_DURING_INSTALL': '1'}, True, True),
+            ({'FAKE_EDIT_DURING_SYNC': 'after'}, True, True),
+        ]:
+            with self.subTest(**env):
+                self.setUp()
+                config = self.existing_config()
+                self.env.update(env)
+                self.assertEqual('opkg --force-downgrade' in self.run_installer(success=success), touched)
+                self.assertEqual('is kept' in self.last_result.stdout, touched)
+                self.assertNotIn('tar -xzf', self.last_result.stderr)
+                self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+                self.assertEqual((self.root / 'flag').read_text(), 'hold')
+                # Without any changes to the package, nothing needs to be repeated.
+                self.assertEqual((self.opt / 'var/backups/magitrickle/.unfinished').exists(), touched and not success)
+
+                for name in env: del self.env[name]
+                self.run_installer()
+                self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [edited]\n')
 
     def test_service_that_dies_after_the_restart_is_reported_every_time(self):
         self.existing_config()
