@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,12 @@ import (
 // FakeLockError exercises the same retry path as a busy xtables lock.
 func FakeLockError() error {
 	return &commandFailure{"iptables-restore", errors.New("exit 4"), "xtables lock is held"}
+}
+
+// FakeTableError is what the utility prints when it cannot open a table,
+// whether the table is missing or the kernel is short of memory.
+func FakeTableError(table string) error {
+	return &commandFailure{"iptables-restore", errors.New("exit 2"), "unable to initialize table '" + table + "'"}
 }
 
 type FakeIPTables struct {
@@ -64,6 +71,10 @@ func (ipt *FakeIPTables) ChainExists(table, chain string) bool {
 
 func (ipt *FakeIPTables) Proto() Protocol {
 	return ipt.proto
+}
+
+func (ipt *FakeIPTables) Tables() ([]string, error) {
+	return slices.Collect(maps.Keys(ipt.rules)), nil
 }
 
 func (ipt *FakeIPTables) Save() ([]byte, error) {

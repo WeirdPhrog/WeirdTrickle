@@ -35,10 +35,6 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 	}
 	sub.Name = req.Name
 	sub.Interface = req.Interface
-	if existing != nil && req.URL != existing.URL {
-		// Neither time describes the new source. It is due at the next tick.
-		sub.LastCheck, sub.LastUpdate = 0, 0
-	}
 	sub.URL = req.URL
 	if req.Enable != nil {
 		sub.Enable = *req.Enable
@@ -48,6 +44,11 @@ func SubscriptionFromReq(req types.SubscriptionReq, existing *models.Subscriptio
 	}
 	if req.LastUpdate != nil {
 		sub.LastUpdate = *req.LastUpdate
+	}
+	if existing != nil && req.URL != existing.URL {
+		// Neither time describes the new source, even if the client returned the
+		// old one with it. The new source is due at the next tick.
+		sub.LastCheck, sub.LastUpdate = 0, 0
 	}
 
 	if req.Rules != nil {

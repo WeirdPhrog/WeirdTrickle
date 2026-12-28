@@ -1,6 +1,7 @@
 package netfilterTools
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -62,10 +63,11 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 	}, nil
 }
 
-// DropUnavailableIPv6 continues with IPv4 alone when the router has no working
-// ip6tables: old kernels lack the IPv6 NAT table, and firmware may omit the
-// whole component. A busy xtables lock is not evidence of that. Call before
-// the first rule or set is created.
+// DropUnavailableIPv6 continues with IPv4 alone when the router has no
+// ip6tables or lacks a table: old kernels have no IPv6 NAT, and firmware may
+// omit the whole component. Any other failure must stop the startup, because
+// IPv6 would stay unrouted until the next one. Call before the first rule or
+// set is created.
 func (nh *Helper) DropUnavailableIPv6() error {
 	if nh.IPTables6 == nil {
 		return nil
@@ -74,7 +76,7 @@ func (nh *Helper) DropUnavailableIPv6() error {
 	if err == nil {
 		return nil
 	}
-	if iptables.IsBusy(err) {
+	if !errors.Is(err, iptables.ErrUnavailable) {
 		return fmt.Errorf("failed to check ip6tables: %w", err)
 	}
 	if nh.IPTables4 == nil {

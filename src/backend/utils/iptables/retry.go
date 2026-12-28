@@ -2,7 +2,6 @@ package iptables
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 )
@@ -37,12 +36,6 @@ func StartupRetries(ctx context.Context, tables ...*IPTables) func() {
 // cancelled or exhausted its wait. Never renew it for individual groups.
 func CleanupRetries(tables ...*IPTables) {
 	setRetries(&retryBudget{ctx: context.Background(), remaining: lockWait}, tables...)
-}
-
-// IsBusy reports that a command gave up because of the xtables lock or a
-// cancelled wait for it, which says nothing about the tables themselves.
-func IsBusy(err error) bool {
-	return isLockFailure(err) || errors.Is(err, context.Canceled)
 }
 
 // Called under ipt.sync. Always try once, even during shutdown cleanup.

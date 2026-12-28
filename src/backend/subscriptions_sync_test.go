@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -129,6 +130,33 @@ func TestReplacedURLIsRefreshedAtNextTick(t *testing.T) {
 	}
 	if got := loaded.subscriptions[0]; got.URL != "https://new.test" || got.LastUpdate == 0 || a.subscriptionSavePending.Load() {
 		t.Fatalf("saved subscription: %+v", got)
+	}
+}
+
+// With save=false nothing may reach the disk later, on a scheduler tick.
+func TestManualSyncLeavesSavingToCaller(t *testing.T) {
+	id := intID.ID{1}
+	now := time.Unix(1800000000, 0)
+	a := &App{
+		config:            constant.DefaultAppConfig,
+		subscriptions:     []*models.Subscription{{ID: id, Enable: true, URL: "https://old.test"}},
+		subscriptionFetch: func(context.Context, string, string) (string, error) { return "same.example", nil },
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	for _, url := range []string{"https://old.test", "https://new.test"} {
+		result, changed, err := a.SyncSubscriptionByID(id, now, url)
+		if err != nil || !changed || result.LastUpdate == 0 {
+			t.Fatalf("%s: changed=%t, %+v, %v", url, changed, result, err)
+		}
+		if _, err := a.syncDueSubscriptionsTo(t.Context(), now.Add(time.Minute), filename); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the scheduler saved a manual sync: %v", url, err)
+		}
+	}
+	if _, changed, err := a.SyncSubscriptionByID(id, now, "https://new.test"); err != nil || changed {
+		t.Fatalf("nothing new to save: changed=%t, %v", changed, err)
 	}
 }
 

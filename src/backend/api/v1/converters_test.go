@@ -39,16 +39,19 @@ func TestOmittedOptionalFieldsPreserveExistingSettings(t *testing.T) {
 func TestChangedSubscriptionURLIsDueForRefresh(t *testing.T) {
 	existing := &models.Subscription{Enable: true, URL: "https://example.com/old", Interval: 86400, LastCheck: 1800000000, LastUpdate: 1700000000}
 	now := time.Unix(1800000060, 0)
-	for _, tc := range []struct {
-		url string
-		due bool
-	}{{existing.URL, false}, {"https://example.com/new", true}} {
-		sub, err := SubscriptionFromReq(types.SubscriptionReq{URL: tc.url}, existing)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if subscriptions.IsDue(sub, now) != tc.due || (sub.LastUpdate == 0) != tc.due {
-			t.Fatalf("%s: due=%t lastUpdate=%d", tc.url, !tc.due, sub.LastUpdate)
+	recent := uint32(1800000000)
+	for _, returned := range []*uint32{nil, &recent} { // A client may send the whole object back.
+		for _, tc := range []struct {
+			url string
+			due bool
+		}{{existing.URL, false}, {"https://example.com/new", true}} {
+			sub, err := SubscriptionFromReq(types.SubscriptionReq{URL: tc.url, LastUpdate: returned}, existing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if subscriptions.IsDue(sub, now) != tc.due || (sub.LastUpdate == 0) != tc.due {
+				t.Fatalf("%s: due=%t lastUpdate=%d", tc.url, !tc.due, sub.LastUpdate)
+			}
 		}
 	}
 	if existing.LastCheck == 0 || existing.LastUpdate == 0 {

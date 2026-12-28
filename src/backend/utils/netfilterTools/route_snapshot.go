@@ -54,16 +54,21 @@ func ReadRouteSnapshot() (*RouteSnapshot, error) {
 }
 
 // markRules keeps the rules that send every packet with a mark to a table.
-// A narrower or inverted rule does not replace one of ours.
+// A rule with any other selector does not replace one of ours.
 func markRules(rules []netlink.Rule) map[ruleKey]bool {
 	marks := make(map[ruleKey]bool)
-	for i := range rules {
-		rule := &rules[i]
-		if rule.Mark == 0 || rule.Invert || rule.Src != nil || rule.Dst != nil || rule.IifName != "" || rule.OifName != "" ||
-			(rule.Mask != nil && *rule.Mask != 0xffffffff) {
-			continue
+	for _, rule := range rules {
+		key := ruleKey{rule.Family, rule.Table, rule.Mark}
+		if rule.Mask != nil && *rule.Mask == 0xffffffff {
+			rule.Mask = nil
 		}
-		marks[ruleKey{rule.Family, rule.Table, rule.Mark}] = true
+		// What is left after these fields must be an empty rule.
+		plain := netlink.NewRule()
+		plain.Family, plain.Table, plain.Mark = rule.Family, rule.Table, rule.Mark
+		plain.Priority, plain.Protocol, plain.Type = rule.Priority, rule.Protocol, rule.Type
+		if rule.Mark != 0 && rule == *plain {
+			marks[key] = true
+		}
 	}
 	return marks
 }
