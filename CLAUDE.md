@@ -157,6 +157,8 @@ For a release, update `VERSION`, move the pending changes from `## [Unreleased]`
 
 ## API documentation and support
 
+`README.md` (Russian) stays short: what the project does, installation, updates, rule types, main settings and limits. Put detailed behaviour in `docs/details.md`, and build and release steps in `docs/development.md`. The heading `Установка: Keenetic / Netcraze / Entware` is linked from published release notes, so keep it unchanged.
+
 API annotations are in `src/backend/api/`; the general metadata is in `api/doc.go`. `make swagger` regenerates `docs/swagger.yaml` from them without changing runtime dependencies. CI regenerates it and rejects a diff. API version `1.0` denotes the v1 contract, not the application release or config schema.
 
 Report WeirdTrickle issues at https://github.com/WeirdPhrog/WeirdTrickle/issues. Keep upstream MagiTrickle links clearly labelled as the original project in README and the visible About dialog.
