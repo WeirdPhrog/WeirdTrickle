@@ -32,13 +32,18 @@ select_target() {
     esac
 }
 
+# opkg ignores packages of an unregistered architecture. Removing a package,
+# which is also the first step of reinstalling it, may delete this file.
 register_target() {
-    printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
+    if [ "$(cat /opt/etc/opkg/magitrickle-fork.conf 2>/dev/null)" != "arch $target 250" ]; then
+        printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
+    fi
 }
 
 restore_config() {
-    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" /opt/var/lib/magitrickle/config.yaml; then
-        cp -p "$mt_tmp/config.yaml" /opt/var/lib/magitrickle/config.yaml
+    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
+        mkdir -p "${config%/*}"
+        cp -p "$mt_tmp/config.yaml" "$config"
     fi
 }
 
@@ -46,15 +51,48 @@ package_file() {
     tar -xzOf "$mt_tmp/$package" ./data.tar.gz | tar -xzOf - "$1"
 }
 
+# Whether the first file is the beginning of the second one, or all of it.
+is_beginning() {
+    head -c "$(wc -c < "$1")" "$2" | cmp -s - "$1"
+}
+
 recover_config() {
-    # opkg interrupted while unpacking may leave its template as config.yaml and
-    # the user's file next to it. A config changed since then is not a template.
-    [ -s "$config-opkg.backup" ] || return 0
-    if [ -s "$config" ] && ! package_file ./opt/var/lib/magitrickle/config.yaml | cmp -s - "$config"; then
-        return 0
+    # While opkg unpacks, the user's config is in this file, and config.yaml may
+    # be the template. An interruption leaves them like this, also cut short.
+    saved="$config-opkg.backup"
+    [ -s "$saved" ] || return 0
+    if [ -e "$config" ]; then
+        if is_beginning "$saved" "$config"; then return 0; fi
+        package_file ./opt/var/lib/magitrickle/config.yaml > "$mt_tmp/template" || die 'Cannot read the package. Nothing installed.'
+        is_beginning "$config" "$mt_tmp/template" ||
+            die "An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again. Nothing installed."
     fi
-    mv "$config-opkg.backup" "$config"
+    mv "$saved" "$config"
     printf 'The previous installation was interrupted. Restored your config.yaml.\n'
+}
+
+extract_program() {
+    package_file ./opt/bin/magitrickled > "$mt_tmp/check-config" ||
+        die 'Cannot extract the program from the package. Nothing installed.'
+    [ -s "$mt_tmp/check-config" ] || die 'Missing program in the package. Nothing installed.'
+    program_checksum=$(sha256sum < "$mt_tmp/check-config") || die 'Cannot read the extracted program. Nothing installed.'
+}
+
+# Returns 1 if the installed program differs, 2 if it cannot be read.
+program_is_intact() {
+    [ -e /opt/bin/magitrickled ] || return 1
+    installed_checksum=$(sha256sum < /opt/bin/magitrickled) || return 2
+    [ "$installed_checksum" = "$program_checksum" ]
+}
+
+check_space() {
+    # opkg copies the config, and so does the backup.
+    needed=$(tar -xzOf "$mt_tmp/$package" ./data.tar.gz | gzip -dc | wc -c)
+    [ ! -f "$config" ] || needed=$((needed + 2 * $(wc -c < "$config")))
+    needed=$((needed / 1024 + 1))
+    available=$(df -Pk /opt | awk 'NR == 2 { print $4 }')
+    [ -z "$available" ] || [ "$available" -gt "$needed" ] ||
+        die "Not enough free space in /opt: $needed KB needed, $available KB available. Nothing installed."
 }
 
 check_config() {
@@ -65,13 +103,9 @@ check_config() {
             return 0 ;;
     esac
     printf 'Checking config.yaml with WeirdTrickle %s...\n' "$version"
-    package_file ./opt/bin/magitrickled > "$mt_tmp/check-config" ||
-        die 'Cannot extract the configuration checker. Nothing installed.'
-    [ -s "$mt_tmp/check-config" ] || die 'Missing configuration checker. Nothing installed.'
     chmod 700 "$mt_tmp/check-config"
     "$mt_tmp/check-config" --check-config "$mt_tmp/config.yaml" ||
         die 'Cannot verify config.yaml with the new version. Nothing installed.'
-    rm -f "$mt_tmp/check-config"
 }
 
 rotate_backups() (
@@ -175,6 +209,7 @@ main() {
     mt_backup_pending=/opt/var/backups/magitrickle/.backup.incomplete
     rm -f "$mt_backup_pending"
     rotate_backups
+    repairing=false
     # A missing or empty file means a damaged package. Reinstalling restores it.
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
         [ -s /opt/bin/magitrickled ] && [ -s /opt/etc/init.d/S99magitrickle ]; then
@@ -192,11 +227,14 @@ main() {
             0|2) ;; # Running, or still starting.
             1)
                 printf 'The service is not running. Starting it.\n'
-                /opt/etc/init.d/S99magitrickle restart || die 'The service did not start. Check the router log.' ;;
+                /opt/etc/init.d/S99magitrickle restart || repairing=true ;;
             *) die "Cannot check the service: /opt/etc/init.d/S99magitrickle check exited with code $service_state." ;;
         esac
-        [ "$held" = true ] || die 'opkg flag hold magitrickle failed.'
-        return 0
+        if [ "$repairing" = false ]; then
+            [ "$held" = true ] || die 'opkg flag hold magitrickle failed.'
+            return 0
+        fi
+        printf 'The service did not start. Comparing the installed program with the release.\n'
     fi
     # Pin both downloads to the same immutable release, even if latest changes.
     download "$release/SHA256SUMS" "$mt_tmp/SHA256SUMS" || die 'Cannot download release checksums.'
@@ -205,6 +243,10 @@ main() {
     download "$release/$package" "$mt_tmp/$package" || die 'Cannot download package.'
     printf '%s  %s\n' "$checksum" "$package" > "$mt_tmp/checksum"
     (cd "$mt_tmp" && sha256sum -c checksum) || die 'Package checksum mismatch; nothing installed.'
+    extract_program
+    if [ "$repairing" = true ] && program_is_intact; then
+        die 'The service did not start, although the program is intact. Check the router log.'
+    fi
 
     mkdir -p /opt/etc/opkg
     register_target
@@ -221,6 +263,8 @@ main() {
     elif [ -e "$config" ] || [ -L "$config" ]; then
         die 'Expected a regular config.yaml file. Nothing installed.'
     fi
+    rm -f "$mt_tmp/check-config"
+    check_space
 
     set --
     [ ! -d /opt/var/lib/magitrickle ] || set -- "$@" var/lib/magitrickle
@@ -246,24 +290,29 @@ main() {
     # the original MagiTrickle. Restore it and the config even after Ctrl-C, which
     # still ends the running opkg command.
     trap '' INT
-    if { [ -n "$installed" ] && ! "$opkg" flag ok magitrickle; } || ! "$opkg" "$@" install "$mt_tmp/$package"; then
+    # The package scripts must not treat a reinstallation as a removal.
+    if { [ -n "$installed" ] && ! "$opkg" flag ok magitrickle; } ||
+        ! MAGITRICKLE_UPDATE=1 "$opkg" "$@" install "$mt_tmp/$package"; then
         restore_config
+        register_target || :
         if [ -n "$installed" ]; then "$opkg" flag hold magitrickle; fi
+        [ -e /opt/bin/magitrickled ] ||
+            printf 'WeirdTrickle is no longer installed. If the service is running, it will not start after a reboot. Run the same command again.\n' >&2
         die 'Package installation failed. Configuration backup has been retained.'
     fi
     restore_config
     held=true
-    # Reinstalling removes the old package first, and this file with it. opkg
-    # ignores a package of an unregistered architecture.
-    [ -e /opt/etc/opkg/magitrickle-fork.conf ] || register_target || held=false
+    register_target || held=false
     "$opkg" flag hold magitrickle || held=false
     # opkg reports success even if it could not write some files. The program is
     # packed after all other files except the config.
-    if ! package_file ./opt/bin/magitrickled | cmp -s - /opt/bin/magitrickled; then
-        # Without the program, the next run reinstalls the package.
-        rm -f /opt/bin/magitrickled
-        die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.'
-    fi
+    program_is_intact || case "$?" in
+        1)
+            # Without the program, the next run reinstalls the package.
+            rm -f /opt/bin/magitrickled
+            die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.' ;;
+        *) die 'Cannot read the installed program, so the service was not restarted. Check the storage of /opt, then run: /opt/etc/init.d/S99magitrickle restart' ;;
+    esac
     trap 'exit 130' INT
     /opt/etc/init.d/S99magitrickle restart
     sleep 2

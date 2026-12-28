@@ -68,6 +68,14 @@ elif name == 'opkg':
     elif command == '--force-downgrade':
         if (root / 'installed').exists() and (root / 'installed').read_text() == pathlib.Path(args[-1]).name.split('_')[1] and '--force-reinstall' not in args:
             sys.exit(0)  # opkg treats the same version as already installed.
+        if '--force-reinstall' in args:  # opkg removes the installed package first.
+            if os.environ.get('FAKE_OLD_SCRIPTS'):
+                (root / 'opt/etc/opkg/magitrickle-fork.conf').unlink()
+            else:
+                for script in ['prerm', 'postrm']:
+                    subprocess.run(['sh', str(root / script), 'remove'], check=True)
+            for path in ['installed', 'opt/bin/magitrickled', 'opt/etc/init.d/S99magitrickle']:
+                (root / path).unlink(missing_ok=True)
         if os.environ.get('FAKE_INSTALL_FAIL'): sys.exit(1)
         (root / 'installed').write_text(pathlib.Path(args[-1]).name.split('_')[1])
         control = root / 'opt/lib/opkg/info/magitrickle.control'
@@ -80,8 +88,6 @@ elif name == 'opkg':
             program = data.extractfile('./opt/bin/magitrickled').read()
         # opkg does not report a full disk.
         (root / 'opt/bin/magitrickled').write_bytes(program[:100] if os.environ.get('FAKE_DISK_FULL') else program)
-        if '--force-reinstall' in args:  # This runs the old postrm with "remove".
-            (root / 'opt/etc/opkg/magitrickle-fork.conf').unlink()
         if os.environ.get('FAKE_PARTIAL_INSTALL_FAIL'): sys.exit(1)
         init = root / 'opt/etc/init.d/S99magitrickle'
         if not init.exists(): shutil.copy(sys.argv[0], init)
@@ -98,6 +104,8 @@ elif name == 'opkg':
         raise SystemExit('Unexpected opkg command: ' + command)
 elif name == 'S99magitrickle':
     if args == ['restart']:
+        if os.environ.get('FAKE_START_FAIL') or (root / 'opt/bin/magitrickled').read_bytes() == b'cut':
+            sys.exit(255)
         shutil.copyfile(root / 'opt/var/lib/magitrickle/config.yaml', root / 'started_with')
     elif args == ['check'] and not (root / 'started_with').exists():
         sys.exit(int(os.environ.get('FAKE_CHECK', '0')))
@@ -139,7 +147,8 @@ class InstallerTests(unittest.TestCase):
             source = re.sub(r'(?<!\.)/opt', str(self.opt), source)
             return source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
 
-        (self.root / 'postinst').write_text(sandbox('files/entware/_ipk/control/postinst'))
+        for name in ['postinst', 'prerm', 'postrm']:
+            (self.root / name).write_text(sandbox(f'files/entware/_ipk/control/{name}'))
         source = sandbox('install.sh')
         source = source.replace('sleep 2', ':')
         self.script = self.root / 'install.sh'
@@ -452,27 +461,28 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(lock.exists(), 'must not remove another updater lock')
 
     def test_architecture_registration_removed_only_on_uninstall(self):
-        source = (Path(__file__).resolve().parents[1] / 'files/entware/_ipk/control/postrm').read_text()
-        script = self.root / 'postrm'
-        script.write_text(source.replace('/opt', str(self.opt)))
         config = self.opt / 'etc/opkg/magitrickle-fork.conf'
         config.parent.mkdir(parents=True)
-        for action, remains in [('upgrade', True), ('remove', False), ('purge', False)]:
-            with self.subTest(action=action):
+        for action, update, remains in [('upgrade', '', True), ('remove', '1', True), ('remove', '', False), ('purge', '', False)]:
+            with self.subTest(action=action, update=update):
                 config.write_text('arch mipsel-3.4_kn 250\n')
-                subprocess.run(['sh', str(script), action], check=True)
+                subprocess.run(['sh', str(self.root / 'postrm'), action], check=True, env=dict(self.env, MAGITRICKLE_UPDATE=update))
                 self.assertEqual(config.exists(), remains)
 
     def test_service_stops_only_on_uninstall(self):
-        source = (Path(__file__).resolve().parents[1] / 'files/entware/_ipk/control/prerm').read_text()
-        script = self.root / 'prerm'
-        script.write_text(source.replace('/opt', str(self.opt)))
-        # A failure, such as a service which is not running, must not block the removal.
-        self.executable(self.opt / 'etc/init.d/S99magitrickle', f'#!/bin/sh\necho "$1" >> "{self.root}/actions"\nexit 1\n')
-        subprocess.run(['sh', str(script), 'upgrade', '9.9.9-1'], check=True)
-        self.assertFalse((self.root / 'actions').exists())
-        subprocess.run(['sh', str(script), 'remove'], check=True)
-        self.assertEqual((self.root / 'actions').read_text(), 'stop\n')
+        for action, update, pid, stops, removed in [
+            ('upgrade 9.9.9-1', '', '42', False, True),
+            ('remove', '1', '42', False, True),  # Reinstallation.
+            ('remove', '', '', True, True),
+            ('remove', '', '42', True, False),  # Still running after the stop.
+        ]:
+            with self.subTest(action=action, update=update, pid=pid):
+                (self.root / 'calls').write_text('')
+                self.executable(self.opt / 'bin/pidof', f'#!/bin/sh\necho {pid}\n')
+                result = subprocess.run(['sh', str(self.root / 'prerm'), *action.split()], capture_output=True,
+                                        env=dict(self.env, MAGITRICKLE_UPDATE=update))
+                self.assertEqual(result.returncode == 0, removed)
+                self.assertEqual((self.root / 'calls').read_text(), 'S99magitrickle stop\n' if stops else '')
 
     def test_current_version_is_noop(self):
         self.existing_config(self.version + '-1')
@@ -529,33 +539,96 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(config.read_bytes(), before)
 
         del self.env['FAKE_DISK_FULL']
-        self.assertIn('opkg --force-downgrade --force-reinstall install', self.run_installer())
+        calls = self.run_installer()
+        self.assertIn('opkg --force-downgrade --force-reinstall install', calls)
+        self.assertNotIn('S99magitrickle stop', calls)
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
-        # Without this file, opkg would ignore the package.
-        self.assertEqual((self.opt / 'etc/opkg/magitrickle-fork.conf').read_text(), 'arch mipsel-3.4_kn 250\n')
+
+    def test_unreadable_program_is_not_deleted(self):
+        self.existing_config()
+        self.executable(self.opt / 'bin/sha256sum', f'#!/bin/sh\n! grep -q force-downgrade "{self.root}/calls" || exit 1\n'
+                                                    f'exec {shutil.which("sha256sum")} "$@"\n')
+        self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+        self.assertIn('Cannot read the installed program', self.last_result.stderr)
+        self.assertEqual((self.opt / 'bin/magitrickled').read_bytes(), FAKE.encode())
+
+    def test_failed_reinstall_keeps_the_service_and_registration(self):
+        config = self.existing_config(self.version + '-1')
+        before = config.read_bytes()
+        registration = self.opt / 'etc/opkg/magitrickle-fork.conf'
+        for old_scripts in ['', '1']:
+            with self.subTest(old_scripts=old_scripts):
+                (self.root / 'installed').write_text(self.version + '-1')
+                (self.opt / 'bin/magitrickled').unlink(missing_ok=True)
+                self.env.update(FAKE_INSTALL_FAIL='1', FAKE_OLD_SCRIPTS=old_scripts)
+                self.assertNotIn('S99magitrickle stop', self.run_installer(success=False))
+                self.assertIn('no longer installed', self.last_result.stderr)
+                self.assertEqual(registration.read_text(), 'arch mipsel-3.4_kn 250\n')
+                self.assertEqual(config.read_bytes(), before)
+        del self.env['FAKE_INSTALL_FAIL']
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_missing_space_stops_before_any_changes(self):
+        config = self.existing_config()
+        config.write_bytes(b'#' * 600_000)
+        for available, success in [(1000, False), (1300, True)]:  # Room for the config twice.
+            with self.subTest(available=available):
+                self.executable(self.opt / 'bin/df', '#!/bin/sh\necho Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+                                                     f'echo /dev/sda1 9999 1 {available} 1% /opt\n')
+                self.assertEqual('opkg flag ok' in self.run_installer(success=success), success)
+                self.assertEqual('Not enough free space' in self.last_result.stderr, not success)
+                self.assertEqual((self.opt / 'var/backups/magitrickle').exists(), success)
+
+    def test_cut_program_is_reinstalled_when_the_service_does_not_start(self):
+        self.existing_config(self.version + '-1')
+        (self.opt / 'bin/magitrickled').write_bytes(b'cut')
+        self.env['FAKE_CHECK'] = '1'
+        self.assertIn('opkg --force-downgrade --force-reinstall install', self.run_installer())
+        self.assertEqual((self.opt / 'bin/magitrickled').read_bytes(), FAKE.encode())
+
+    def test_intact_program_is_not_reinstalled_when_the_service_does_not_start(self):
+        self.existing_config(self.version + '-1')
+        (self.opt / 'bin/magitrickled').write_bytes(FAKE.encode())
+        self.env.update(FAKE_CHECK='1', FAKE_START_FAIL='1')
+        self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
+        self.assertIn('program is intact', self.last_result.stderr)
+        self.assertFalse((self.opt / 'var/backups/magitrickle').exists())
 
     def test_config_left_in_the_opkg_backup_is_recovered(self):
         config = self.existing_config()
         before = config.read_bytes()
         saved = config.with_name('config.yaml-opkg.backup')
-        for left in [TEMPLATE, b'']:
+        for left in [TEMPLATE, TEMPLATE[:8], b'', None]:
             with self.subTest(config=left):
                 (self.root / 'installed').write_text('0.8.0-1')
                 saved.write_bytes(before)
                 # opkg keeps the date of the saved file; it is usually older than the template.
                 os.utime(saved, (0, 0))
-                config.write_bytes(left)
+                config.unlink()
+                if left is not None:
+                    config.write_bytes(left)
                 self.run_installer()
                 self.assertEqual((self.root / 'checked').read_bytes(), before)
                 self.assertEqual((self.root / 'started_with').read_bytes(), before)
                 self.assertFalse(saved.exists())
 
-    def test_config_edited_after_an_interrupted_install_is_kept(self):
+    def test_partial_opkg_backup_is_ignored(self):
         config = self.existing_config()
         before = config.read_bytes()
-        config.with_name('config.yaml-opkg.backup').write_bytes(b'groups: [old]\n')
+        config.with_name('config.yaml-opkg.backup').write_bytes(before[:10])
         self.run_installer()
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_two_different_configs_stop_the_update(self):
+        config = self.existing_config()
+        before = config.read_bytes()
+        saved = config.with_name('config.yaml-opkg.backup')
+        saved.write_bytes(b'groups: [other]\n')
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        self.assertIn('two different configs', self.last_result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(saved.read_bytes(), b'groups: [other]\n')
 
     def test_half_installed_current_version_is_reinstalled(self):
         self.existing_config(self.version + '-1')
