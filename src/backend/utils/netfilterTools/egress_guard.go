@@ -23,7 +23,7 @@ type egressGuard struct {
 	table     string  // empty if the platform has no such table
 	active    [2]bool // by iptables.Protocol
 	links     map[string]guardedLink
-	addresses [2][]string // the router's own, in iptables-save notation
+	addresses [2][]string // the router's own
 	listAddrs func() ([]net.Addr, error)
 }
 
@@ -226,12 +226,11 @@ func (g *egressGuard) routerAddresses() (addresses [2][]string, err error) {
 		if !addr.IsGlobalUnicast() {
 			continue
 		}
-		// iptables-save omits a full IPv4 mask but prints the IPv6 one.
+		family := iptables.ProtocolIPv6
 		if addr.Is4() {
-			addresses[iptables.ProtocolIPv4] = append(addresses[iptables.ProtocolIPv4], addr.String())
-		} else {
-			addresses[iptables.ProtocolIPv6] = append(addresses[iptables.ProtocolIPv6], addr.String()+"/128")
+			family = iptables.ProtocolIPv4
 		}
+		addresses[family] = append(addresses[family], addr.String())
 	}
 	for family := range addresses {
 		slices.Sort(addresses[family])

@@ -48,7 +48,7 @@ func TestEgressGuardFollowsRuleSets(t *testing.T) {
 		wanted, wanted2 string
 	}{
 		{iptables.ProtocolIPv4, "_4", "192.168.1.1/24", "203.0.113.9/32", "192.168.1.1", "203.0.113.9"},
-		{iptables.ProtocolIPv6, "_6", "2001:db8::1/64", "2001:db8:9::9/64", "2001:db8::1/128", "2001:db8:9::9/128"},
+		{iptables.ProtocolIPv6, "_6", "2001:db8::1/64", "2001:db8:9::9/64", "2001:db8::1", "2001:db8:9::9"},
 	} {
 		fake := iptables.NewFakeIPTables(family.proto)
 		addresses := ipNets(t, "127.0.0.1/8", "::1/128", "fe80::1/64", family.router)
