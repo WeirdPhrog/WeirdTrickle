@@ -99,9 +99,13 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		return
 	}
 
-	if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil {
-		log.Error().Err(err).Msg("failed to sync subscriptions")
+	refresh := func() {
+		// Stopping the service cancels a download. That is not a failure.
+		if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			log.Error().Err(err).Msg("failed to sync subscriptions")
+		}
 	}
+	refresh()
 
 	ticker := time.NewTicker(subscriptionAutoUpdateTick)
 	defer ticker.Stop()
@@ -111,9 +115,7 @@ func (a *App) StartSubscriptionAutoUpdate(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := a.syncDueSubscriptions(ctx, time.Now()); err != nil {
-				log.Error().Err(err).Msg("failed to sync subscriptions")
-			}
+			refresh()
 		}
 	}
 }
@@ -268,9 +270,10 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 		}
 		list, err := a.FetchSubscriptionList(ctx, item.url)
 		if err != nil {
-			if ctx.Err() == nil {
-				a.subscriptionFailed(item.id, item.url, now.Add(time.Since(started)))
+			if ctx.Err() != nil {
+				return false, ctx.Err()
 			}
+			a.subscriptionFailed(item.id, item.url, now.Add(time.Since(started)))
 			log.Error().Err(err).Str("subscription", item.id.String()).Msg("failed to fetch subscription")
 			continue
 		}

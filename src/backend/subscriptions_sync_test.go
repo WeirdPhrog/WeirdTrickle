@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,9 @@ import (
 	"magitrickle/constant"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
@@ -194,6 +198,37 @@ func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.
 	}
 	if requests.Load() != 3 || len(a.subscriptionRetries) != 0 {
 		t.Fatal("manual sync did not bypass and reset the retry delay")
+	}
+}
+
+// Stopping the service cancels a download. The log must not report it as an
+// error, and lists fetched before it must not reach the rules being removed.
+func TestStoppedSyncIsNotAFailure(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&output)
+	defer func() { log.Logger = previous }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	first := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 86400}
+	second := &models.Subscription{ID: intID.ID{2}, Enable: true, URL: "https://two.test", Interval: 86400}
+	a := &App{
+		config:        constant.DefaultAppConfig,
+		subscriptions: []*models.Subscription{first, second},
+		subscriptionFetch: func(ctx context.Context, url, _ string) (string, error) {
+			if url == second.URL {
+				cancel()
+				return "", ctx.Err()
+			}
+			return "new.example", nil
+		},
+	}
+	a.StartSubscriptionAutoUpdate(ctx)
+	if output.Len() != 0 {
+		t.Fatalf("logged a cancelled download: %s", &output)
+	}
+	if len(first.Rules) != 0 || first.LastCheck != 0 || len(a.subscriptionRetries) != 0 {
+		t.Fatalf("a cancelled sync changed the subscriptions: %+v, %v", first, a.subscriptionRetries)
 	}
 }
 
