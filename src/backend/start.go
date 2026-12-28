@@ -117,6 +117,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	addresses.connect()
 	defer addresses.close()
 
+	// Later address changes reach the guard through the event loop.
+	a.nfHelper.InitEgressGuard()
+
 	errChan := make(chan error, 4)
 
 	if !a.Config().DNSProxy.DisableRemap53 {

@@ -29,8 +29,9 @@ type Helper struct {
 
 	StartIdx uint32
 
-	directMu   sync.Mutex
+	mu         sync.Mutex             // protects the fields below
 	directSets map[string]directState // ipset base names of enabled direct rule sets
+	guard      egressGuard
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -57,6 +58,7 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 		IPTables4:   ipt4,
 		IPTables6:   ipt6,
 		StartIdx:    startIdx,
+		guard:       egressGuard{table: egressGuardTable},
 	}, nil
 }
 

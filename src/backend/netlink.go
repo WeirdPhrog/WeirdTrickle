@@ -152,6 +152,18 @@ func (a *App) refreshDNSRemap() error {
 	return a.dnsOverrider.UpdateAddresses(addresses)
 }
 
+func (a *App) refreshEgressGuard() error {
+	if a.nfHelper == nil {
+		return nil
+	}
+	if outdated, err := a.nfHelper.EgressGuardOutdated(); err != nil || !outdated {
+		return err
+	}
+	a.stateMu.Lock() // See refreshDNSRemap.
+	defer a.stateMu.Unlock()
+	return a.nfHelper.RefreshEgressGuard()
+}
+
 // A nil batch reconciles everything after reconnect and once a minute.
 // DHCP may install its gateway after the last address notification.
 func (a *App) resyncNetworkState() error {
@@ -159,8 +171,8 @@ func (a *App) resyncNetworkState() error {
 }
 
 func (a *App) applyNetworkChanges(changes networkChanges) error {
-	// Address removals and link deletions can also change the DNS remap.
-	errs := []error{a.refreshDNSRemap()}
+	// Address removals and link deletions can also change these two.
+	errs := []error{a.refreshDNSRemap(), a.refreshEgressGuard()}
 	if changes != nil && len(changes) == 0 {
 		return errors.Join(errs...)
 	}
