@@ -59,8 +59,10 @@ class PackageTests(unittest.TestCase):
                     self.assertTrue(member.name == '.' or str(Path(member.name).parent) in seen, member.name)
                     seen.add(str(Path(member.name)))
 
-    def test_entware_scripts_are_executable(self):
-        control, _ = self.build('entware', 'mipsel-3.4')
+    def test_entware_scripts(self):
+        control, data = self.build('entware', 'mipsel-3.4')
+        size = data.getmember('./opt/usr/share/magitrickle/config.yaml').size
+        self.assertIn(f'= {size} ]', control.extractfile('./postinst').read().decode())
         for name in ['preinst', 'prerm', 'postinst', 'postrm']:
             self.assertEqual(control.getmember(f'./{name}').mode & 0o111, 0o111, name)
 

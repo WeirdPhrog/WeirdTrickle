@@ -263,6 +263,7 @@ ifeq ($(PLATFORM),entware)
 		DEPS="$$DEPS, socat"; \
 	fi; \
 	echo "Depends: $$DEPS" >> $(IPK_CONTROL_DIR)/control
+	sed -i "s/@TEMPLATE_SIZE@/$$(wc -c < "$(USRSHARE_DIR)/magitrickle/config.yaml")/" "$(IPK_CONTROL_DIR)/postinst"
 endif
 ifeq ($(PLATFORM),openwrt)
 	echo "Depends: libc, ca-bundle, iptables-nft, iptables-mod-conntrack-extra, kmod-ipt-nat, kmod-ipt-ipset, ip6tables-nft" >> $(IPK_CONTROL_DIR)/control

@@ -1,24 +1,26 @@
 #!/bin/sh
 
-# The package has no config.yaml of its own, so that opkg never replaces the
-# user's file. While replacing packages up to 2.6.2, opkg also makes a copy of it.
 config=/opt/var/lib/magitrickle/config.yaml
 template=/opt/usr/share/magitrickle/config.yaml
+# preinst has made sure that this copy is a new one.
 saved=$config-opkg.backup
-if [ ! -e "$config" ]; then
+if [ -e "$config" ]; then
+    if [ ! -s "$saved" ] || cmp -s "$saved" "$config"; then
+        rm -f "$saved"
+    else
+        # The service has saved newer settings since.
+        mv "$saved" "$config-opkg.old"
+    fi
+else
     mkdir -p "${config%/*}" || exit 1
     if [ -s "$saved" ]; then
         mv "$saved" "$config" || exit 1
-    else
+    elif [ "$(wc -c < "$template")" = @TEMPLATE_SIZE@ ]; then
         cp "$template" "$config.new" && mv "$config.new" "$config" || exit 1
-    fi
-elif [ -s "$saved" ]; then
-    if cmp -s "$saved" "$config"; then
-        rm -f "$saved"
-    elif ! cmp -s "$template" "$config"; then
-        # The service has saved newer settings since. The default config, however,
-        # is left by an interrupted installation: install.sh asks what to keep.
-        mv "$saved" "$config-opkg.old"
+    else
+        # opkg does not notice a full disk. Makefile fills in the size.
+        echo "$template was not written completely; /opt may be full. Free some space and install the package again." >&2
+        exit 1
     fi
 fi
 

@@ -94,7 +94,7 @@ elif name == 'opkg':
             files = {member.name: data.extractfile(member).read() for member in data}
         template = files.pop('./opt/var/lib/magitrickle/config.yaml', None)
         cached = installed_files.read_text() if installed_files.exists() else ''
-        if not template: subprocess.run(['sh', str(root / 'preinst'), 'upgrade'], check=True)
+        if not template and subprocess.run(['sh', str(root / 'preinst'), 'upgrade']).returncode: sys.exit(1)
         if config.exists() and (conffile.exists() or template): shutil.copy2(config, saved)
         # opkg reads the list only now. If it ever changes that, the config must survive too.
         listed = cached if os.environ.get('FAKE_CACHED_LIST') or not installed_files.exists() else installed_files.read_text()
@@ -103,7 +103,8 @@ elif name == 'opkg':
             os.kill(os.getppid(), signal.SIGKILL)
             sys.exit(1)
         # opkg does not report a full disk.
-        if os.environ.get('FAKE_DISK_FULL'): files['./opt/bin/magitrickled'] = files['./opt/bin/magitrickled'][:100]
+        if os.environ.get('FAKE_DISK_FULL'):
+            files = {path: content[:5] if path.endswith('.yaml') else content[:100] for path, content in files.items()}
         if template: files['./opt/var/lib/magitrickle/config.yaml'] = template
         for path, content in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -183,7 +184,9 @@ class InstallerTests(unittest.TestCase):
             return source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
 
         for name in ['preinst', 'postinst', 'prerm', 'postrm']:
-            (self.root / name).write_text(sandbox(f'files/entware/_ipk/control/{name}'))
+            # Makefile fills in the size of the template.
+            script = sandbox(f'files/entware/_ipk/control/{name}').replace('@TEMPLATE_SIZE@', str(len(TEMPLATE)))
+            (self.root / name).write_text(script)
         source = sandbox('install.sh')
         source = source.replace('sleep 2', ':')
         self.script = self.root / 'install.sh'
@@ -284,7 +287,13 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('S99magitrickle', calls)
         self.assertFalse((self.root / 'installed').exists())
 
-    def test_standalone_opkg_keeps_the_config_and_starts_the_service(self):
+    def run_script(self, name, success=True):
+        result = subprocess.run(['sh', str(self.root / name), 'configure'], text=True, capture_output=True,
+                                env=dict(self.env, PATH=f'{self.opt}/bin:{self.env["PATH"]}'))
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stderr
+
+    def test_postinst_keeps_the_config_and_starts_the_service(self):
         config = self.existing_config()
         before = config.read_bytes()
         saved = config.with_name('config.yaml-opkg.backup')
@@ -292,8 +301,8 @@ class InstallerTests(unittest.TestCase):
         template.parent.mkdir(parents=True)
         template.write_bytes(TEMPLATE)
         for content, copy, expected, left in [
-            (before, None, before, []), (before, before, before, []), (before, b'old', before, ['config.yaml-opkg.old']),
-            (TEMPLATE, before, TEMPLATE, ['config.yaml-opkg.backup']),  # An interrupted rollback.
+            (before, None, before, []), (before, before, before, []), (before, b'', before, []),
+            (before, b'old', before, ['config.yaml-opkg.old']),
             (None, before, before, []), (None, None, TEMPLATE, []), (None, b'', TEMPLATE, ['config.yaml-opkg.backup']),
         ]:
             with self.subTest(config=content, copy=copy):
@@ -301,9 +310,65 @@ class InstallerTests(unittest.TestCase):
                 for path, data in [(config, content), (saved, copy)]:
                     path.unlink(missing_ok=True)
                     if data is not None: path.write_bytes(data)
-                subprocess.run(['sh', str(self.root / 'postinst'), 'configure'], env=self.env, check=True)
+                self.run_script('postinst')
                 self.assertEqual((self.root / 'started_with').read_bytes(), expected)
                 self.assertEqual([path.name for path in config.parent.iterdir() if path != config], left)
+
+    def test_postinst_does_not_use_an_incomplete_template(self):
+        template = self.opt / 'usr/share/magitrickle/config.yaml'
+        template.parent.mkdir(parents=True)
+        for content in [b'', TEMPLATE[:5], None]:
+            with self.subTest(template=content):
+                template.unlink(missing_ok=True)
+                if content is not None: template.write_bytes(content)
+                self.assertIn('/opt may be full', self.run_script('postinst', success=False))
+                self.assertFalse((self.opt / 'var/lib/magitrickle/config.yaml').exists())
+        self.assertFalse((self.root / 'started_with').exists())
+
+    def test_preinst_stops_if_the_right_config_is_unknown(self):
+        config = self.existing_config()
+        saved = config.with_name('config.yaml-opkg.backup')
+        before = config.read_bytes()
+        file_list = self.opt / 'lib/opkg/info/magitrickle.list'
+        listed = file_list.read_text()
+        saved.write_bytes(before)
+        self.executable(self.opt / 'bin/cmp', f'#!/bin/sh\n[ -z "$FAKE_READ_FAIL" ] || exit 2\nexec {shutil.which("cmp")} "$@"\n')
+        for content, failing in [(TEMPLATE, ''), (before, '1')]:
+            with self.subTest(config=content, failing=failing):
+                config.write_bytes(content)
+                self.env['FAKE_READ_FAIL'] = failing
+                self.assertIn('Keep the right one as config.yaml', self.run_script('preinst', success=False))
+                self.assertEqual((config.read_bytes(), saved.read_bytes()), (content, before))
+                self.assertEqual(file_list.read_text(), listed)
+        self.env['FAKE_READ_FAIL'] = ''
+        for content in [before, None]:  # The files are the same, or only the copy is left.
+            with self.subTest(config=content):
+                if content is None: config.unlink()
+                self.run_script('preinst')
+                self.assertEqual(config.read_bytes(), before)
+                self.assertNotIn(str(config), file_list.read_text())
+
+    def test_preinst_stops_if_opkg_would_delete_the_config(self):
+        config = self.existing_config()
+        before = config.read_bytes()
+        self.executable(self.opt / 'bin/sed', '#!/bin/sh\nexit 1\n')
+        self.assertIn('opkg would delete config.yaml', self.run_script('preinst', success=False))
+        self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+        self.assertEqual((self.root / 'installed').read_text(), '0.8.0-1')
+        self.assertEqual((self.opt / 'bin/magitrickled').read_bytes(), b'installed program')
+        self.assertEqual((self.root / 'flag').read_text(), 'hold')
+        (self.opt / 'bin/sed').unlink()
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_new_installation_is_repeated_after_a_full_disk(self):
+        self.env['FAKE_DISK_FULL'] = '1'
+        self.run_installer(success=False)
+        self.assertIn('/opt may be full', self.last_result.stderr)
+        self.assertFalse((self.opt / 'var/lib/magitrickle/config.yaml').exists())
+        del self.env['FAKE_DISK_FULL']
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), TEMPLATE)
 
     def test_hold_failure_does_not_skip_restoring_and_starting(self):
         before = self.existing_config().read_bytes()

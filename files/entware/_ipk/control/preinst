@@ -1,8 +1,25 @@
 #!/bin/sh
 
-# Packages up to 2.6.2 contain the user's config.yaml, and opkg would delete it as
-# an obsolete file. It reads the list of these files after running this script.
+# The package has no config.yaml of its own, so that opkg never replaces the
+# user's file. Packages up to 2.6.2 contain it.
+config=/opt/var/lib/magitrickle/config.yaml
+
+# While replacing or installing one of those, opkg keeps the user's file in this
+# copy. If it already exists, an earlier installation was interrupted.
+saved=$config-opkg.backup
+if [ -s "$saved" ] && [ ! -e "$config" ]; then
+    mv "$saved" "$config" || exit 1
+elif [ -s "$saved" ] && ! cmp -s "$saved" "$config"; then
+    echo "An interrupted installation left $config, which may be the default one, and $saved. They differ or cannot be read. Keep the right one as config.yaml, move the other one away and install the package again. Nothing installed." >&2
+    exit 1
+fi
+
+# opkg would delete config.yaml as an obsolete file of the old package. It reads
+# the list of these files after running this script.
 list=/opt/lib/opkg/info/magitrickle.list
-[ ! -e "$list" ] || sed -i '\#^/opt/var/lib/magitrickle/config\.yaml$#d' "$list"
+if [ -e "$list" ] && ! sed -i '\#^/opt/var/lib/magitrickle/config\.yaml$#d' "$list"; then
+    echo "Cannot change $list, so opkg would delete config.yaml. Check the storage of /opt. Nothing installed." >&2
+    exit 1
+fi
 
 exit 0
