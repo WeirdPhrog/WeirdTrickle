@@ -17,9 +17,9 @@ import (
 )
 
 func TestShippedDefaultConfigsLoad(t *testing.T) {
-	for _, platform := range []string{"common", "openwrt"} {
+	for platform, directory := range map[string]string{"entware": "usr/share", "openwrt": "var/lib"} {
 		t.Run(platform, func(t *testing.T) {
-			filename := filepath.Join("..", "..", "files", platform, "var", "lib", "magitrickle", "config.yaml")
+			filename := filepath.Join("..", "..", "files", platform, directory, "magitrickle", "config.yaml")
 			if err := CheckConfig(filename); err != nil {
 				t.Fatal(err)
 			}
