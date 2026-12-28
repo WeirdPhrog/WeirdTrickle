@@ -243,23 +243,26 @@ func (ipt *IPTables) Probe(tables ...string) error {
 	ipt.sync.Lock()
 	defer ipt.sync.Unlock()
 
-	buf := new(bytes.Buffer)
-	for _, table := range tables {
-		fmt.Fprintf(buf, "*%s\nCOMMIT\n", table)
-	}
+	var failed string // empty while reading: that is not about any one table
 	err := ipt.retryLock(func() error {
-		if _, err := ipt.executable.Save(); err != nil {
-			return err
-		}
-		return ipt.executable.Restore(buf.Bytes())
+		_, err := ipt.executable.Save()
+		return err
 	})
-	if err != nil && ipt.lacks(tables, err) {
+	// One table at a time, because only the absence of the table that failed
+	// explains the failure. Others may just not be initialized yet.
+	for i := 0; err == nil && i < len(tables); i++ {
+		failed = tables[i]
+		err = ipt.retryLock(func() error {
+			return ipt.executable.Restore([]byte("*" + failed + "\nCOMMIT\n"))
+		})
+	}
+	if err != nil && ipt.lacks(failed, err) {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return err
 }
 
-func (ipt *IPTables) lacks(tables []string, cause error) bool {
+func (ipt *IPTables) lacks(table string, cause error) bool {
 	if errors.Is(cause, exec.ErrNotFound) {
 		return true
 	}
@@ -271,7 +274,7 @@ func (ipt *IPTables) lacks(tables []string, cause error) bool {
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	return slices.ContainsFunc(tables, func(table string) bool { return !slices.Contains(known, table) })
+	return table != "" && !slices.Contains(known, table)
 }
 
 func (ipt *IPTables) Commit() (err error) {
