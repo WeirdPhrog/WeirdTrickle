@@ -58,29 +58,110 @@ func TestCommitRetriesLockConflictFromFreshSnapshot(t *testing.T) {
 	}
 }
 
-func TestCommitRetryIsBoundedAndDoesNotRetrySyntaxErrors(t *testing.T) {
+// rebuiltExecutable replaces the table, as the firmware does, between our save
+// and restore.
+type rebuiltExecutable struct {
+	*FakeIPTables
+	rebuilds, restores int
+}
+
+func (e *rebuiltExecutable) Restore(data []byte) error {
+	e.restores++
+	if e.restores <= e.rebuilds {
+		e.rules["mangle"] = map[string][]Rule{}
+		e.SetInitialRules("mangle", "PREROUTING", [][]string{{"-j", "VENDOR"}})
+		return &commandFailure{"iptables-restore", errors.New("exit 2"),
+			"iptables-restore v1.4.21: Couldn't load target `MT_1':No such file or directory"}
+	}
+	return e.FakeIPTables.Restore(data)
+}
+
+func TestCommitSurvivesRebuildBetweenSaveAndRestore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &rebuiltExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4)}
+		e.SetInitialRules("mangle", "PREROUTING", nil)
+		ipt := NewIPTables(e)
+		if err := errors.Join(
+			ipt.RegisterChainPatch("mangle", "PREROUTING"),
+			ipt.RegisterChainOverride("mangle", "MT_1"),
+			ipt.Append("mangle", "MT_1", "-j", "RETURN"),
+			ipt.Append("mangle", "PREROUTING", "-j", "MT_1"),
+			ipt.Commit(),
+		); err != nil {
+			t.Fatal(err)
+		}
+		// The next change relies on MT_1, which the rebuilds remove.
+		e.restores, e.rebuilds = 0, conflictRetries
+		if err := errors.Join(
+			ipt.RegisterChainOverride("mangle", "MT_2"),
+			ipt.Append("mangle", "MT_2", "-j", "MT_1"),
+			ipt.Commit(),
+		); err != nil {
+			t.Fatal(err)
+		}
+		rules := e.GetRules("mangle", "PREROUTING")
+		if e.restores != conflictRetries+1 || len(rules) != 2 || rules[0][1] != "VENDOR" || rules[1][1] != "MT_1" {
+			t.Fatalf("restores=%d PREROUTING=%v", e.restores, rules)
+		}
+		if len(e.GetRules("mangle", "MT_1")) != 1 || len(e.GetRules("mangle", "MT_2")) != 1 {
+			t.Fatal("own chains were not rebuilt")
+		}
+	})
+}
+
+func TestCommitRetriesAreBounded(t *testing.T) {
 	for _, tc := range []struct {
 		message string
 		calls   int
+		wait    time.Duration
 	}{
-		{"Resource temporarily unavailable", 6},
-		{"line 8 failed: invalid target", 1},
-		{"cannot open xtables lock: Permission denied", 1},
+		{"Resource temporarily unavailable", 6, 3 * time.Second},
+		{"line 8 failed", conflictRetries + 1, 700 * time.Millisecond},
+		{"cannot open xtables lock: Permission denied", 1, 0},
+		{"unable to initialize table 'raw_out'", 1, 0},
 	} {
-		e := &contendedExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4), failures: 10,
-			failure: &commandFailure{"iptables-restore", errors.New("exit 4"), tc.message}}
+		synctest.Test(t, func(t *testing.T) {
+			e := &contendedExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4), failures: 100,
+				failure: &commandFailure{"iptables-restore", errors.New("exit 4"), tc.message}}
+			e.SetInitialRules("mangle", "PREROUTING", nil)
+			ipt := NewIPTables(e)
+			if err := ipt.RegisterChainOverride("mangle", "MT_ROUTE"); err != nil {
+				t.Fatal(err)
+			}
+			if err := ipt.Append("mangle", "MT_ROUTE", "-j", "RETURN"); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			err := ipt.Commit()
+			if elapsed := time.Since(start); !errors.Is(err, e.failure) || e.restores != tc.calls || elapsed != tc.wait {
+				t.Fatalf("%s: error=%v calls=%d elapsed=%v", tc.message, err, e.restores, elapsed)
+			}
+		})
+	}
+}
+
+// Many groups are removed one by one, so a firewall that refuses every change
+// must not delay the shutdown by a full round of retries for each of them.
+func TestConflictRetriesShareTheCleanupBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &contendedExecutable{FakeIPTables: NewFakeIPTables(ProtocolIPv4), failures: 1000,
+			failure: &commandFailure{"iptables-restore", errors.New("exit 1"), "line 8 failed"}}
 		e.SetInitialRules("mangle", "PREROUTING", nil)
 		ipt := NewIPTables(e)
-		if err := ipt.RegisterChainOverride("mangle", "MT_ROUTE"); err != nil {
+		if err := ipt.RegisterChainPatch("mangle", "PREROUTING"); err != nil {
 			t.Fatal(err)
 		}
-		if err := ipt.Append("mangle", "MT_ROUTE", "-j", "RETURN"); err != nil {
-			t.Fatal(err)
+		CleanupRetries(ipt)
+		start := time.Now()
+		for range 50 {
+			if err := errors.Join(ipt.Append("mangle", "PREROUTING", "-j", "RETURN"), ipt.Commit()); err == nil {
+				t.Fatal("failure was ignored")
+			}
 		}
-		if err := ipt.Commit(); err == nil || e.restores != tc.calls {
-			t.Fatalf("error=%v calls=%d", err, e.restores)
+		if elapsed := time.Since(start); elapsed != lockWait {
+			t.Fatalf("cleanup waited %v", elapsed)
 		}
-	}
+	})
 }
 
 func TestFirstReadRetriesOnlyLockConflicts(t *testing.T) {

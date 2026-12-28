@@ -300,7 +300,7 @@ func (ipt *IPTables) Commit() (err error) {
 	}()
 	// Re-read and recompile after contention: another process may have changed
 	// rules while we waited. Old Keenetic restore binaries do not support -w.
-	return ipt.retryLock(func() error {
+	return ipt.retryCommit(func() error {
 		buf.Reset()
 		return ipt.commitAttempt(buf)
 	})
