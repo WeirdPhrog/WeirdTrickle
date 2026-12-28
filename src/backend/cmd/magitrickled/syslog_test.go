@@ -68,16 +68,28 @@ func TestSyslogGetsWarningsAndErrorsOnly(t *testing.T) {
 	}
 }
 
+// On a busy router the daemon may stall while it prepares a line. That time must
+// not count towards the send timeout, or the line is lost and sending pauses.
+func TestSyslogSendsAfterAStall(t *testing.T) {
+	path, conn := listenSyslog(t)
+	newSyslogWriter(path).send(time.Now().Add(-2*syslogTimeout), syslogWarning, "WRN late line")
+	if line := readSyslog(t, conn); !strings.HasSuffix(line, ": WRN late line\n") {
+		t.Fatalf("line: %q", line)
+	}
+}
+
 func TestSyslogCapsLinesPerMinute(t *testing.T) {
 	path, conn := listenSyslog(t)
 	writer := newSyslogWriter(path)
 	logger := zerolog.New(writer)
 
-	for range syslogPerMinute + 5 {
-		logger.Error().Msg("failed to process request")
-	}
+	// Read as we go: the kernel may queue only ten unread lines.
 	for range syslogPerMinute {
+		logger.Error().Msg("failed to process request")
 		readSyslog(t, conn)
+	}
+	for range 5 {
+		logger.Error().Msg("failed to process request")
 	}
 	assertNoSyslog(t, conn)
 

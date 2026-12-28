@@ -106,8 +106,8 @@ func (s *syslogWriter) send(now time.Time, severity int, message string) {
 			return
 		}
 	}
-	_ = s.conn.SetWriteDeadline(now.Add(syslogTimeout))
 	line := fmt.Sprintf("<%d>%s %s[%d]: %s\n", syslogDaemon|severity, now.Format(time.Stamp), syslogTag, os.Getpid(), message)
+	_ = s.conn.SetWriteDeadline(time.Now().Add(syslogTimeout)) // now may be long past
 	if _, err := s.conn.Write([]byte(line)); err != nil {
 		_ = s.conn.Close()
 		s.conn, s.pausedUntil = nil, now.Add(syslogRetry)
