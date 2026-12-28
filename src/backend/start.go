@@ -117,6 +117,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	addresses.connect()
 	defer addresses.close()
 
+	// Later address changes reach the guard through the event loop. It also
+	// repeats a failed attempt.
+	guardErr := a.nfHelper.InitEgressGuard()
+
 	errChan := make(chan error, 4)
 
 	if !a.Config().DNSProxy.DisableRemap53 {
@@ -187,6 +191,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			networkRepair.fail()
 		}
 	}
+	recordNetworkError(guardErr)
 	repairNetwork := func() {
 		if err := a.resyncNetworkState(); err != nil {
 			recordNetworkError(err)
@@ -271,18 +276,38 @@ func (a *App) cleanupRouting() {
 }
 
 func (a *App) ForceCommitIPTables() error {
+	// The firmware may have changed policy routing too. The event loop checks it.
+	a.requestNetworkRepair()
+	err := a.commitIPTables()
+	if err != nil {
+		// The check above may have finished during the retries of this commit.
+		a.requestNetworkRepair()
+	}
+	return err
+}
+
+func (a *App) requestNetworkRepair() {
+	select {
+	case a.firewallRebuilt <- struct{}{}:
+	default:
+	}
+}
+
+// Nothing else would notice rules that a failed hook left missing: network
+// checks do not read iptables, and the next hook may be hours away.
+func (a *App) reapplyFirewall() error {
+	if !a.firewallDirty.Swap(false) {
+		return nil
+	}
+	return a.commitIPTables()
+}
+
+func (a *App) commitIPTables() error {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	if a.nfHelper == nil {
 		return nil
 	}
-
-	// The firmware may have changed policy routing too. The event loop checks it.
-	select {
-	case a.firewallRebuilt <- struct{}{}:
-	default:
-	}
-
 	// A failure in one family must not leave the other without its rules.
 	var errs []error
 	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
@@ -290,6 +315,7 @@ func (a *App) ForceCommitIPTables() error {
 			continue
 		}
 		if err := ipt.Commit(); err != nil {
+			a.firewallDirty.Store(true)
 			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
 	}

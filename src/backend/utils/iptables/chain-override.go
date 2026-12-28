@@ -1,6 +1,8 @@
 package iptables
 
 import (
+	"bytes"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +21,7 @@ func (c *chainOverride) Compile(chainName []byte, existedRules []Rule) ([]comman
 	if existedRules != nil && len(existedRules) == len(c.rules) {
 		match := true
 		for idx, r := range c.rules {
-			if !ruleEqual(r, existedRules[idx]) && !equivalentMark(r, existedRules[idx]) {
+			if !ruleEqual(r, existedRules[idx]) && !equivalentMark(r, existedRules[idx]) && !equivalentSource(r, existedRules[idx]) {
 				match = false
 				break
 			}
@@ -56,6 +58,28 @@ func equivalentMark(want, got Rule) bool {
 			string(got[3]) == "--nfmask" && string(got[4]) == "0xffffffff" && string(got[5]) == "--ctmask" && string(got[6]) == "0xffffffff"
 	}
 	return false
+}
+
+// Whether iptables-save prints the full mask of a host in --ctorigsrc depends
+// on its version and the address family.
+func equivalentSource(want, got Rule) bool {
+	if len(want) != len(got) {
+		return false
+	}
+	for i := range want {
+		if bytes.Equal(want[i], got[i]) {
+			continue
+		}
+		if i == 0 || string(want[i-1]) != "--ctorigsrc" {
+			return false
+		}
+		addr, err := netip.ParseAddr(string(want[i]))
+		prefix, prefixErr := netip.ParsePrefix(string(got[i]))
+		if err != nil || prefixErr != nil || !prefix.IsSingleIP() || prefix.Addr() != addr {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *chainOverride) Append(r Rule) error {

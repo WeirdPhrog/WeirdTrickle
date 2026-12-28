@@ -59,6 +59,7 @@ type App struct {
 	subscriptions        []*models.Subscription
 
 	firewallRebuilt chan struct{} // netfilter.d hook -> event loop
+	firewallDirty   atomic.Bool   // a hook left rules missing; the event loop applies them again
 }
 
 // New создаёт новый экземпляр App

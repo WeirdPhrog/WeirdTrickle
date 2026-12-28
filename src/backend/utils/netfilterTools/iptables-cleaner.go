@@ -77,9 +77,13 @@ func (nh *Helper) cleanIPTables(ipt *iptables.IPTables) error {
 
 func (nh *Helper) CleanIPTables() error {
 	// The ROUTE chain and its direct exemptions are removed with the rest.
-	nh.directMu.Lock()
+	nh.mu.Lock()
 	nh.directSets = nil
-	nh.directMu.Unlock()
+	nh.guard.links = nil
+	nh.guard.active = [2]bool{}
+	nh.guard.repairPending = false
+	nh.guard.settled, nh.guard.failures = [2]bool{}, [2]int{}
+	nh.mu.Unlock()
 	var errs []error
 	errs = append(errs, nh.cleanIPTables(nh.IPTables4))
 	errs = append(errs, nh.cleanIPTables(nh.IPTables6))

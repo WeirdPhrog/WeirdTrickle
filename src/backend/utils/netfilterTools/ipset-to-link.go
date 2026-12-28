@@ -123,6 +123,11 @@ func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
 		return fmt.Errorf("failed to append rule to POSTROUTING: %w", err)
 	}
 
+	err = r.nh.guardLink(ipt, r.ipset.ipsetName, guardedLink{r.ifaceName, r.mark})
+	if err != nil {
+		return fmt.Errorf("failed to guard egress: %w", err)
+	}
+
 	err = ipt.Commit()
 	if err != nil {
 		return fmt.Errorf("failed to commit iptables rules: %w", err)
@@ -176,6 +181,11 @@ func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
 	err = ipt.Delete("nat", "POSTROUTING", "-j", r.chainName)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+	}
+
+	err = r.nh.unguardLink(ipt, r.ipset.ipsetName)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("failed to release egress guard: %w", err))
 	}
 
 	err = ipt.Commit()
@@ -576,6 +586,9 @@ func (r *IPSetToLink) SetInterface(name string) error {
 				if err := ipt.Append("filter", r.chainName, "-o", name, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", "ACCEPT"); err != nil {
 					return err
 				}
+			}
+			if err := r.nh.guardLink(ipt, r.ipset.ipsetName, guardedLink{name, r.mark}); err != nil {
+				return err
 			}
 			if err := ipt.Commit(); err != nil {
 				return err

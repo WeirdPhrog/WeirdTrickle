@@ -43,8 +43,8 @@ func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
 // rule set is enabled or refreshed. Ordering within each tier is unchanged.
 // Call once after CleanIPTables, before enabling any rule sets.
 func (nh *Helper) InitRouting() error {
-	nh.directMu.Lock()
-	defer nh.directMu.Unlock()
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
 	direct := nh.directSetNamesLocked()
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
 		if ipt == nil {
@@ -106,8 +106,8 @@ const (
 // even when the state is unchanged: after a partial failure one family may
 // still differ, and an unchanged commit is a no-op.
 func (nh *Helper) setDirect(ipsetName string, state directState) error {
-	nh.directMu.Lock()
-	defer nh.directMu.Unlock()
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
 	previous := nh.directSets[ipsetName]
 	if nh.directSets == nil {
 		nh.directSets = make(map[string]directState)
@@ -131,6 +131,9 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 			if err := nh.appendRouteRules(ipt, direct); err != nil {
 				return err
 			}
+			if err := nh.stageGuardLocked(ipt); err != nil {
+				return err
+			}
 			if err := ipt.Commit(); err != nil {
 				return err
 			}
@@ -149,8 +152,8 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 }
 
 func (nh *Helper) isDirect(ipsetName string) bool {
-	nh.directMu.Lock()
-	defer nh.directMu.Unlock()
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
 	return nh.directSets[ipsetName] != directAbsent
 }
 
