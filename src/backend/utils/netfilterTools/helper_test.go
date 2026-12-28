@@ -4,7 +4,9 @@ package netfilterTools
 
 import (
 	"errors"
+	"io/fs"
 	"net/netip"
+	"os/exec"
 	"testing"
 	"testing/synctest"
 
@@ -16,8 +18,12 @@ import (
 
 type unavailableIPTables struct {
 	*iptables.FakeIPTables
-	err error
+	err       error
+	tables    []string
+	tablesErr error
 }
+
+func (f *unavailableIPTables) Tables() ([]string, error) { return f.tables, f.tablesErr }
 
 func (f *unavailableIPTables) Restore(data []byte) error {
 	if f.err != nil {
@@ -27,22 +33,31 @@ func (f *unavailableIPTables) Restore(data []byte) error {
 }
 
 func TestDropUnavailableIPv6(t *testing.T) {
-	missing := errors.New("can't initialize ip6tables table `nat': Table does not exist")
+	withoutNAT, all := []string{"filter", "mangle"}, []string{"filter", "mangle", "nat"}
+	noTable, noUtility := iptables.FakeTableError("nat"), &exec.Error{Name: "ip6tables-restore", Err: exec.ErrNotFound}
 	for _, tc := range []struct {
 		name             string
 		err              error
+		tables           []string
+		tablesErr        error
 		ipv4             bool
 		wantIPv6, wantOK bool
 	}{
-		{"working", nil, true, true, true},
-		{"missing table", missing, true, false, true},
-		{"missing table without IPv4", missing, false, true, false},
-		{"busy lock", iptables.FakeLockError(), true, true, false},
+		{"working", nil, all, nil, true, true, true},
+		{"missing table", noTable, withoutNAT, nil, true, false, true},
+		{"missing table without IPv4", noTable, withoutNAT, nil, false, true, false},
+		{"missing family", noTable, nil, fs.ErrNotExist, true, false, true},
+		{"missing utility", noUtility, all, nil, true, false, true},
+		// Failures that may pass must not turn IPv6 routing off.
+		{"existing table", noTable, all, nil, true, true, false},
+		{"unreadable table list", noTable, nil, fs.ErrPermission, true, true, false},
+		{"out of memory", errors.New("fork/exec: cannot allocate memory"), withoutNAT, nil, true, true, false},
+		{"busy lock", iptables.FakeLockError(), withoutNAT, nil, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_"}
-				nh.IPTables6 = iptables.NewIPTables(&unavailableIPTables{iptables.NewFakeIPTables(iptables.ProtocolIPv6), tc.err})
+				nh.IPTables6 = iptables.NewIPTables(&unavailableIPTables{iptables.NewFakeIPTables(iptables.ProtocolIPv6), tc.err, tc.tables, tc.tablesErr})
 				if tc.ipv4 {
 					nh.IPTables4 = iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))
 				}
@@ -92,6 +107,10 @@ func TestMarkRules(t *testing.T) {
 		"other family":    {ours(func(r *netlink.Rule) { r.Family = nl.FAMILY_V6 }), false},
 		"input interface": {ours(func(r *netlink.Rule) { r.IifName = "br0" }), false},
 		"inverted":        {ours(func(r *netlink.Rule) { r.Invert = true }), false},
+		"IP protocol":     {ours(func(r *netlink.Rule) { r.IPProto = 17 }), false},
+		"port":            {ours(func(r *netlink.Rule) { r.Dport = netlink.NewRulePortRange(53, 53) }), false},
+		"TOS":             {ours(func(r *netlink.Rule) { r.Tos = 16 }), false},
+		"as listed":       {ours(func(r *netlink.Rule) { r.Priority, r.Protocol, r.Mask = 32765, 3, &full }), true},
 	} {
 		if markRules([]netlink.Rule{tc.rule})[want] != tc.found {
 			t.Errorf("%s: found=%t, want %t", name, !tc.found, tc.found)

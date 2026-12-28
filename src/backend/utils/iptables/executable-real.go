@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -31,9 +32,16 @@ func isLockFailure(err error) bool {
 	return strings.Contains(message, "xtables lock") || strings.Contains(message, "xtables-lock") || strings.Contains(message, "resource temporarily unavailable")
 }
 
+// cannotOpenTable recognizes the utility's own message. It names no cause: the
+// table may be missing, or the kernel may be short of memory.
+func (e *commandFailure) cannotOpenTable() bool {
+	return strings.Contains(e.stderr, "initialize table") || strings.Contains(e.stderr, "_tables_names")
+}
+
 type realIPTables struct {
 	saveCmd    string
 	restoreCmd string
+	tablesFile string
 	proto      Protocol
 }
 
@@ -41,6 +49,7 @@ func NewRealIPTables() *realIPTables {
 	return &realIPTables{
 		saveCmd:    "iptables-save",
 		restoreCmd: "iptables-restore",
+		tablesFile: "/proc/net/ip_tables_names",
 		proto:      ProtocolIPv4,
 	}
 }
@@ -49,12 +58,18 @@ func NewRealIP6Tables() *realIPTables {
 	return &realIPTables{
 		saveCmd:    "ip6tables-save",
 		restoreCmd: "ip6tables-restore",
+		tablesFile: "/proc/net/ip6_tables_names",
 		proto:      ProtocolIPv6,
 	}
 }
 
 func (ipt *realIPTables) Proto() Protocol {
 	return ipt.proto
+}
+
+func (ipt *realIPTables) Tables() ([]string, error) {
+	data, err := os.ReadFile(ipt.tablesFile)
+	return strings.Fields(string(data)), err
 }
 
 func (ipt *realIPTables) Save() ([]byte, error) {
