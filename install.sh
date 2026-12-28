@@ -148,11 +148,15 @@ cancel_install() {
     die "$1 Nothing installed."
 }
 
+explain_two_configs() {
+    printf 'An interrupted installation left two different configs: %s and %s. Keep the right one as config.yaml, move the other one away and run the same command again.\n' "$config" "$config-opkg.backup"
+}
+
 recover_config() {
     # While opkg unpacks, the user's config is in this file, and config.yaml may
     # be the template. An interruption leaves them like this, also cut short.
     saved="$config-opkg.backup"
-    differ="An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again."
+    differ=$(explain_two_configs)
     if [ -n "$mt_unrestored" ]; then
         # The archive made before that installation has a complete copy.
         tar -xzf "$mt_unrestored" -C "$mt_tmp" var/lib/magitrickle/config.yaml ||
@@ -182,6 +186,18 @@ recover_config() {
     [ "$recovered" != 2 ] || die "$differ Nothing installed."
     [ "$recovered" = 0 ] || die 'Cannot restore config.yaml. Check the storage of /opt. Nothing installed.'
     printf 'The previous installation was interrupted. Restored your config.yaml.\n'
+}
+
+# opkg may put its old copy back, even if it was cut short. Remove the copy if
+# config.yaml contains all of it.
+remove_old_copy() {
+    if [ -s "$config-opkg.backup" ]; then
+        is_beginning "$config-opkg.backup" "$config" || case "$?" in
+            1) die "$(explain_two_configs) Nothing installed." ;;
+            *) die 'Cannot compare the configs. Check the storage of /opt. Nothing installed.' ;;
+        esac
+    fi
+    rm -f "$config-opkg.backup" || die "Cannot remove $config-opkg.backup. Nothing installed."
 }
 
 extract_program() {
@@ -400,10 +416,7 @@ main() {
     recover_config
     # The service may change the recovered config even if this run stops below.
     [ -z "$mt_unrestored" ] || true > "$mt_unfinished" || :
-    # opkg may put its old copy back, even if it was cut short.
-    if [ -e "$config-opkg.backup" ] && is_beginning "$config-opkg.backup" "$config"; then
-        rm -f "$config-opkg.backup"
-    fi
+    remove_old_copy
     if [ -f "$config" ]; then
         cp -p "$config" "$mt_tmp/config.yaml"
         check_config

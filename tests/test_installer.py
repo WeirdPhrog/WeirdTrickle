@@ -896,6 +896,45 @@ class InstallerTests(unittest.TestCase):
         # If opkg no longer knows the package, it puts this file back.
         self.assertFalse(config.with_name('config.yaml-opkg.backup').exists())
 
+    def test_read_error_while_checking_the_opkg_backup_stops_the_update(self):
+        config = self.existing_config()
+        before = config.read_bytes()
+        saved = config.with_name('config.yaml-opkg.backup')
+        for content, failing in [(before[:10], 1), (before[:10], 2)]:
+            with self.subTest(failing=failing):
+                saved.write_bytes(content)
+                self.executable(self.opt / 'bin/cmp', f'#!/bin/sh\necho >> "{self.root}/cmp"; '
+                                                      f'if [ "$(wc -l < "{self.root}/cmp")" = {failing} ]; then exit 2; fi\n'
+                                                      f'exec {shutil.which("cmp")} "$@"\n')
+                self.assertNotIn('opkg flag', self.run_installer(success=False))
+                self.assertIn('Cannot compare the configs', self.last_result.stderr)
+                self.assertEqual(saved.read_bytes(), content)
+                (self.root / 'cmp').unlink()
+        (self.opt / 'bin/cmp').unlink()
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_archive_and_different_opkg_backup_stop_the_update(self):
+        for choice in ['config.yaml', 'config.yaml-opkg.backup']:
+            with self.subTest(choice=choice):
+                self.setUp()
+                config, before = self.fail_config_restoration()
+                self.run_installer(success=False)
+                (self.opt / 'bin/cp').unlink()
+                (self.root / 'calls').unlink()
+                saved = config.with_name('config.yaml-opkg.backup')
+                saved.write_bytes(b'groups: [other]\n')
+                for _ in range(2):
+                    self.assertNotIn('opkg flag', self.run_installer(success=False))
+                    self.assertIn('two different configs', self.last_result.stderr)
+                    self.assertEqual(config.read_bytes(), before)
+                    self.assertEqual(saved.read_bytes(), b'groups: [other]\n')
+
+                expected = config.with_name(choice).read_bytes()
+                saved.rename(config if choice != 'config.yaml' else self.root / 'moved')
+                self.run_installer()
+                self.assertEqual((self.root / 'started_with').read_bytes(), expected)
+
     def test_two_different_configs_stop_the_update(self):
         config = self.existing_config()
         before = config.read_bytes()
