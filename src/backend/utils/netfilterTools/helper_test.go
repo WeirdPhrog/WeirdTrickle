@@ -3,6 +3,7 @@
 package netfilterTools
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 
 type unavailableIPTables struct {
 	*iptables.FakeIPTables
+	failing   string // the table that cannot be opened
 	err       error
 	tables    []string
 	tablesErr error
@@ -26,7 +28,7 @@ type unavailableIPTables struct {
 func (f *unavailableIPTables) Tables() ([]string, error) { return f.tables, f.tablesErr }
 
 func (f *unavailableIPTables) Restore(data []byte) error {
-	if f.err != nil {
+	if f.err != nil && bytes.Contains(data, []byte("*"+f.failing+"\n")) {
 		return f.err
 	}
 	return f.FakeIPTables.Restore(data)
@@ -34,30 +36,32 @@ func (f *unavailableIPTables) Restore(data []byte) error {
 
 func TestDropUnavailableIPv6(t *testing.T) {
 	withoutNAT, all := []string{"filter", "mangle"}, []string{"filter", "mangle", "nat"}
-	noTable, noUtility := iptables.FakeTableError("nat"), &exec.Error{Name: "ip6tables-restore", Err: exec.ErrNotFound}
+	noNAT, noFilter := iptables.FakeTableError("nat"), iptables.FakeTableError("filter")
+	noUtility := &exec.Error{Name: "ip6tables-restore", Err: exec.ErrNotFound}
 	for _, tc := range []struct {
-		name             string
+		name, failing    string
 		err              error
 		tables           []string
 		tablesErr        error
 		ipv4             bool
 		wantIPv6, wantOK bool
 	}{
-		{"working", nil, all, nil, true, true, true},
-		{"missing table", noTable, withoutNAT, nil, true, false, true},
-		{"missing table without IPv4", noTable, withoutNAT, nil, false, true, false},
-		{"missing family", noTable, nil, fs.ErrNotExist, true, false, true},
-		{"missing utility", noUtility, all, nil, true, false, true},
+		{"working", "", nil, all, nil, true, true, true},
+		{"missing table", "nat", noNAT, withoutNAT, nil, true, false, true},
+		{"missing table without IPv4", "nat", noNAT, withoutNAT, nil, false, true, false},
+		{"missing family", "filter", noFilter, nil, fs.ErrNotExist, true, false, true},
+		{"missing utility", "filter", noUtility, all, nil, true, false, true},
 		// Failures that may pass must not turn IPv6 routing off.
-		{"existing table", noTable, all, nil, true, true, false},
-		{"unreadable table list", noTable, nil, fs.ErrPermission, true, true, false},
-		{"out of memory", errors.New("fork/exec: cannot allocate memory"), withoutNAT, nil, true, true, false},
-		{"busy lock", iptables.FakeLockError(), withoutNAT, nil, true, true, false},
+		{"existing table", "nat", noNAT, all, nil, true, true, false},
+		{"existing table before a missing one", "filter", noFilter, withoutNAT, nil, true, true, false},
+		{"unreadable table list", "nat", noNAT, nil, fs.ErrPermission, true, true, false},
+		{"out of memory", "nat", errors.New("fork/exec: cannot allocate memory"), withoutNAT, nil, true, true, false},
+		{"busy lock", "nat", iptables.FakeLockError(), withoutNAT, nil, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				nh := &Helper{ChainPrefix: "MT_", IpsetPrefix: "mt_"}
-				nh.IPTables6 = iptables.NewIPTables(&unavailableIPTables{iptables.NewFakeIPTables(iptables.ProtocolIPv6), tc.err, tc.tables, tc.tablesErr})
+				nh.IPTables6 = iptables.NewIPTables(&unavailableIPTables{iptables.NewFakeIPTables(iptables.ProtocolIPv6), tc.failing, tc.err, tc.tables, tc.tablesErr})
 				if tc.ipv4 {
 					nh.IPTables4 = iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))
 				}
