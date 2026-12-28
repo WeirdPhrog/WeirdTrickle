@@ -101,7 +101,10 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err := a.nfHelper.CleanIPTables(); err != nil {
 		return fmt.Errorf("failed to clear iptables: %w", err)
 	}
-	defer a.cleanupRouting()
+	// Clients are sent to the DNS proxy until the redirect is removed, so its
+	// listeners must outlive ctx.
+	dnsCtx, stopDNS := context.WithCancel(context.WithoutCancel(ctx))
+	defer a.cleanupRouting(stopDNS)
 	// Not fatal: new rule sets skip the names and indexes still taken, so a leftover is only clutter.
 	if err := a.nfHelper.CleanIPSets(); err != nil {
 		log.Warn().Err(err).Msg("failed to clear stale ipsets")
@@ -148,11 +151,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return err
 	}
 	finishStartupRetries()
-	// Bind both DNS ports before publishing the local readiness socket. Clients
-	// are sent to them until the redirect is removed, so they must outlive ctx.
-	// On startup errors they stop before routing is torn down.
-	dnsCtx, stopDNS := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopDNS()
+	// Bind both DNS ports before publishing the local readiness socket.
 	if err := a.startDNSListeners(dnsCtx); err != nil {
 		return fmt.Errorf("start DNS proxy: %w", err)
 	}
@@ -176,13 +175,6 @@ func (a *App) Start(ctx context.Context) (err error) {
 	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
 	defer func() {
 		a.ready.Store(false)
-		if a.dnsOverrider != nil {
-			// While the DNS proxy still answers. The commit includes every table,
-			// so stateMu keeps a half-built edit out of it.
-			a.stateMu.Lock()
-			_ = a.dnsOverrider.Disable()
-			a.stateMu.Unlock()
-		}
 		cancel()
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
@@ -271,16 +263,25 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 }
 
-func (a *App) cleanupRouting() {
-	iptables.CleanupRetries(a.nfHelper.IPTables4, a.nfHelper.IPTables6)
+func (a *App) cleanupRouting(stopDNS func()) {
 	defer func() {
 		if err := a.nfHelper.CleanIPTables(); err != nil {
 			log.Error().Err(err).Msg("failed to remove iptables rules on shutdown")
 		}
+		stopDNS()
 	}()
+	// A running reload must neither add rules from here on nor use up the
+	// shared retry budget.
+	a.stateMu.Lock()
+	iptables.CleanupRetries(a.nfHelper.IPTables4, a.nfHelper.IPTables6)
+	var err error
 	if a.dnsOverrider != nil {
-		// Unlink port 53 before group removal can exhaust the shared retry budget.
-		_ = a.dnsOverrider.Disable()
+		// Unlink port 53 before group removal can exhaust the budget.
+		err = a.dnsOverrider.Disable()
+	}
+	a.stateMu.Unlock()
+	if err == nil {
+		stopDNS() // Otherwise keep answering until the last attempt above.
 	}
 	for _, group := range a.ruleSetSnapshot() {
 		_ = group.Disable()
