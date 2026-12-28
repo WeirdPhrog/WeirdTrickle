@@ -40,16 +40,23 @@ register_target() {
     fi
 }
 
+# In the functions below, 1 from cmp means different files, and anything higher
+# means that a file could not be read. A reading error must never count as a
+# change made by the user.
+
 remember_config() {
     rm -f "$mt_tmp/replaced"
     [ ! -e "$config" ] || cp "$config" "$mt_tmp/replaced"
 }
 
 # The service may save its config at any time. Returns 2, and changes nothing,
-# if config.yaml is no longer the remembered file.
+# if config.yaml is no longer the remembered file, and 1 after an error.
 replace_config() {
-    if [ -e "$config" ] && ! cmp -s "$config" "$mt_tmp/replaced"; then return 2; fi
-    mv -f "$1" "$config"
+    if [ -e "$config" ]; then
+        [ -e "$mt_tmp/replaced" ] || return 2
+        cmp -s "$config" "$mt_tmp/replaced" || case "$?" in 1) return 2 ;; *) return 1 ;; esac
+    fi
+    mv -f "$1" "$config" || return 1
 }
 
 # A failed copy must not leave a cut config.
@@ -64,37 +71,58 @@ put_config() {
 }
 
 # Whether the first file is the beginning of the second one, or all of it.
+# Returns 2 if one of them cannot be read.
 is_beginning() {
-    head -c "$(wc -c < "$1")" "$2" | cmp -s - "$1"
+    size=$(wc -c < "$1") || return 2
+    head -c "$size" "$2" > "$mt_tmp/beginning" || return 2
+    cmp -s "$mt_tmp/beginning" "$1" || case "$?" in 1) return 1 ;; *) return 2 ;; esac
 }
 
 package_file() {
     tar -xzOf "$mt_tmp/$package" ./data.tar.gz | tar -xzOf - "$1"
 }
 
-# Whether the remembered file is the template, also cut short. Returns 2 if the
-# package cannot be read.
+# Whether the remembered file is the template, also cut short. Returns 2 after
+# an error.
 is_template() {
     package_file ./opt/var/lib/magitrickle/config.yaml > "$mt_tmp/template" || return 2
-    is_beginning "$mt_tmp/replaced" "$mt_tmp/template" || return 1
+    is_beginning "$mt_tmp/replaced" "$mt_tmp/template"
 }
 
-# opkg may leave the template or a cut copy of the user's config. Anything else
-# was saved by the service in the meantime and is newer than the copy.
+# opkg may leave the template instead of the user's config. Anything else was
+# saved by the service in the meantime. Returns 1 after an error, 2 if the config
+# is newer than the copy, and 3 if it may also be a cut copy: the same happens
+# when the user deletes the last subscription or group.
 return_config() {
-    if [ ! -f "$mt_tmp/config.yaml" ] || cmp -s "$mt_tmp/config.yaml" "$config"; then return 0; fi
+    [ -f "$mt_tmp/config.yaml" ] || return 0
     remember_config || return 1
-    if [ -e "$mt_tmp/replaced" ] && ! is_beginning "$mt_tmp/replaced" "$mt_tmp/config.yaml"; then
-        is_template || case "$?" in 1) return 2 ;; *) return 1 ;; esac
+    if [ -e "$mt_tmp/replaced" ]; then
+        if cmp -s "$mt_tmp/config.yaml" "$mt_tmp/replaced"; then return 0; elif [ "$?" != 1 ]; then return 1; fi
+        template_status=0
+        is_template || template_status=$?
+        case "$template_status" in
+            0) ;;
+            1) is_beginning "$mt_tmp/replaced" "$mt_tmp/config.yaml" || case "$?" in 1) return 2 ;; *) return 1 ;; esac
+                return 3 ;;
+            *) return 1 ;;
+        esac
     fi
     put_config "$mt_tmp/config.yaml"
+}
+
+explain_choice() {
+    printf 'config.yaml differs from its copy made before the installation. To return the copy, run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$1"
+    printf 'To keep the current file, move this archive to another directory. Then run the same command again.\n'
 }
 
 restore_config() {
     return_config || case "$?" in
         2) printf 'config.yaml was changed during the installation. The new file is kept, and the previous one is in %s\n' "$backup" ;;
+        3)
+            explain_choice "$backup" >&2
+            return 1 ;;
         *)
-            printf 'Cannot restore config.yaml. Before rebooting, check the storage of /opt and run the same command again. To restore only the config, run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$backup" >&2
+            printf 'Cannot restore config.yaml. Your settings are in %s. Before rebooting, check the storage of /opt and run the same command again.\n' "$backup" >&2
             return 1 ;;
     esac
     sync
@@ -107,9 +135,15 @@ restart_service() {
     rm -f "$mt_unfinished" || :
 }
 
+hold_package() {
+    if "$opkg" flag hold magitrickle; then return 0; fi
+    printf 'The package is not held, so a general opkg upgrade may replace it. Run: opkg flag hold magitrickle\n' >&2
+    return 1
+}
+
 # For a failure after the marker file was written, but before opkg install.
 cancel_install() {
-    [ -z "$installed" ] || "$opkg" flag hold magitrickle || :
+    [ -z "$installed" ] || hold_package || :
     if [ "$unfinished" = no ]; then rm -f "$mt_unfinished" || :; else true > "$mt_unfinished" || :; fi
     die "$1 Nothing installed."
 }
@@ -118,20 +152,26 @@ recover_config() {
     # While opkg unpacks, the user's config is in this file, and config.yaml may
     # be the template. An interruption leaves them like this, also cut short.
     saved="$config-opkg.backup"
-    differ="An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again. Nothing installed."
+    differ="An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again."
     if [ -n "$mt_unrestored" ]; then
         # The archive made before that installation has a complete copy.
         tar -xzf "$mt_unrestored" -C "$mt_tmp" var/lib/magitrickle/config.yaml ||
             die "Cannot read the config from $mt_unrestored. Check the storage of /opt. Nothing installed."
         saved="$mt_tmp/var/lib/magitrickle/config.yaml"
-        differ="config.yaml differs from its copy made before an interrupted installation. To return the copy, run: tar -xzf $mt_unrestored -C /opt var/lib/magitrickle/config.yaml
-To keep the current file, move this archive to another directory. Then run the same command again. Nothing installed."
+        differ=$(explain_choice "$mt_unrestored")
     fi
     [ -s "$saved" ] || return 0
-    remember_config || die 'Cannot read config.yaml. Nothing installed.'
+    remember_config || die 'Cannot read config.yaml. Check the storage of /opt. Nothing installed.'
     if [ -e "$mt_tmp/replaced" ]; then
-        if is_beginning "$saved" "$mt_tmp/replaced"; then return 0; fi
-        is_template || case "$?" in 1) die "$differ" ;; *) die 'Cannot read the package. Nothing installed.' ;; esac
+        if is_beginning "$saved" "$mt_tmp/replaced"; then
+            return 0
+        elif [ "$?" != 1 ]; then
+            die 'Cannot compare the configs. Check the storage of /opt. Nothing installed.'
+        fi
+        is_template || case "$?" in
+            1) die "$differ Nothing installed." ;;
+            *) die 'Cannot compare config.yaml with the package. Nothing installed.' ;;
+        esac
     fi
     recovered=0
     if [ -n "$mt_unrestored" ]; then
@@ -139,7 +179,7 @@ To keep the current file, move this archive to another directory. Then run the s
     else
         replace_config "$saved" || recovered=$?
     fi
-    [ "$recovered" != 2 ] || die "$differ"
+    [ "$recovered" != 2 ] || die "$differ Nothing installed."
     [ "$recovered" = 0 ] || die 'Cannot restore config.yaml. Check the storage of /opt. Nothing installed.'
     printf 'The previous installation was interrupted. Restored your config.yaml.\n'
 }
@@ -360,6 +400,10 @@ main() {
     recover_config
     # The service may change the recovered config even if this run stops below.
     [ -z "$mt_unrestored" ] || true > "$mt_unfinished" || :
+    # opkg may put its old copy back, even if it was cut short.
+    if [ -e "$config-opkg.backup" ] && is_beginning "$config-opkg.backup" "$config"; then
+        rm -f "$config-opkg.backup"
+    fi
     if [ -f "$config" ]; then
         cp -p "$config" "$mt_tmp/config.yaml"
         check_config
@@ -397,14 +441,17 @@ main() {
         cancel_install 'opkg flag ok magitrickle failed.'
     fi
     # The service may save its config at any time, also during the steps above.
-    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
-        cancel_install 'Configuration changed during the update. Please retry.'
+    if [ -f "$mt_tmp/config.yaml" ]; then
+        cmp -s "$mt_tmp/config.yaml" "$config" || case "$?" in
+            1) cancel_install 'Configuration changed during the update. Please retry.' ;;
+            *) cancel_install 'Cannot read config.yaml. Check the storage of /opt.' ;;
+        esac
     fi
     # The package scripts must not treat a reinstallation as a removal.
     if ! MAGITRICKLE_UPDATE=1 "$opkg" "$@" install "$mt_tmp/$package"; then
         restore_config || :
         register_target || :
-        if [ -n "$installed" ]; then "$opkg" flag hold magitrickle || :; fi
+        [ -z "$installed" ] || hold_package || :
         [ -e /opt/bin/magitrickled ] ||
             printf 'WeirdTrickle is no longer installed. If the service is running, it will not start after a reboot. Run the same command again.\n' >&2
         die 'Package installation failed. Configuration backup has been retained.'
@@ -413,7 +460,7 @@ main() {
     restore_config || restored=false
     held=true
     register_target || held=false
-    "$opkg" flag hold magitrickle || held=false
+    hold_package || held=false
     # opkg reports success even if it could not write some files. The program is
     # packed after all other files except the config.
     program_is_intact || case "$?" in

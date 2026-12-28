@@ -25,7 +25,7 @@ args = sys.argv[1:]
 with (root / 'calls').open('a') as f:
     f.write(name + ' ' + ' '.join(args) + '\n')
 def edit_config():  # Like the service, which may save its config at any time.
-    (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+    (root / 'opt/var/lib/magitrickle/config.yaml').write_text(os.environ.get('FAKE_EDITED', 'groups: [edited]\n'))
 if name == 'id':
     print('0')
 elif name == 'sync':
@@ -638,6 +638,77 @@ class InstallerTests(unittest.TestCase):
                 self.run_installer()
                 self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [edited]\n')
 
+    def fail_tool(self, name, code, stage):
+        # The tool fails while the calls contain this stage.
+        self.executable(self.opt / 'bin' / name, f'#!/bin/sh\nif grep -q -e {stage} "{self.root}/calls"; then exit {code}; fi\n'
+                                                 f'exec {shutil.which(name)} "$@"\n')
+
+    def test_read_error_after_the_installation_is_not_a_changed_config(self):
+        for name, code in [('cmp', 2), ('head', 1), ('wc', 1), ('cp', 1)]:
+            with self.subTest(failing=name):
+                self.setUp()
+                config = self.existing_config()
+                before = config.read_bytes()
+                self.fail_tool(name, code, '--force-downgrade')
+                self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+                self.assertIn('Cannot restore config.yaml', self.last_result.stderr)
+                archive, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
+                self.assertEqual((archive.parent / '.unfinished').read_text(), f'{archive}\n')
+
+                # The same error in the next run must not count as a change either.
+                (self.root / 'calls').unlink()
+                self.fail_tool(name, code, 'curl')
+                self.assertNotIn('opkg flag', self.run_installer(success=False))
+                self.assertNotIn('differs from its copy', self.last_result.stderr)
+                self.assertEqual((archive.parent / '.unfinished').read_text(), f'{archive}\n')
+                self.assertEqual(config.read_bytes(), TEMPLATE)
+
+                (self.opt / 'bin' / name).unlink()
+                self.run_installer()
+                self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_read_error_before_the_installation_cancels_it(self):
+        config = self.existing_config()
+        before = config.read_bytes()
+        self.fail_tool('cmp', 2, 'flag')
+        self.assertNotIn('opkg --force-downgrade', self.run_installer(success=False))
+        self.assertIn('Cannot read config.yaml', self.last_result.stderr)
+        self.assertEqual((self.root / 'flag').read_text(), 'hold')
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_subscription_deleted_during_the_installation_does_not_return(self):
+        # Without its last subscription, the config is the beginning of the old one.
+        shorter = 'groups: [custom]\n'
+        for failure in ['', 'FAKE_INSTALL_FAIL']:
+            with self.subTest(failure=failure):
+                self.setUp()
+                config = self.existing_config()
+                self.assertTrue(config.read_text().startswith(shorter))
+                self.env.update(FAKE_EDIT_DURING_INSTALL='1', FAKE_EDITED=shorter)
+                if failure: self.env[failure] = '1'
+                self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+                self.assertIn('To keep the current file', self.last_result.stderr)
+                self.assertEqual(config.read_text(), shorter)
+                self.assertEqual((self.root / 'flag').read_text(), 'hold')
+                self.env = {name: value for name, value in self.env.items() if name not in ['FAKE_EDIT_DURING_INSTALL', failure]}
+                (self.root / 'calls').unlink()
+                self.assertNotIn('opkg flag', self.run_installer(success=False))
+                self.assertIn('To keep the current file', self.last_result.stderr)
+
+                archive, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
+                archive.rename(self.root / archive.name)
+                self.run_installer()
+                self.assertEqual((self.root / 'started_with').read_text(), shorter)
+
+    def test_lost_hold_is_reported(self):
+        for failure in ['FAKE_EDIT_DURING_FLAG', 'FAKE_FLAG_FAIL', 'FAKE_INSTALL_FAIL']:
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.existing_config()
+                self.env.update({failure: '1', 'FAKE_HOLD_FAIL': '1'})
+                self.run_installer(success=False)
+                self.assertIn('Run: opkg flag hold magitrickle', self.last_result.stderr)
+
     def test_service_that_dies_after_the_restart_is_reported_every_time(self):
         self.existing_config()
         self.env['FAKE_DIE_AFTER_START'] = '1'
@@ -686,9 +757,9 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(config.read_bytes(), TEMPLATE)
                 self.assertEqual(list(config.parent.iterdir()), [config])
 
-                command = self.last_result.stderr.split('config, run: ')[1].splitlines()[0]
-                subprocess.run(command.split(), check=True)
-                self.assertEqual(config.read_bytes(), before)
+                archive = self.last_result.stderr.split('settings are in ')[1].split('.gz')[0] + '.gz'
+                with tarfile.open(archive) as saved:
+                    self.assertEqual(saved.extractfile('var/lib/magitrickle/config.yaml').read(), before)
 
     def test_repeated_runs_do_not_lose_an_unrestored_config(self):
         for failure in ['', 'FAKE_PARTIAL_INSTALL_FAIL']:
@@ -822,6 +893,8 @@ class InstallerTests(unittest.TestCase):
         config.with_name('config.yaml-opkg.backup').write_bytes(before[:10])
         self.run_installer()
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
+        # If opkg no longer knows the package, it puts this file back.
+        self.assertFalse(config.with_name('config.yaml-opkg.backup').exists())
 
     def test_two_different_configs_stop_the_update(self):
         config = self.existing_config()
