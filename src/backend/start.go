@@ -166,6 +166,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return fmt.Errorf("setup unix socket fail: %w", err)
 	}
 	defer unixServer.Close()
+	// Hooks fired before the socket existed were lost. Check the rules once more.
+	a.firewallDirty.Store(true)
+	a.requestNetworkRepair()
 	a.ready.Store(true)
 	autoDone := make(chan struct{})
 	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
