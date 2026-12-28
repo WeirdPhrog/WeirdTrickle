@@ -465,6 +465,22 @@ class InstallerTests(unittest.TestCase):
                 self.assertNotIn('opkg --force-downgrade', calls)
         self.assertEqual((self.root / 'started_with').read_bytes(), config.read_bytes())
 
+    def test_current_version_restores_a_lost_hold(self):
+        self.existing_config()
+        self.env['FAKE_HOLD_FAIL'] = '1'
+        self.run_installer(success=False)
+        self.env['FAKE_STATUS'] = 'install user installed'
+        self.run_installer(success=False)
+        self.assertIn('flag hold magitrickle failed', self.last_result.stderr)
+        self.assertIn('S99magitrickle check', (self.root / 'calls').read_text())
+        del self.env['FAKE_HOLD_FAIL']
+        self.run_installer()
+        self.assertEqual((self.root / 'flag').read_text(), 'hold')
+
+        self.env['FAKE_STATUS'] = 'install hold installed'
+        (self.root / 'calls').unlink()
+        self.assertNotIn('opkg flag', self.run_installer())
+
     def test_failed_service_check_is_reported(self):
         self.existing_config(self.version + '-1')
         self.env['FAKE_CHECK'] = '126'

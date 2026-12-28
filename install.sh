@@ -124,6 +124,7 @@ main() {
     release="$base/download/v$version"
     installed_status=$("$opkg" status magitrickle || :)
     installed=$(printf '%s\n' "$installed_status" | awk '/^Version: / { print $2; exit }')
+    installed_flags=$(printf '%s\n' "$installed_status" | awk '/^Status: / { print $3; exit }')
     # "unpacked" and the like remain after opkg was interrupted.
     installed_state=$(printf '%s\n' "$installed_status" | awk '/^Status: / { print $NF; exit }')
     # Entware status omits Description; the installed control file retains it.
@@ -160,6 +161,12 @@ main() {
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
         [ -e /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
+        # The previous update may have failed to restore the hold.
+        held=true
+        case ",$installed_flags," in
+            *,hold,*) ;;
+            *) "$opkg" flag hold magitrickle || held=false ;;
+        esac
         # An update interrupted during the restart leaves the service stopped.
         service_state=0
         /opt/etc/init.d/S99magitrickle check || service_state=$?
@@ -170,6 +177,7 @@ main() {
                 /opt/etc/init.d/S99magitrickle restart || die 'The service did not start. Check the router log.' ;;
             *) die "Cannot check the service: /opt/etc/init.d/S99magitrickle check exited with code $service_state." ;;
         esac
+        [ "$held" = true ] || die 'opkg flag hold magitrickle failed.'
         return 0
     fi
     # Pin both downloads to the same immutable release, even if latest changes.
