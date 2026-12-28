@@ -58,7 +58,7 @@ jobs:
           go test -race -tags testing ./...
           go vet -tags testing ./...
           test -z "$(gofmt -l .)"
-          go test -race -tags 'testing entware entware_kn' ./internal/interfaces
+          go test -race -tags 'testing entware entware_kn' ./internal/interfaces ./cmd/magitrickled
       - name: Check generated API documentation
         run: |
           make swagger
