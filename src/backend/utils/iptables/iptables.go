@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os/exec"
 	"slices"
 	"strconv"
 	"sync"
@@ -22,6 +24,7 @@ const (
 
 var (
 	ErrChainNotInitialized = errors.New("chain not initialized")
+	ErrUnavailable         = errors.New("the utility or a table is missing")
 )
 
 type IPTables struct {
@@ -231,6 +234,47 @@ func splitFields(data []byte) [][]byte {
 		fields = append(fields, data[start:])
 	}
 	return fields
+}
+
+// Probe checks that the given tables can be read and written, without changing
+// rules. It returns ErrUnavailable only if the utility or a table is known to be
+// missing. Any other failure may pass.
+func (ipt *IPTables) Probe(tables ...string) error {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	var failed string // empty while reading: that is not about any one table
+	err := ipt.retryLock(func() error {
+		_, err := ipt.executable.Save()
+		return err
+	})
+	// One table at a time, because only the absence of the table that failed
+	// explains the failure. Others may just not be initialized yet.
+	for i := 0; err == nil && i < len(tables); i++ {
+		failed = tables[i]
+		err = ipt.retryLock(func() error {
+			return ipt.executable.Restore([]byte("*" + failed + "\nCOMMIT\n"))
+		})
+	}
+	if err != nil && ipt.lacks(failed, err) {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return err
+}
+
+func (ipt *IPTables) lacks(table string, cause error) bool {
+	if errors.Is(cause, exec.ErrNotFound) {
+		return true
+	}
+	var failure *commandFailure
+	if !errors.As(cause, &failure) || !failure.cannotOpenTable() {
+		return false
+	}
+	known, err := ipt.executable.Tables()
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return table != "" && !slices.Contains(known, table)
 }
 
 func (ipt *IPTables) Commit() (err error) {

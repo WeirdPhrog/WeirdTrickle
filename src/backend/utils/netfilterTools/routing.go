@@ -58,7 +58,9 @@ func (nh *Helper) InitRouting() error {
 		if err := nh.appendRouteRules(ipt, direct); err != nil {
 			return err
 		}
-		if err := ipt.Append("mangle", "PREROUTING", "-j", nh.ChainPrefix+"ROUTE"); err != nil {
+		// The router's own loopback traffic is never routed, even if a DNS
+		// answer put 127.0.0.1 or ::1 into a set.
+		if err := ipt.Append("mangle", "PREROUTING", "!", "-i", "lo", "-j", nh.ChainPrefix+"ROUTE"); err != nil {
 			return err
 		}
 		if err := ipt.Commit(); err != nil {

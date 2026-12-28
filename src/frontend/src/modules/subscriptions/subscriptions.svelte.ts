@@ -134,6 +134,16 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   }
 
   protected async persist(subscriptions: Subscription[]) {
+    const savedUrls = new Map(
+      this.tracker
+        .originalItems(this.data)
+        .map((saved) => [saved.id, normalizeSubscriptionUrl(saved.url)]),
+    );
+    const replaced = new Set(
+      subscriptions
+        .filter(({ id, url }) => savedUrls.has(id) && savedUrls.get(id) !== url)
+        .map(({ id }) => id),
+    );
     const payload = subscriptions.map(({ rules, lastUpdate, ...fields }, i) =>
       this.tracker.hasChangesIn(this.data[i].rules) ? { ...fields, rules } : fields,
     );
@@ -142,7 +152,31 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       updated?: Record<number, Subscription>;
     }>(this.versioned("/subscriptions"), { subscriptions: payload });
     this.revision = saved.revision;
-    return subscriptions.map((sub, i) => saved.updated?.[i] ?? sub);
+    const items = subscriptions.map((sub, i) => saved.updated?.[i] ?? sub);
+    for (const [i, item] of items.entries()) {
+      if (!replaced.has(item.id)) continue;
+      try {
+        items[i] = { ...item, ...(await this.requestSync(item.id, item.url)) };
+      } catch (error) {
+        // The list is saved and fetcher has reported the error. The backend
+        // retries the new URL and keeps the previous rules until it answers.
+        console.error(error);
+        items[i] = { ...item, lastUpdate: 0 };
+      }
+    }
+    return items;
+  }
+
+  private async requestSync(id: string, url: string) {
+    const { revision, ...updated } = await fetcher.post<{
+      rules: SubscriptionRule[];
+      revision?: string;
+      rulesRevision?: string;
+      lastUpdate: number;
+      url?: string;
+    }>(this.actionURL(`/subscriptions/${id}/sync`), { url });
+    this.revision = revision;
+    return { ...updated, url: updated.url ?? url };
   }
 
   private actionURL(path: string) {
@@ -234,21 +268,11 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     this.saving = true;
     overlay.show(t("syncing..."));
     try {
-      const updated = await fetcher.post<{
-        rules: SubscriptionRule[];
-        revision?: string;
-        rulesRevision?: string;
-        lastUpdate: number;
-        url?: string;
-      }>(this.actionURL(`/subscriptions/${subscription.id}/sync`), { url: normalizedUrl });
-      this.revision = updated.revision;
-
-      this.tracker.acknowledgeUpdate(subscription, {
-        url: updated.url ?? normalizedUrl,
-        rules: updated.rules,
-        rulesRevision: updated.rulesRevision,
-        lastUpdate: updated.lastUpdate,
-      });
+      const { url, rules, rulesRevision, lastUpdate } = await this.requestSync(
+        subscription.id,
+        normalizedUrl,
+      );
+      this.tracker.acknowledgeUpdate(subscription, { url, rules, rulesRevision, lastUpdate });
 
       this.markDataRevision();
       toast.success(t("Synced"));

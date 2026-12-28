@@ -30,6 +30,7 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
   let syncBody: { url?: string } | null = null;
   let fetchInterface = "";
   let failSettingsSave = false;
+  let failSync = false;
 
   await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
   await page.route("**/groups?with_rules=true", async (route) =>
@@ -65,6 +66,10 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
   });
   await page.route("**/subscriptions/*/sync", async (route) => {
     syncBody = route.request().postDataJSON();
+    if (failSync) {
+      await route.fulfill({ status: 502, json: { error: "source is unavailable" } });
+      return;
+    }
     const id = route.request().url().split("/").at(-2);
     const subscription = subscriptions.find((item) => item.id === id);
     if (!subscription) {
@@ -105,6 +110,9 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
     },
     set failSettingsSave(value: boolean) {
       failSettingsSave = value;
+    },
+    set failSync(value: boolean) {
+      failSync = value;
     },
   };
 }
@@ -319,6 +327,80 @@ test.describe("Subscriptions", () => {
 
     await expect(page.getByText("Saved")).toBeVisible();
     expect(state.savedBody?.subscriptions[0].url).toBe("https://new.example/list.txt");
+
+    // Saving a new URL loads its rules at once.
+    expect(state.syncBody?.url).toBe("https://new.example/list.txt");
+    await expect(saveButton).toHaveClass(/inactive/);
+    await page.locator(".action.collapse button").click();
+    await expect(page.locator(".subscription-rule:visible")).toContainText("synced.example.com");
+  });
+
+  test("keeps the saved URL and previous rules when the new source fails", async ({ page }) => {
+    const state = await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://old.example/list.txt"),
+      makeSubscription("b1c2d3e4", "https://two.example/list.txt"),
+    ]);
+    state.failSync = true;
+    const panel = page.locator(".subscription-panel").first();
+    await panel.locator(".subscription-url-input").fill("https://new.example/list.txt");
+    await page.locator("#save-subscriptions").click();
+
+    await expect(page.getByText("source is unavailable")).toBeVisible();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+    await expect(panel.locator(".subscription-url-input")).toHaveValue(
+      "https://new.example/list.txt",
+    );
+    await expect(panel).toContainText("Never updated");
+    await panel.locator(".action.collapse button").click();
+    await expect(panel.locator(".subscription-rule")).toContainText("a1b2c3d4.example.com");
+  });
+
+  test("blocks keyboard edits until the save completes", async ({ page }) => {
+    await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://old.example/list.txt", "Original name"),
+    ]);
+    let release = () => {};
+    const syncStarted = new Promise<void>((started) => {
+      const gate = new Promise<void>((open) => (release = open));
+      void page.route("**/subscriptions/*/sync", async (route) => {
+        started();
+        await gate;
+        await route.fallback();
+      });
+    });
+    const url = page.locator(".subscription-url-input");
+    const name = page.locator(".subscription-panel").getByRole("textbox").first();
+    await expect(name).toHaveValue("Original name");
+    await url.fill("https://new.example/list.txt");
+    await url.press("Control+s");
+    await syncStarted;
+
+    // The overlay stops the mouse. Look for the field with the keyboard.
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press("Tab");
+      if (await name.evaluate((input) => input === document.activeElement)) break;
+    }
+    await page.keyboard.type("Lost edit");
+    await expect(name).toHaveValue("Original name");
+    await expect(url).toHaveValue("https://new.example/list.txt");
+
+    release();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(url).toBeFocused();
+    await name.fill("New name");
+    await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  });
+
+  test("does not download unchanged sources when saving", async ({ page }) => {
+    const state = await setupSubscriptions(page, [
+      makeSubscription("a1b2c3d4", "https://one.example/list.txt"),
+    ]);
+    await page.locator(".action.collapse button").click();
+    await page.locator(".subscription-rule [role=switch]").click();
+    await page.locator("#save-subscriptions").click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(state.syncBody).toBeNull();
   });
 
   test("prevents saving duplicate subscription URLs", async ({ page }) => {

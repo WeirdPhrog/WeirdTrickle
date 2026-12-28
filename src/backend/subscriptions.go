@@ -174,6 +174,11 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 
 	current.URL = fetchURL
 	current.LastCheck = nowSeconds
+	// The first check of a source may return the rules already stored.
+	firstCheck := urlChanged || current.LastUpdate == 0
+	if firstCheck {
+		current.LastUpdate = nowSeconds
+	}
 
 	if rulesChanged {
 		current.Rules = refreshed
@@ -201,7 +206,7 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 		URL:           current.URL,
 		LastUpdate:    current.LastUpdate,
 		Rules:         current.Rules,
-	}, urlChanged || rulesChanged || a.subscriptionSavePending.Load(), nil
+	}, firstCheck || rulesChanged || a.subscriptionSavePending.Load(), nil
 }
 
 func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, error) {
@@ -315,6 +320,10 @@ func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filenam
 			changed:    p.changed,
 		})
 		sub.LastCheck = nowSeconds
+		if sub.LastUpdate == 0 {
+			sub.LastUpdate = nowSeconds
+			a.subscriptionSavePending.Store(true)
+		}
 		if p.changed {
 			sub.Rules = p.refreshed
 			sub.LastUpdate = nowSeconds

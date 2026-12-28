@@ -191,7 +191,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	router := v1.NewRouter(a)
 	for range 3 {
 		for _, f := range families {
-			run(f.command, "-t", "mangle", "-D", "PREROUTING", "-j", "UP_ROUTE")
+			run(f.command, "-t", "mangle", "-D", "PREROUTING", "!", "-i", "lo", "-j", "UP_ROUTE")
 			run(f.command, "-t", "mangle", "-F", "UP_GROUPS")
 		}
 		codes := make(chan int, 4)

@@ -15,6 +15,7 @@
   const lastActiveTab = persistedState("active_tab", "groups");
   let active_tab = $state(lastActiveTab.current);
   let isMenuOpen = $state(false);
+  let blocked = $state(false);
 
   $effect(() => {
     lastActiveTab.current = active_tab;
@@ -59,10 +60,10 @@
 
 <svelte:window onkeydown={handlePageShortcut} />
 
-<Overlay />
+<Overlay bind:visible={blocked} />
 <ScrollToTop />
 
-<main>
+<main inert={blocked}>
   <Tabs.Root bind:value={active_tab}>
     <nav>
       <div class="nav-left">

@@ -3,6 +3,8 @@
 package iptables
 
 import (
+	"bytes"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -609,5 +611,38 @@ func TestPatchRemovesDuplicates(t *testing.T) {
 
 	if !reflect.DeepEqual(rules, expected) {
 		t.Errorf("Patch duplicate removal failed.\nExpected: %v\nGot: %v", expected, rules)
+	}
+}
+
+type probeExecutable struct {
+	*FakeIPTables
+	failing string
+	known   []string
+}
+
+func (e *probeExecutable) Tables() ([]string, error) { return e.known, nil }
+
+func (e *probeExecutable) Restore(data []byte) error {
+	if bytes.Contains(data, []byte("*"+e.failing+"\n")) {
+		return FakeTableError(e.failing)
+	}
+	return e.FakeIPTables.Restore(data)
+}
+
+// The kernel may initialize tables on demand, so a table that is not listed yet
+// says nothing about a failure in another one.
+func TestProbeBlamesOnlyTheFailedTable(t *testing.T) {
+	for _, tc := range []struct {
+		failing     string
+		unavailable bool
+	}{{"nat", true}, {"filter", false}} {
+		ipt := NewIPTables(&probeExecutable{NewFakeIPTables(ProtocolIPv6), tc.failing, []string{"filter", "mangle"}})
+		err := ipt.Probe("filter", "mangle", "nat")
+		if err == nil || errors.Is(err, ErrUnavailable) != tc.unavailable {
+			t.Errorf("%s: %v", tc.failing, err)
+		}
+		if err := ipt.Probe("mangle"); err != nil {
+			t.Errorf("working table: %v", err)
+		}
 	}
 }

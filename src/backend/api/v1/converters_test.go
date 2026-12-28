@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"magitrickle/api/v1/types"
 	"magitrickle/models"
+	"magitrickle/subscriptions"
 	"magitrickle/utils/intID"
 )
 
@@ -31,6 +33,29 @@ func TestOmittedOptionalFieldsPreserveExistingSettings(t *testing.T) {
 	createdSub, _ := SubscriptionFromReq(types.SubscriptionReq{}, nil)
 	if !createdGroup.Enable || !createdSub.Enable || sub.Enable || sub.Interval != 86400 {
 		t.Fatal("creation defaults or the original model changed")
+	}
+}
+
+func TestChangedSubscriptionURLIsDueForRefresh(t *testing.T) {
+	existing := &models.Subscription{Enable: true, URL: "https://example.com/old", Interval: 86400, LastCheck: 1800000000, LastUpdate: 1700000000}
+	now := time.Unix(1800000060, 0)
+	recent := uint32(1800000000)
+	for _, returned := range []*uint32{nil, &recent} { // A client may send the whole object back.
+		for _, tc := range []struct {
+			url string
+			due bool
+		}{{existing.URL, false}, {"https://example.com/new", true}} {
+			sub, err := SubscriptionFromReq(types.SubscriptionReq{URL: tc.url, LastUpdate: returned}, existing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if subscriptions.IsDue(sub, now) != tc.due || (sub.LastUpdate == 0) != tc.due {
+				t.Fatalf("%s: due=%t lastUpdate=%d", tc.url, !tc.due, sub.LastUpdate)
+			}
+		}
+	}
+	if existing.LastCheck == 0 || existing.LastUpdate == 0 {
+		t.Fatal("the stored subscription was changed")
 	}
 }
 
@@ -76,7 +101,7 @@ func TestEnabledUnsupportedRuleTypesAreRejected(t *testing.T) {
 
 func bulkRuleFixture(count int) (*models.Group, types.GroupReq, *models.Subscription, types.SubscriptionReq) {
 	group := &models.Group{ID: intID.ID{1}, Rules: make([]*models.Rule, count)}
-	subscription := &models.Subscription{ID: intID.ID{2}, Rules: make([]*models.SubscriptionRule, count), LastCheck: 123, LastUpdate: 100}
+	subscription := &models.Subscription{ID: intID.ID{2}, URL: "https://example.com/list", Rules: make([]*models.SubscriptionRule, count), LastCheck: 123, LastUpdate: 100}
 	groupRules := make([]*types.RuleReq, count)
 	subscriptionRules := make([]*types.SubscriptionRuleReq, count)
 	for i := 0; i < count; i++ {

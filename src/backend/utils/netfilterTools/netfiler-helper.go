@@ -1,10 +1,13 @@
 package netfilterTools
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"magitrickle/utils/iptables"
+
+	"github.com/rs/zerolog/log"
 )
 
 // Metrics of the routes in every routing table of ours. The blackhole route
@@ -56,4 +59,28 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 		IPTables6:   ipt6,
 		StartIdx:    startIdx,
 	}, nil
+}
+
+// DropUnavailableIPv6 continues with IPv4 alone when the router has no
+// ip6tables or lacks a table: old kernels have no IPv6 NAT, and firmware may
+// omit the whole component. Any other failure must stop the startup, because
+// IPv6 would stay unrouted until the next one. Call before the first rule or
+// set is created.
+func (nh *Helper) DropUnavailableIPv6() error {
+	if nh.IPTables6 == nil {
+		return nil
+	}
+	err := nh.IPTables6.Probe("filter", "mangle", "nat")
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, iptables.ErrUnavailable) {
+		return fmt.Errorf("failed to check ip6tables: %w", err)
+	}
+	if nh.IPTables4 == nil {
+		return fmt.Errorf("ip6tables is unavailable and IPv4 is disabled: %w", err)
+	}
+	log.Warn().Err(err).Msg("ip6tables is unavailable; IPv6 traffic will not be routed")
+	nh.IPTables6 = nil
+	return nil
 }

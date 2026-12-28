@@ -57,6 +57,8 @@ type App struct {
 	subscriptionRuleSets []*RuleSet
 	dnsOverrider         *netfilterTools.PortRemap
 	subscriptions        []*models.Subscription
+
+	firewallRebuilt chan struct{} // netfilter.d hook -> event loop
 }
 
 // New создаёт новый экземпляр App
@@ -64,6 +66,7 @@ func New() *App {
 	a := &App{
 		config:        constant.DefaultAppConfig,
 		groupRevision: rand.Text(), subscriptionRevision: rand.Text(),
+		firewallRebuilt: make(chan struct{}, 1),
 	}
 	a.publishConfigLocked()
 	if err := a.loadConfig(cfgFileLocation); err != nil {
@@ -189,7 +192,9 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 		if live == nil {
 			continue
 		}
-		s.LastCheck = live.LastCheck
+		if s.URL == live.URL {
+			s.LastCheck = live.LastCheck
+		}
 		if !edits[s.ID] {
 			s.Rules, s.LastUpdate, s.RulesRevision = live.Rules, live.LastUpdate, live.RulesRevision
 		} else if s.RulesRevision != live.RulesRevision {

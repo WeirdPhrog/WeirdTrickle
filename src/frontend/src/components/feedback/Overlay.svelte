@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
 
+  // While the overlay is visible, the page must be inert: the overlay stops
+  // only the mouse, and edits made during a save would be lost.
+  let { visible = $bindable(false) }: { visible?: boolean } = $props();
+
   let text = $state("loading...");
-  let hide = $state(true);
+  const hide = $derived(!visible);
   let overlayEl = $state<HTMLDivElement | null>(null);
   let previousFocus = $state<HTMLElement | null>(null);
 
@@ -20,20 +24,23 @@
 
   async function onShow() {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    hide = false;
+    visible = true;
     await tick();
     overlayEl?.focus();
   }
 
-  function onHide() {
-    if (previousFocus && document.contains(previousFocus)) {
-      previousFocus.focus();
+  async function onHide() {
+    const target = previousFocus;
+    previousFocus = null;
+    visible = false;
+    await tick(); // An inert page does not accept focus.
+    if (visible) return;
+    if (target && document.contains(target)) {
+      target.focus();
     }
     if (document.activeElement === overlayEl) {
       overlayEl?.blur();
     }
-    previousFocus = null;
-    hide = true;
   }
 
   function preventDefaultScroll(event: WheelEvent | TouchEvent) {
