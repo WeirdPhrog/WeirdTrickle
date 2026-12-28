@@ -162,6 +162,7 @@
   <div
     class="rule-row"
     role="presentation"
+    onfocusin={() => store.forceVisibleRule(group_id, rule_id)}
     ondragenter={updateDropIntent}
     ondragover={updateDropIntent}
     ondragleave={() => resetDropIntent()}

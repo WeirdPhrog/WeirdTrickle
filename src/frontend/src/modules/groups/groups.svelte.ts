@@ -420,7 +420,7 @@ export class GroupsStore extends ListStore<Group> {
         }
       }
 
-      if (matchedRuleIndices.length > 0) {
+      if (matchedRuleIndices.length > 0 || this.keptItemIds.has(indexedGroup.id)) {
         nextVisible.push({ group_index: i, ruleIndices: matchedRuleIndices });
       }
     }

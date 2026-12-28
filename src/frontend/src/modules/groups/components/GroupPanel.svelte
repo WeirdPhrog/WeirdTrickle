@@ -81,6 +81,13 @@
     store.open_state[group.id] = !effectiveOpen;
   }
 
+  function addRule() {
+    if (!group) return;
+    currentPage = 1; // New rules go first.
+    store.addRuleToGroup(group_index, defaultRule(), true);
+    store.open_state[group.id] = true;
+  }
+
   function copyRulePatterns() {
     if (group) copyRulePatternsToClipboard(group.rules);
   }
@@ -102,15 +109,13 @@
   let usePagination = $derived(totalRulesCount > PAGE_SIZE);
 
   $effect(() => {
-    if (searchActive && visibleRuleIndices) {
-      currentPage = 1;
-    }
+    if (store.normalizedSearch) currentPage = 1;
   });
 
   $effect(() => {
     const maxPage = Math.ceil(totalRulesCount / PAGE_SIZE);
     if (currentPage > maxPage && maxPage > 0) {
-      currentPage = 1;
+      currentPage = maxPage;
     }
   });
 
@@ -322,6 +327,7 @@
                 class:search-text-hidden={hasGroupNameSearchHighlight}
                 class:has-warning={duplicateConflicts.length > 0}
                 bind:value={group.name}
+                onfocus={() => store.keepVisibleWhileEditing(group_index)}
               />
               {#if hasGroupNameSearchHighlight && groupNameHighlightParts}
                 <div
@@ -363,13 +369,7 @@
               </Button>
             </Tooltip>
             <Tooltip value={t("Add Rule")}>
-              <Button
-                small
-                onclick={() => {
-                  store.addRuleToGroup(group_index, defaultRule(), true);
-                  store.open_state[group.id] = true;
-                }}
-              >
+              <Button small onclick={addRule}>
                 <Add size={20} />
               </Button>
             </Tooltip>
@@ -389,13 +389,7 @@
                 <Dots size={20} />
               {/snippet}
               {#snippet item1()}
-                <Button
-                  general
-                  onclick={() => {
-                    store.addRuleToGroup(group_index, defaultRule(), true);
-                    store.open_state[group.id] = true;
-                  }}
-                >
+                <Button general onclick={addRule}>
                   <div class="dd-icon"><Add size={20} /></div>
                   <div class="dd-label">{t("Add Rule")}</div>
                 </Button>
