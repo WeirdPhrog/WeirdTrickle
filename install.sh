@@ -51,7 +51,7 @@ restart_service() {
     rm -f "$mt_unfinished" || :
 }
 
-# Packages up to 2.6.2 contain config.yaml. While opkg replaces one of them, the
+# Packages up to 2.6.2 contain config.yaml. While opkg installs one of them, the
 # user's file is in config.yaml-opkg.backup, and config.yaml is missing or is the
 # default one. A copy found before the installation means the previous one was
 # interrupted.
@@ -59,11 +59,11 @@ recover_config() {
     [ -e "$config-opkg.backup" ] || return 0
     { mkdir -p "${mt_unfinished%/*}" && true > "$mt_unfinished"; } || die 'Cannot write to /opt. Nothing installed.'
     unfinished=
-    if [ ! -s "$config-opkg.backup" ] || cmp -s "$config-opkg.backup" "$config"; then
-        rm -f "$config-opkg.backup" || die "Cannot remove $config-opkg.backup. Nothing installed."
-    elif [ ! -e "$config" ]; then
+    if [ ! -e "$config" ] && [ -s "$config-opkg.backup" ]; then
         mv "$config-opkg.backup" "$config" || die 'Cannot restore config.yaml. Nothing installed.'
         printf 'The previous installation was interrupted. Restored your config.yaml.\n'
+    elif [ ! -s "$config-opkg.backup" ] || cmp -s "$config-opkg.backup" "$config"; then
+        rm -f "$config-opkg.backup" || die "Cannot remove $config-opkg.backup. Nothing installed."
     else
         die "An interrupted installation left $config, which may be the default one, and $config-opkg.backup. They differ or cannot be read. Keep the right one as config.yaml, move the other one away and run the same command again. Older copies are in /opt/var/backups/magitrickle. Nothing installed."
     fi
@@ -234,7 +234,6 @@ main() {
     if [ -e "$mt_unfinished" ]; then
         unfinished=$(cat "$mt_unfinished") || die "Cannot read $mt_unfinished. Check the storage of /opt. Nothing installed."
     fi
-    # Before the rotation: the archives may hold the only copy of the user's config.
     recover_config
     rotate_backups
     repairing=false
@@ -336,9 +335,8 @@ main() {
     completed=true
     # The package scripts must not treat a reinstallation as a removal.
     MAGITRICKLE_UPDATE=1 "$opkg" "$@" install "$mt_tmp/$package" || completed=false
-    returned=true
     return_config || {
-        returned=false
+        completed=false
         printf 'Cannot restore config.yaml. Your settings are in %s\n' "${backup:-$config-opkg.backup}" >&2
     }
     held=true
@@ -359,12 +357,11 @@ main() {
             die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.' ;;
         *) die 'Cannot read the installed program. The service was not restarted. Before rebooting, check the storage of /opt and run the same command again.' ;;
     esac
-    [ "$returned" = true ] || die 'Package installed, but the service was not restarted.'
     sync
     echo restart > "$mt_unfinished" || :
     trap 'exit 130' INT
     restart_service || die 'Package installed, but service is not running. Check the router log.'
-    [ "$held" = true ] || die 'Service started, but opkg flag hold magitrickle failed.'
+    [ "$held" = true ] || die 'Service started, but opkg did not save the settings of the package.'
     printf 'Installed WeirdTrickle %s. Future updates: weirdtrickle-update (magitrickle-update also works)\n' "$version"
 }
 

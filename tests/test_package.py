@@ -61,7 +61,7 @@ class PackageTests(unittest.TestCase):
 
     def test_entware_scripts_are_executable(self):
         control, _ = self.build('entware', 'mipsel-3.4')
-        for name in ['prerm', 'postinst', 'postrm']:
+        for name in ['preinst', 'prerm', 'postinst', 'postrm']:
             self.assertEqual(control.getmember(f'./{name}').mode & 0o111, 0o111, name)
 
 

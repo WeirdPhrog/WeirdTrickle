@@ -1,0 +1,8 @@
+#!/bin/sh
+
+# Packages up to 2.6.2 contain the user's config.yaml, and opkg would delete it as
+# an obsolete file. It reads the list of these files after running this script.
+list=/opt/lib/opkg/info/magitrickle.list
+[ ! -e "$list" ] || sed -i '\#^/opt/var/lib/magitrickle/config\.yaml$#d' "$list"
+
+exit 0

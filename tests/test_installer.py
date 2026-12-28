@@ -89,11 +89,16 @@ elif name == 'opkg':
         config = root / 'opt/var/lib/magitrickle/config.yaml'
         saved = config.with_name('config.yaml-opkg.backup')
         conffile = root / 'conffile'  # Exists if config.yaml belongs to the installed package.
+        installed_files = root / 'opt/lib/opkg/info/magitrickle.list'
         with tarfile.open(args[-1]) as package, tarfile.open(fileobj=package.extractfile('./data.tar.gz')) as data:
             files = {member.name: data.extractfile(member).read() for member in data}
         template = files.pop('./opt/var/lib/magitrickle/config.yaml', None)
+        cached = installed_files.read_text() if installed_files.exists() else ''
+        if not template: subprocess.run(['sh', str(root / 'preinst'), 'upgrade'], check=True)
         if config.exists() and (conffile.exists() or template): shutil.copy2(config, saved)
-        if conffile.exists() and not template: config.unlink(missing_ok=True)  # An obsolete file.
+        # opkg reads the list only now. If it ever changes that, the config must survive too.
+        listed = cached if os.environ.get('FAKE_CACHED_LIST') or not installed_files.exists() else installed_files.read_text()
+        if f'{config}\n' in listed and not template: config.unlink(missing_ok=True)  # An obsolete file.
         if os.environ.get('FAKE_KILL_DURING_INSTALL') == 'before unpacking':
             os.kill(os.getppid(), signal.SIGKILL)
             sys.exit(1)
@@ -113,6 +118,7 @@ elif name == 'opkg':
             conffile.touch()
         else:
             conffile.unlink(missing_ok=True)
+        installed_files.write_text(f'{config}\n' if template else '')
         (root / 'installed').write_text(pathlib.Path(args[-1]).name.split('_')[1])
         init = root / 'opt/etc/init.d/S99magitrickle'
         if not init.exists(): shutil.copy(sys.argv[0], init)
@@ -176,7 +182,7 @@ class InstallerTests(unittest.TestCase):
             source = re.sub(r'(?<!\.)/opt', str(self.opt), source)
             return source.replace('/tmp/magitrickle-update.', str(self.root / 'magitrickle-update.'))
 
-        for name in ['postinst', 'prerm', 'postrm']:
+        for name in ['preinst', 'postinst', 'prerm', 'postrm']:
             (self.root / name).write_text(sandbox(f'files/entware/_ipk/control/{name}'))
         source = sandbox('install.sh')
         source = source.replace('sleep 2', ':')
@@ -225,12 +231,14 @@ class InstallerTests(unittest.TestCase):
 
     def existing_config(self, version='0.8.0-1', description='WeirdTrickle DNS-based routing application'):
         (self.root / 'installed').write_text(version)
-        if version != self.version + '-1':
-            (self.root / 'conffile').touch()  # An older package, which contains config.yaml.
         control = self.opt / 'lib/opkg/info/magitrickle.control'
         control.parent.mkdir(parents=True, exist_ok=True)
         control.write_text(f'Package: magitrickle\nVersion: {version}\nDescription: {description}\n')
         config = self.opt / 'var/lib/magitrickle/config.yaml'
+        control.with_suffix('.list').write_text(f'{self.opt}/bin/magitrickled\n')
+        if version != self.version + '-1':  # An older package, which contains config.yaml.
+            (self.root / 'conffile').touch()
+            control.with_suffix('.list').write_text(f'{self.opt}/bin/magitrickled\n{config}\n')
         config.parent.mkdir(parents=True)
         config.write_bytes(b'groups: [custom]\nsubscriptions: [custom]\n')
         (self.opt / 'bin/magitrickled').write_bytes(b'installed program')
@@ -283,13 +291,19 @@ class InstallerTests(unittest.TestCase):
         template = self.opt / 'usr/share/magitrickle/config.yaml'
         template.parent.mkdir(parents=True)
         template.write_bytes(TEMPLATE)
-        for content, copy, expected in [(before, None, before), (None, before, before), (None, None, TEMPLATE), (None, b'', TEMPLATE)]:
+        for content, copy, expected, left in [
+            (before, None, before, []), (before, before, before, []), (before, b'old', before, ['config.yaml-opkg.old']),
+            (TEMPLATE, before, TEMPLATE, ['config.yaml-opkg.backup']),  # An interrupted rollback.
+            (None, before, before, []), (None, None, TEMPLATE, []), (None, b'', TEMPLATE, ['config.yaml-opkg.backup']),
+        ]:
             with self.subTest(config=content, copy=copy):
+                config.with_name('config.yaml-opkg.old').unlink(missing_ok=True)
                 for path, data in [(config, content), (saved, copy)]:
                     path.unlink(missing_ok=True)
                     if data is not None: path.write_bytes(data)
                 subprocess.run(['sh', str(self.root / 'postinst'), 'configure'], env=self.env, check=True)
                 self.assertEqual((self.root / 'started_with').read_bytes(), expected)
+                self.assertEqual([path.name for path in config.parent.iterdir() if path != config], left)
 
     def test_hold_failure_does_not_skip_restoring_and_starting(self):
         before = self.existing_config().read_bytes()
@@ -349,6 +363,8 @@ class InstallerTests(unittest.TestCase):
         self.assertLess(calls.index('sync'), calls.index('opkg --force-downgrade'))
         self.assertLess(calls.index('opkg flag ok'), calls.index('opkg --force-downgrade'))
         self.assertLess(calls.index('opkg --force-downgrade'), calls.index('opkg flag hold'))
+        # So must be the new program before the next run is told to trust it.
+        self.assertLess(calls.index('opkg --force-downgrade'), calls.rindex('sync'))
 
     def test_invalid_config_stops_before_backup_or_package_changes(self):
         config = self.existing_config('2.5.5-1')
@@ -573,6 +589,7 @@ class InstallerTests(unittest.TestCase):
         self.env['FAKE_DISK_FULL'] = '1'
         self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
         self.assertIn('not written completely', self.last_result.stderr)
+        self.assertFalse((self.opt / 'bin/magitrickled').exists())  # Frees space for the next attempt.
         self.assertEqual((self.root / 'flag').read_text(), 'hold')
         self.assertEqual(config.read_bytes(), before)
 
@@ -649,16 +666,19 @@ class InstallerTests(unittest.TestCase):
             ({'FAKE_EDIT_DURING_INSTALL': 'unpacking', 'FAKE_PARTIAL_INSTALL_FAIL': '1'}, False),
             ({'FAKE_EDIT_DURING_INSTALL': 'after'}, True),
         ]:
-            for old_package in [True, False]:
-                with self.subTest(old_package=old_package, **env):
+            for package in ['new', 'old', 'old, with a cached list']:
+                with self.subTest(package=package, **env):
                     self.setUp()
-                    config = self.existing_config()
-                    if not old_package: (self.root / 'conffile').unlink()
+                    config = self.existing_config(self.version + '-0' if package == 'new' else '0.8.0-1')
+                    if package == 'new':
+                        (self.root / 'conffile').unlink()
+                        (self.opt / 'lib/opkg/info/magitrickle.list').write_text('')
+                    if 'cached' in package: self.env['FAKE_CACHED_LIST'] = '1'
                     # The beginning of the old config, as after deleting the last subscription.
                     self.env.update(env, FAKE_EDITED='groups: [custom]\n')
                     self.run_installer(success=success)
                     self.assertEqual(config.read_text(), 'groups: [custom]\n')
-                    self.assertEqual(list(config.parent.iterdir()), [config])
+                    self.assertFalse(config.with_name('config.yaml-opkg.backup').exists())
                     self.assertEqual((self.root / 'flag').read_text(), 'hold')
 
                     for name in env: del self.env[name]
@@ -682,12 +702,13 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(list(config.parent.iterdir()), [config])
 
     def test_interrupted_installation_does_not_lose_the_config(self):
-        for old_release, moment, recovers in [
-            (False, 'before unpacking', True), (False, 'after unpacking', True),
-            (True, 'before unpacking', True), (True, 'after unpacking', False),
+        for old_release, moment, cached, recovers in [
+            (False, 'before unpacking', '', True), (False, 'after unpacking', '', True), (False, 'after unpacking', '1', True),
+            (True, 'before unpacking', '', True), (True, 'after unpacking', '', False),
         ]:
-            with self.subTest(old_release=old_release, moment=moment):
+            with self.subTest(old_release=old_release, moment=moment, cached=cached):
                 self.setUp()
+                self.env['FAKE_CACHED_LIST'] = cached
                 config = self.existing_config()
                 before = config.read_bytes()
                 if old_release: self.prepare_old_release()
@@ -698,6 +719,9 @@ class InstallerTests(unittest.TestCase):
                 (self.root / 'calls').unlink()
 
                 saved = config.with_name('config.yaml-opkg.backup')
+                if not old_release and not cached:
+                    self.assertEqual(config.read_bytes(), before)
+                    saved.write_bytes(b'')  # A power loss may leave the copy empty.
                 if not recovers:
                     # The default config could also be a new one of the user.
                     for _ in range(4):
@@ -730,7 +754,7 @@ class InstallerTests(unittest.TestCase):
     def test_failed_config_restoration_is_reported_and_repeated(self):
         config = self.existing_config()
         before = config.read_bytes()
-        self.env['FAKE_PARTIAL_INSTALL_FAIL'] = '1'
+        self.env.update(FAKE_PARTIAL_INSTALL_FAIL='1', FAKE_CACHED_LIST='1')
         self.executable(self.opt / 'bin/mv', f'#!/bin/sh\nif grep -q force-downgrade "{self.root}/calls"; then exit 1; fi\n'
                                              f'exec {shutil.which("mv")} "$@"\n')
         self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))

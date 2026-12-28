@@ -1,18 +1,24 @@
 #!/bin/sh
 
 # The package has no config.yaml of its own, so that opkg never replaces the
-# user's file. Create it if it is missing.
+# user's file. While replacing packages up to 2.6.2, opkg also makes a copy of it.
 config=/opt/var/lib/magitrickle/config.yaml
+template=/opt/usr/share/magitrickle/config.yaml
+saved=$config-opkg.backup
 if [ ! -e "$config" ]; then
     mkdir -p "${config%/*}" || exit 1
-    if [ -s "$config-opkg.backup" ]; then
-        # Packages up to 2.6.2 contain config.yaml. opkg deletes it as obsolete
-        # when it replaces them, and leaves the user's settings in this copy, which
-        # must be on the disk before it becomes the only one.
-        sync
-        mv "$config-opkg.backup" "$config" || exit 1
+    if [ -s "$saved" ]; then
+        mv "$saved" "$config" || exit 1
     else
-        cp /opt/usr/share/magitrickle/config.yaml "$config.new" && mv "$config.new" "$config" || exit 1
+        cp "$template" "$config.new" && mv "$config.new" "$config" || exit 1
+    fi
+elif [ -s "$saved" ]; then
+    if cmp -s "$saved" "$config"; then
+        rm -f "$saved"
+    elif ! cmp -s "$template" "$config"; then
+        # The service has saved newer settings since. The default config, however,
+        # is left by an interrupted installation: install.sh asks what to keep.
+        mv "$saved" "$config-opkg.old"
     fi
 fi
 
