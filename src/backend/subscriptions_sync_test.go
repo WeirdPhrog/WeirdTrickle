@@ -271,7 +271,7 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{
 		{ID: id, URL: server.URL, Enable: true, Interval: 60, Rules: oldRules},
 		{ID: id, URL: server.URL, Enable: true, Interval: 0, Rules: oldRules},
-	}}
+	}, configLoadErr: errors.New("test: skip writing configuration")}
 	now := time.Unix(1800000000, 0)
 	for _, offset := range []time.Duration{0, 75 * time.Second} {
 		if _, err := a.SyncDueSubscriptions(now.Add(offset)); err == nil {
