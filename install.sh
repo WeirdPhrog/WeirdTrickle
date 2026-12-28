@@ -103,6 +103,7 @@ main() {
     mt_locked=false
     mt_backup_pending=
     trap 'if [ -n "$mt_backup_pending" ]; then rm -f "$mt_backup_pending" || :; fi; rm -rf "$mt_tmp"; if [ "$mt_locked" = true ]; then rmdir /tmp/magitrickle-update.lock; fi' EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     base=https://github.com/WeirdPhrog/WeirdTrickle/releases
@@ -123,6 +124,8 @@ main() {
     release="$base/download/v$version"
     installed_status=$("$opkg" status magitrickle || :)
     installed=$(printf '%s\n' "$installed_status" | awk '/^Version: / { print $2; exit }')
+    # "unpacked" and the like remain after opkg was interrupted.
+    installed_state=$(printf '%s\n' "$installed_status" | awk '/^Status: / { print $NF; exit }')
     # Entware status omits Description; the installed control file retains it.
     installed_metadata=$installed_status
     if [ -n "$installed" ] && [ -r /opt/lib/opkg/info/magitrickle.control ]; then
@@ -148,11 +151,20 @@ main() {
     # /tmp is cleared on reboot; a power loss must not leave a permanent lock.
     mkdir /tmp/magitrickle-update.lock 2>/dev/null || die 'Another update is running (lock: /tmp/magitrickle-update.lock).'
     mt_locked=true
+    # Closing the terminal must not stop the update halfway.
+    trap '' HUP
     mt_backup_pending=/opt/var/backups/magitrickle/.backup.incomplete
     rm -f "$mt_backup_pending"
     rotate_backups
-    if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ]; then
+    if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ]; then
         printf 'Already up to date.\n'
+        # An update interrupted during the restart leaves the service stopped.
+        service_state=0
+        /opt/etc/init.d/S99magitrickle check || service_state=$?
+        if [ "$service_state" = 1 ]; then
+            printf 'The service is not running. Starting it.\n'
+            /opt/etc/init.d/S99magitrickle restart || die 'The service did not start. Check the router log.'
+        fi
         return 0
     fi
     # Pin both downloads to the same immutable release, even if latest changes.
@@ -198,6 +210,8 @@ main() {
     set -- --force-downgrade
     # opkg otherwise skips a different package with the same name and version.
     if [ "$installed" = "$version-1" ]; then set -- "$@" --force-reinstall; fi
+    # Restore the config and the hold even after Ctrl-C.
+    trap '' INT
     if ! "$opkg" "$@" install "$mt_tmp/$package"; then
         restore_config
         if [ -n "$installed" ]; then "$opkg" flag hold magitrickle; fi
@@ -206,6 +220,7 @@ main() {
     restore_config
     held=true
     "$opkg" flag hold magitrickle || held=false
+    trap 'exit 130' INT
     /opt/etc/init.d/S99magitrickle restart
     sleep 2
     /opt/etc/init.d/S99magitrickle check || die 'Package installed, but service is not running. Check the router log.'

@@ -7,6 +7,9 @@ PREARGS=""
 DESC="WeirdTrickle Daemon"
 PATH=/opt/sbin:/opt/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# A closed SSH session must not end a restart between stop and start.
+trap '' HUP
+
 ACTION=$1
 CALLER=$2
 
@@ -130,8 +133,12 @@ for PROC in $PROCS; do
       running && stop
       ;;
     restart)
+      # Ctrl-C while waiting for the old process would leave no new one.
+      trap '' INT
       if running; then stop || exit $?; fi
-      start && wait_ready
+      start || exit $?
+      trap - INT
+      wait_ready
       ;;
     check|status)
       check

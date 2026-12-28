@@ -34,6 +34,11 @@ func main() {
 		return
 	}
 
+	// Leave the session of the terminal that ran the init script. Otherwise its
+	// Ctrl-C or hangup reaches the daemon and the iptables commands it runs. The
+	// call fails only for a foreground start, where Ctrl-C must keep working.
+	_, _ = syscall.Setsid()
+
 	// Настройка zerolog
 	consoleLogger := zerolog.ConsoleWriter{Out: os.Stdout}
 
