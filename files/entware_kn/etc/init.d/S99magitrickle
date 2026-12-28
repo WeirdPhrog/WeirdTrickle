@@ -82,8 +82,10 @@ start() {
 stop() {
   echo -e -n "$ansi_white Shutting down $PROC... $ansi_std"
   killall $PROC 2>/dev/null
+  # Many rule sets take a while to remove on a slow router. If this gives up
+  # earlier than the daemon, a restart leaves the service stopped.
   COUNTER=0
-  LIMIT=10
+  LIMIT=60
   while running && [ "$COUNTER" -le "$LIMIT" ]; do
     sleep 1;
     COUNTER=$((COUNTER + 1))

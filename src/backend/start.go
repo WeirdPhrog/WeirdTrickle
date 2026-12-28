@@ -154,14 +154,14 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err := a.startDNSListeners(newCtx); err != nil {
 		return fmt.Errorf("start DNS proxy: %w", err)
 	}
-	httpServer, err := api.SetupHTTP(a, errChan)
+	httpServer, err := api.SetupHTTP(newCtx, a, errChan)
 	if err != nil {
 		return fmt.Errorf("setup http fail: %w", err)
 	}
 	if httpServer != nil {
 		defer httpServer.Close()
 	}
-	unixServer, err := api.SetupUnixSocket(a, errChan)
+	unixServer, err := api.SetupUnixSocket(newCtx, a, errChan)
 	if err != nil {
 		return fmt.Errorf("setup unix socket fail: %w", err)
 	}
@@ -174,6 +174,13 @@ func (a *App) Start(ctx context.Context) (err error) {
 	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
 	defer func() {
 		a.ready.Store(false)
+		if a.dnsOverrider != nil {
+			// While the DNS proxy still answers. The commit includes every table,
+			// so stateMu keeps a half-built edit out of it.
+			a.stateMu.Lock()
+			_ = a.dnsOverrider.Disable()
+			a.stateMu.Unlock()
+		}
 		cancel()
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()

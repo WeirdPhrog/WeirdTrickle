@@ -45,6 +45,7 @@ func TestReloadRollsBackSubscriptionsGroupsAndConfig(t *testing.T) {
 	e := &reloadExecutable{FakeIPTables: iptables.NewFakeIPTables(iptables.ProtocolIPv4), failAt: 2}
 	a.nfHelper = &netfilterTools.Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(e)}
 	a.enabled.Store(true)
+	a.ready.Store(true)
 	defer a.enabled.Store(false)
 	filename := filepath.Join(t.TempDir(), "config.yaml")
 	data := []byte("configVersion: 0.7.0\napp:\n  logLevel: debug\n  httpWeb:\n    allowedHosts: [router.example]\nsubscriptions:\n  - {id: '02000000', name: new sub, url: 'https://new.example/list', enable: false}\ngroups:\n  - {id: '01000000', name: new group, enable: false}\n")
@@ -79,6 +80,7 @@ func TestReloadRejectsStartupSettingsBeforeChangingState(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
 	a.publishConfigLocked()
 	a.enabled.Store(true)
+	a.ready.Store(true)
 	defer a.enabled.Store(false)
 	filename := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(filename, []byte("configVersion: 0.7.0\napp:\n  httpWeb:\n    host: {port: 9999}\n  logLevel: debug\n"), 0600); err != nil {
@@ -112,5 +114,29 @@ func TestReloadRequiresRunningService(t *testing.T) {
 	a.enabled.Store(true)
 	if err := a.ReloadConfig(); err == nil || a.configLoadErr != nil {
 		t.Fatalf("reload during startup: err=%v config error=%v", err, a.configLoadErr)
+	}
+}
+
+// SIGHUP during downloads waits for them. If a stop comes first, the reload must
+// not enable groups again while the rules are being removed.
+func TestReloadThatWaitedUntilShutdownChangesNothing(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig}
+	old := &models.Group{ID: intID.ID{1}, Name: "old", Color: "#ffffff"}
+	if err := a.AddGroup(old); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(filename, []byte("configVersion: 0.7.0\ngroups:\n  - {id: '02000000', name: new, interface: nwg0, enable: true}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.enabled.Store(true) // Still set while Start cleans up, but no longer ready.
+	if err := a.loadConfig(filename); !errors.Is(err, errReloadNotReady) {
+		t.Fatalf("error=%v", err)
+	}
+	if len(a.userRuleSets) != 1 || a.userRuleSets[0].Model() != old {
+		t.Fatal("late reload changed groups")
+	}
+	if err := a.saveConfig(filename); err == nil {
+		t.Fatal("a save would overwrite edits which were never applied")
 	}
 }
