@@ -40,14 +40,26 @@ register_target() {
     fi
 }
 
-restore_config() {
-    if [ ! -f "$mt_tmp/config.yaml" ] || cmp -s "$mt_tmp/config.yaml" "$config"; then return 0; fi
-    # A failed copy must not leave a cut config.
-    mkdir -p "${config%/*}" && cp -p "$mt_tmp/config.yaml" "$config.restore" && sync &&
-        mv -f "$config.restore" "$config" && return 0
+# A failed copy must not leave a cut config.
+put_config() {
+    mkdir -p "${config%/*}" && cp -p "$1" "$config.restore" && sync && mv -f "$config.restore" "$config" && return 0
     rm -f "$config.restore"
-    printf 'Cannot restore config.yaml. Before rebooting or trying again, check the storage of /opt and run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$backup" >&2
     return 1
+}
+
+restore_config() {
+    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config" && ! put_config "$mt_tmp/config.yaml"; then
+        printf 'Cannot restore config.yaml. Before rebooting, check the storage of /opt and run the same command again. To restore only the config, run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$backup" >&2
+        return 1
+    fi
+    sync
+    # The next run no longer needs the archive to restore the config.
+    true > "$mt_unfinished" || :
+}
+
+restart_service() {
+    /opt/etc/init.d/S99magitrickle restart && sleep 2 && /opt/etc/init.d/S99magitrickle check || return 1
+    rm -f "$mt_unfinished" || :
 }
 
 package_file() {
@@ -63,14 +75,26 @@ recover_config() {
     # While opkg unpacks, the user's config is in this file, and config.yaml may
     # be the template. An interruption leaves them like this, also cut short.
     saved="$config-opkg.backup"
+    differ="An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again. Nothing installed."
+    if [ -n "$mt_unrestored" ]; then
+        # The archive made before that installation has a complete copy.
+        tar -xzf "$mt_unrestored" -C "$mt_tmp" var/lib/magitrickle/config.yaml ||
+            die "Cannot read the config from $mt_unrestored. Check the storage of /opt. Nothing installed."
+        saved="$mt_tmp/var/lib/magitrickle/config.yaml"
+        differ="config.yaml differs from its copy made before an interrupted installation. To return the copy, run: tar -xzf $mt_unrestored -C /opt var/lib/magitrickle/config.yaml
+To keep the current file, move this archive to another directory. Then run the same command again. Nothing installed."
+    fi
     [ -s "$saved" ] || return 0
     if [ -e "$config" ]; then
         if is_beginning "$saved" "$config"; then return 0; fi
         package_file ./opt/var/lib/magitrickle/config.yaml > "$mt_tmp/template" || die 'Cannot read the package. Nothing installed.'
-        is_beginning "$config" "$mt_tmp/template" ||
-            die "An interrupted installation left two different configs: $config and $saved. Keep the right one as config.yaml, move the other one away and run the same command again. Nothing installed."
+        is_beginning "$config" "$mt_tmp/template" || die "$differ"
     fi
-    mv "$saved" "$config"
+    if [ -n "$mt_unrestored" ]; then
+        put_config "$saved" || die 'Cannot restore config.yaml. Check the storage of /opt. Nothing installed.'
+    else
+        mv "$saved" "$config"
+    fi
     printf 'The previous installation was interrupted. Restored your config.yaml.\n'
 }
 
@@ -161,8 +185,9 @@ main() {
     mt_tmp=$(mktemp -d /tmp/magitrickle-update.XXXXXX)
     mt_locked=false
     mt_backup_pending=
-    # Empty from the start of an installation until its result is verified, then
-    # not empty until the service has restarted.
+    # Exists from the start of an installation until the service has restarted.
+    # Holds the name of the archive until the config is back in place, nothing
+    # until the program is verified, and then "restart".
     mt_unfinished=/opt/var/backups/magitrickle/.unfinished
     config=/opt/var/lib/magitrickle/config.yaml
     trap 'if [ -n "$mt_backup_pending" ]; then rm -f "$mt_backup_pending" || :; fi; rm -rf "$mt_tmp"; if [ "$mt_locked" = true ]; then rmdir /tmp/magitrickle-update.lock; fi' EXIT
@@ -219,12 +244,19 @@ main() {
     trap '' HUP
     mt_backup_pending=/opt/var/backups/magitrickle/.backup.incomplete
     rm -f "$mt_backup_pending"
-    rotate_backups
+    unfinished=no
+    mt_unrestored=
+    if [ -e "$mt_unfinished" ]; then
+        unfinished=$(cat "$mt_unfinished") || die "Cannot read $mt_unfinished. Check the storage of /opt. Nothing installed."
+        case "$unfinished" in /*) [ ! -f "$unfinished" ] || mt_unrestored=$unfinished ;; esac
+    fi
+    # The archive may hold the only copy of the user's config.
+    [ -n "$mt_unrestored" ] || rotate_backups
     repairing=false
     # Reinstall after an interrupted or unverified installation, even if opkg
     # still has this version: its files may be cut or belong to another one.
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
-        { [ ! -e "$mt_unfinished" ] || [ -s "$mt_unfinished" ]; } && [ ! -s "$config-opkg.backup" ] &&
+        { [ "$unfinished" = no ] || [ "$unfinished" = restart ]; } && [ ! -s "$config-opkg.backup" ] &&
         [ -s /opt/bin/magitrickled ] && [ -s /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
         # The previous update may have failed to restore the hold.
@@ -236,7 +268,7 @@ main() {
         # An update interrupted during the restart leaves the service stopped, or
         # the previous version still running.
         service_state=0
-        if [ -e "$mt_unfinished" ]; then
+        if [ "$unfinished" = restart ]; then
             service_state=restart
         else
             /opt/etc/init.d/S99magitrickle check || service_state=$?
@@ -245,7 +277,7 @@ main() {
             0|2) ;; # Running, or still starting.
             1|restart)
                 printf 'The service is not running or was not restarted after the update. Restarting it.\n'
-                if /opt/etc/init.d/S99magitrickle restart; then rm -f "$mt_unfinished"; else repairing=true; fi ;;
+                restart_service || repairing=true ;;
             *) die "Cannot check the service: /opt/etc/init.d/S99magitrickle check exited with code $service_state." ;;
         esac
         if [ "$repairing" = false ]; then
@@ -280,6 +312,8 @@ main() {
 
     # Capture edits made while opkg was refreshing its package indexes.
     recover_config
+    # The service may change the recovered config even if this run stops below.
+    [ -z "$mt_unrestored" ] || true > "$mt_unfinished" || :
     if [ -f "$config" ]; then
         cp -p "$config" "$mt_tmp/config.yaml"
         check_config
@@ -302,11 +336,13 @@ main() {
         printf 'Configuration backup: %s\n' "$backup"
     fi
     mkdir -p "${mt_unfinished%/*}"
-    : > "$mt_unfinished"
+    if [ -f "$mt_tmp/config.yaml" ]; then printf '%s\n' "$backup"; fi > "$mt_unfinished" ||
+        die 'Cannot write to /opt. Nothing installed.'
     # A power loss while opkg replaces the files must not take the backup too.
     sync
     # The service may save its config at any time, and sync can be slow.
     if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
+        true > "$mt_unfinished" || :
         die 'Configuration changed during the update. Please retry. Nothing installed.'
     fi
     set -- --force-downgrade
@@ -341,13 +377,9 @@ main() {
         *) die 'Cannot read the installed program. The service was not restarted. Before rebooting, check the storage of /opt and run the same command again.' ;;
     esac
     [ "$restored" = true ] || die 'Package installed, but the service was not restarted.'
-    sync
     echo restart > "$mt_unfinished" || :
     trap 'exit 130' INT
-    /opt/etc/init.d/S99magitrickle restart
-    sleep 2
-    /opt/etc/init.d/S99magitrickle check || die 'Package installed, but service is not running. Check the router log.'
-    rm -f "$mt_unfinished"
+    restart_service || die 'Package installed, but service is not running. Check the router log.'
     [ "$held" = true ] || die 'Service started, but opkg flag hold magitrickle failed.'
     printf 'Installed WeirdTrickle %s. Future updates: weirdtrickle-update (magitrickle-update also works)\n' "$version"
 }

@@ -111,6 +111,8 @@ elif name == 'S99magitrickle':
         if os.environ.get('FAKE_START_FAIL') or (root / 'opt/bin/magitrickled').read_bytes() == b'cut':
             sys.exit(255)
         shutil.copyfile(root / 'opt/var/lib/magitrickle/config.yaml', root / 'started_with')
+    elif args == ['check'] and os.environ.get('FAKE_DIE_AFTER_START'):
+        sys.exit(1)
     elif args == ['check'] and not (root / 'started_with').exists():
         sys.exit(int(os.environ.get('FAKE_CHECK', '0')))
 elif name == 'check-config':
@@ -610,6 +612,20 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('opkg flag', self.run_installer(success=False))
         self.assertIn('Configuration changed', self.last_result.stderr)
         self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+        del self.env['FAKE_EDIT_DURING_SYNC']
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [edited]\n')
+
+    def test_service_that_dies_after_the_restart_is_reported_every_time(self):
+        self.existing_config()
+        self.env['FAKE_DIE_AFTER_START'] = '1'
+        for message in ['service is not running', 'although the program is intact']:
+            self.run_installer(success=False)
+            self.assertIn(message, self.last_result.stderr)
+        del self.env['FAKE_DIE_AFTER_START']
+        self.run_installer()
+        (self.root / 'calls').unlink()
+        self.assertNotIn('S99magitrickle restart', self.run_installer())
 
     def test_interrupted_restart_is_repeated_without_reinstalling(self):
         for failure in ['FAKE_KILL_BEFORE_RESTART', 'FAKE_START_FAIL']:
@@ -630,24 +646,64 @@ class InstallerTests(unittest.TestCase):
                 (self.root / 'calls').unlink()
                 self.assertNotIn('S99magitrickle restart', self.run_installer())
 
+    def fail_config_restoration(self, failure=''):
+        config = self.existing_config()
+        self.executable(self.opt / 'bin/cp', f'#!/bin/sh\ncase "$3" in */var/lib/*) printf cut > "$3"; exit 1 ;; esac\n'
+                                             f'exec {shutil.which("cp")} "$@"\n')
+        if failure: self.env[failure] = '1'
+        return config, config.read_bytes()
+
     def test_failed_config_restoration_keeps_the_hold_and_the_whole_config(self):
         for failure in ['', 'FAKE_PARTIAL_INSTALL_FAIL']:
             with self.subTest(failure=failure):
                 self.setUp()
-                config = self.existing_config()
-                before = config.read_bytes()
-                self.executable(self.opt / 'bin/cp', f'#!/bin/sh\ncase "$3" in */var/lib/*) printf cut > "$3"; exit 1 ;; esac\n'
-                                                     f'exec {shutil.which("cp")} "$@"\n')
-                if failure: self.env[failure] = '1'
+                config, before = self.fail_config_restoration(failure)
                 self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
                 self.assertEqual((self.root / 'flag').read_text(), 'hold')
                 self.assertIn('arch mipsel-3.4_kn 250', (self.opt / 'etc/opkg/magitrickle-fork.conf').read_text())
                 self.assertEqual(config.read_bytes(), TEMPLATE)
                 self.assertEqual(list(config.parent.iterdir()), [config])
 
-                command = self.last_result.stderr.split('and run: ')[1].splitlines()[0]
+                command = self.last_result.stderr.split('config, run: ')[1].splitlines()[0]
                 subprocess.run(command.split(), check=True)
                 self.assertEqual(config.read_bytes(), before)
+
+    def test_repeated_runs_do_not_lose_an_unrestored_config(self):
+        for failure in ['', 'FAKE_PARTIAL_INSTALL_FAIL']:
+            with self.subTest(failure=failure):
+                self.setUp()
+                old = self.seed_backups()  # Their dates are later than the new one's.
+                config, before = self.fail_config_restoration(failure)
+                self.run_installer(success=False)
+                archives = set(old[0].parent.glob('*.tar.gz'))
+                (self.root / 'calls').unlink()
+                for _ in range(3):
+                    self.assertNotIn('opkg flag', self.run_installer(success=False))
+                    self.assertIn('Cannot restore config.yaml', self.last_result.stderr)
+                    self.assertEqual(set(old[0].parent.glob('*.tar.gz')), archives)
+                    self.assertEqual(config.read_bytes(), TEMPLATE)
+
+                (self.opt / 'bin/cp').unlink()
+                self.env.pop(failure, None)
+                self.run_installer()
+                self.assertEqual(config.read_bytes(), before)
+                self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_config_changed_after_a_failed_restoration_is_not_replaced(self):
+        config, _ = self.fail_config_restoration()
+        self.run_installer(success=False)
+        (self.opt / 'bin/cp').unlink()
+        config.write_bytes(b'groups: [new]\n')
+        (self.root / 'calls').unlink()
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        self.assertIn('config.yaml differs from its copy', self.last_result.stderr)
+        self.assertEqual(config.read_bytes(), b'groups: [new]\n')
+
+        # Moving the archive away chooses the current file.
+        archive, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
+        archive.rename(self.root / archive.name)
+        self.run_installer()
+        self.assertEqual((self.root / 'started_with').read_bytes(), b'groups: [new]\n')
 
     def test_unknown_space_or_size_stops_before_any_changes(self):
         self.existing_config()
