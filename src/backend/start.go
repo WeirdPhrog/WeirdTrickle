@@ -148,10 +148,12 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return err
 	}
 	finishStartupRetries()
-	// Bind both DNS ports before publishing the local readiness socket.
-	// Cancel partial listeners before tearing down routing on startup errors.
-	defer cancel()
-	if err := a.startDNSListeners(newCtx); err != nil {
+	// Bind both DNS ports before publishing the local readiness socket. Clients
+	// are sent to them until the redirect is removed, so they must outlive ctx.
+	// On startup errors they stop before routing is torn down.
+	dnsCtx, stopDNS := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopDNS()
+	if err := a.startDNSListeners(dnsCtx); err != nil {
 		return fmt.Errorf("start DNS proxy: %w", err)
 	}
 	httpServer, err := api.SetupHTTP(newCtx, a, errChan)
