@@ -156,15 +156,20 @@ main() {
     mt_backup_pending=/opt/var/backups/magitrickle/.backup.incomplete
     rm -f "$mt_backup_pending"
     rotate_backups
-    if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ]; then
+    # A missing init script means a damaged package. Reinstalling restores it.
+    if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
+        [ -e /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
         # An update interrupted during the restart leaves the service stopped.
         service_state=0
         /opt/etc/init.d/S99magitrickle check || service_state=$?
-        if [ "$service_state" = 1 ]; then
-            printf 'The service is not running. Starting it.\n'
-            /opt/etc/init.d/S99magitrickle restart || die 'The service did not start. Check the router log.'
-        fi
+        case "$service_state" in
+            0|2) ;; # Running, or still starting.
+            1)
+                printf 'The service is not running. Starting it.\n'
+                /opt/etc/init.d/S99magitrickle restart || die 'The service did not start. Check the router log.' ;;
+            *) die "Cannot check the service: /opt/etc/init.d/S99magitrickle check exited with code $service_state." ;;
+        esac
         return 0
     fi
     # Pin both downloads to the same immutable release, even if latest changes.
@@ -205,14 +210,14 @@ main() {
     if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
         die 'Configuration changed during the update. Please retry. Nothing installed.'
     fi
-    # Prevent a general opkg upgrade from replacing WeirdTrickle with the original MagiTrickle.
-    if [ -n "$installed" ]; then "$opkg" flag ok magitrickle; fi
     set -- --force-downgrade
     # opkg otherwise skips a different package with the same name and version.
     if [ "$installed" = "$version-1" ]; then set -- "$@" --force-reinstall; fi
-    # Restore the config and the hold even after Ctrl-C.
+    # The hold prevents a general opkg upgrade from replacing WeirdTrickle with
+    # the original MagiTrickle. Restore it and the config even after Ctrl-C, which
+    # still ends the running opkg command.
     trap '' INT
-    if ! "$opkg" "$@" install "$mt_tmp/$package"; then
+    if { [ -n "$installed" ] && ! "$opkg" flag ok magitrickle; } || ! "$opkg" "$@" install "$mt_tmp/$package"; then
         restore_config
         if [ -n "$installed" ]; then "$opkg" flag hold magitrickle; fi
         die 'Package installation failed. Configuration backup has been retained.'

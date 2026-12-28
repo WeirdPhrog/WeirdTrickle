@@ -58,6 +58,11 @@ elif name == 'opkg':
     elif command == 'flag':
         if args[1] == 'hold' and os.environ.get('FAKE_HOLD_FAIL'): sys.exit(1)
         (root / 'flag').write_text(args[1])
+        if args[1] == 'ok' and 'FAKE_CTRL_C_DURING_FLAG' in os.environ:
+            # opkg handles Ctrl-C itself: it saves the flag and exits with 130.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            os.killpg(0, signal.SIGINT)
+            sys.exit(int(os.environ['FAKE_CTRL_C_DURING_FLAG']))
     elif command == '--force-downgrade':
         if (root / 'installed').exists() and (root / 'installed').read_text() == pathlib.Path(args[-1]).name.split('_')[1] and '--force-reinstall' not in args:
             sys.exit(0)  # opkg treats the same version as already installed.
@@ -70,6 +75,8 @@ elif name == 'opkg':
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('package defaults\n')
         if os.environ.get('FAKE_PARTIAL_INSTALL_FAIL'): sys.exit(1)
+        init = root / 'opt/etc/init.d/S99magitrickle'
+        if not init.exists(): shutil.copy(sys.argv[0], init)
         subprocess.run(['sh', str(root / 'postinst'), 'configure'], check=True)
         if 'FAKE_SIGNAL_DURING_INSTALL' in os.environ:
             # A terminal signals the whole foreground process group.
@@ -458,6 +465,18 @@ class InstallerTests(unittest.TestCase):
                 self.assertNotIn('opkg --force-downgrade', calls)
         self.assertEqual((self.root / 'started_with').read_bytes(), config.read_bytes())
 
+    def test_failed_service_check_is_reported(self):
+        self.existing_config(self.version + '-1')
+        self.env['FAKE_CHECK'] = '126'
+        self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+        self.assertIn('exited with code 126', self.last_result.stderr)
+
+    def test_missing_init_script_is_reinstalled(self):
+        config = self.existing_config(self.version + '-1')
+        (self.opt / 'etc/init.d/S99magitrickle').unlink()
+        self.assertIn('opkg --force-downgrade --force-reinstall install', self.run_installer())
+        self.assertEqual((self.root / 'started_with').read_bytes(), config.read_bytes())
+
     def test_half_installed_current_version_is_reinstalled(self):
         self.existing_config(self.version + '-1')
         self.env['FAKE_STATUS'] = 'install hold installed'
@@ -477,6 +496,17 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual((self.root / 'started_with').read_bytes(), before)
                 self.assertEqual((self.root / 'flag').read_text(), 'hold')
                 self.assertFalse(list(self.root.glob('magitrickle-update.*')))
+
+    def test_ctrl_c_while_the_hold_is_lifted_does_not_lose_it(self):
+        before = self.existing_config().read_bytes()
+        # Before opkg finished, then right after it.
+        for code, installs in [('130', False), ('0', True)]:
+            with self.subTest(code=code):
+                self.env['FAKE_CTRL_C_DURING_FLAG'] = code
+                calls = self.run_installer(success=installs)
+                self.assertEqual('opkg --force-downgrade' in calls, installs)
+                self.assertEqual((self.root / 'flag').read_text(), 'hold')
+                self.assertEqual((self.opt / 'var/lib/magitrickle/config.yaml').read_bytes(), before)
 
     def test_installed_212_without_status_description_rotates_without_reinstall(self):
         self.prepare_release('2.1.2')
