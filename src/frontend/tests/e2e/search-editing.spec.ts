@@ -76,9 +76,10 @@ test("names stay editable during a search without showing more rules", async ({ 
     group("abcdef12", "Streaming", [rule(1, "one.example"), rule(2, "two.example")]),
     group("abcdef13", "Shops", [rule(3, "stream.example"), rule(4, "four.example")]),
   ]);
-  for (const trigger of await page.locator(".group [data-collapsible-trigger]").all()) {
-    await trigger.click();
-  }
+  // Groups render one after another, and all() does not wait for them.
+  const triggers = page.locator(".group [data-collapsible-trigger]");
+  await expect(triggers).toHaveCount(2);
+  for (const trigger of await triggers.all()) await trigger.click();
   await new GroupsPage(page).search("stream");
   const first = page.locator(".group-wrapper").first();
   const second = page.locator(".group-wrapper").last();
