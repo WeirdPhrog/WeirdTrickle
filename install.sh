@@ -165,7 +165,9 @@ main() {
 
     mkdir -p /opt/etc/opkg
     printf 'arch %s 250\n' "$target" > /opt/etc/opkg/magitrickle-fork.conf
-    "$opkg" update
+    # opkg fails if any feed does, even one unrelated to WeirdTrickle. A missing
+    # dependency still stops the installation below.
+    "$opkg" update || printf 'Some package lists were not refreshed; continuing with the available ones.\n' >&2
 
     # Capture edits made while opkg was refreshing its package indexes.
     config=/opt/var/lib/magitrickle/config.yaml

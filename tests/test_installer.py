@@ -71,6 +71,7 @@ elif name == 'opkg':
     elif command == 'update':
         if os.environ.get('FAKE_EDIT_DURING_UPDATE'):
             (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
+        if os.environ.get('FAKE_FEED_FAIL'): sys.exit(1)
     else:
         raise SystemExit('Unexpected opkg command: ' + command)
 elif name == 'S99magitrickle':
@@ -212,6 +213,27 @@ class InstallerTests(unittest.TestCase):
         calls = self.run_installer(success=False)
         self.assertEqual(calls.count('S99magitrickle restart'), 1)
         self.assertEqual((self.root / 'started_with').read_bytes(), before)
+
+    def test_unavailable_package_feed_does_not_block_install(self):
+        # opkg reports a failure if any of the configured feeds fails.
+        self.env['FAKE_FEED_FAIL'] = '1'
+        self.run_installer()
+        self.assertIn('package lists were not refreshed', self.last_result.stderr)
+        self.assertEqual((self.root / 'installed').read_text(), self.version + '-1')
+
+    def test_unavailable_package_feed_does_not_block_update(self):
+        config = self.existing_config('2.5.5-1')
+        before = config.read_bytes()
+        self.env['FAKE_FEED_FAIL'] = '1'
+        self.run_installer()
+        self.assertEqual((self.root / 'installed').read_text(), self.version + '-1')
+        self.assertEqual((self.root / 'checked').read_bytes(), before)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual((self.root / 'started_with').read_bytes(), before)
+        self.assertEqual((self.root / 'flag').read_text(), 'hold')
+        backup, = (self.opt / 'var/backups/magitrickle').glob('*.tar.gz')
+        with tarfile.open(backup) as archive:
+            self.assertEqual(archive.extractfile('var/lib/magitrickle/config.yaml').read(), before)
 
     def test_edit_during_index_update_survives_install(self):
         config = self.existing_config()
