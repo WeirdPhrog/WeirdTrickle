@@ -41,10 +41,13 @@ register_target() {
 }
 
 restore_config() {
-    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
-        mkdir -p "${config%/*}"
-        cp -p "$mt_tmp/config.yaml" "$config"
-    fi
+    if [ ! -f "$mt_tmp/config.yaml" ] || cmp -s "$mt_tmp/config.yaml" "$config"; then return 0; fi
+    # A failed copy must not leave a cut config.
+    mkdir -p "${config%/*}" && cp -p "$mt_tmp/config.yaml" "$config.restore" && sync &&
+        mv -f "$config.restore" "$config" && return 0
+    rm -f "$config.restore"
+    printf 'Cannot restore config.yaml. Before rebooting or trying again, check the storage of /opt and run: tar -xzf %s -C /opt var/lib/magitrickle/config.yaml\n' "$backup" >&2
+    return 1
 }
 
 package_file() {
@@ -158,7 +161,8 @@ main() {
     mt_tmp=$(mktemp -d /tmp/magitrickle-update.XXXXXX)
     mt_locked=false
     mt_backup_pending=
-    # Exists from the start of an installation until its result is verified.
+    # Empty from the start of an installation until its result is verified, then
+    # not empty until the service has restarted.
     mt_unfinished=/opt/var/backups/magitrickle/.unfinished
     config=/opt/var/lib/magitrickle/config.yaml
     trap 'if [ -n "$mt_backup_pending" ]; then rm -f "$mt_backup_pending" || :; fi; rm -rf "$mt_tmp"; if [ "$mt_locked" = true ]; then rmdir /tmp/magitrickle-update.lock; fi' EXIT
@@ -220,7 +224,7 @@ main() {
     # Reinstall after an interrupted or unverified installation, even if opkg
     # still has this version: its files may be cut or belong to another one.
     if [ "$installed" = "$version-1" ] && [ "$installed_fork" = true ] && [ "${installed_state:-installed}" = installed ] &&
-        [ ! -e "$mt_unfinished" ] && [ ! -s "$config-opkg.backup" ] &&
+        { [ ! -e "$mt_unfinished" ] || [ -s "$mt_unfinished" ]; } && [ ! -s "$config-opkg.backup" ] &&
         [ -s /opt/bin/magitrickled ] && [ -s /opt/etc/init.d/S99magitrickle ]; then
         printf 'Already up to date.\n'
         # The previous update may have failed to restore the hold.
@@ -229,14 +233,19 @@ main() {
             *,hold,*) ;;
             *) "$opkg" flag hold magitrickle || held=false ;;
         esac
-        # An update interrupted during the restart leaves the service stopped.
+        # An update interrupted during the restart leaves the service stopped, or
+        # the previous version still running.
         service_state=0
-        /opt/etc/init.d/S99magitrickle check || service_state=$?
+        if [ -e "$mt_unfinished" ]; then
+            service_state=restart
+        else
+            /opt/etc/init.d/S99magitrickle check || service_state=$?
+        fi
         case "$service_state" in
             0|2) ;; # Running, or still starting.
-            1)
-                printf 'The service is not running. Starting it.\n'
-                /opt/etc/init.d/S99magitrickle restart || repairing=true ;;
+            1|restart)
+                printf 'The service is not running or was not restarted after the update. Restarting it.\n'
+                if /opt/etc/init.d/S99magitrickle restart; then rm -f "$mt_unfinished"; else repairing=true; fi ;;
             *) die "Cannot check the service: /opt/etc/init.d/S99magitrickle check exited with code $service_state." ;;
         esac
         if [ "$repairing" = false ]; then
@@ -292,13 +301,14 @@ main() {
         rotate_backups "$backup"
         printf 'Configuration backup: %s\n' "$backup"
     fi
-    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
-        die 'Configuration changed during the update. Please retry. Nothing installed.'
-    fi
     mkdir -p "${mt_unfinished%/*}"
     : > "$mt_unfinished"
     # A power loss while opkg replaces the files must not take the backup too.
     sync
+    # The service may save its config at any time, and sync can be slow.
+    if [ -f "$mt_tmp/config.yaml" ] && ! cmp -s "$mt_tmp/config.yaml" "$config"; then
+        die 'Configuration changed during the update. Please retry. Nothing installed.'
+    fi
     set -- --force-downgrade
     # opkg otherwise skips a different package with the same name and version.
     if [ "$installed" = "$version-1" ]; then set -- "$@" --force-reinstall; fi
@@ -309,14 +319,15 @@ main() {
     # The package scripts must not treat a reinstallation as a removal.
     if { [ -n "$installed" ] && ! "$opkg" flag ok magitrickle; } ||
         ! MAGITRICKLE_UPDATE=1 "$opkg" "$@" install "$mt_tmp/$package"; then
-        restore_config
+        restore_config || :
         register_target || :
-        if [ -n "$installed" ]; then "$opkg" flag hold magitrickle; fi
+        if [ -n "$installed" ]; then "$opkg" flag hold magitrickle || :; fi
         [ -e /opt/bin/magitrickled ] ||
             printf 'WeirdTrickle is no longer installed. If the service is running, it will not start after a reboot. Run the same command again.\n' >&2
         die 'Package installation failed. Configuration backup has been retained.'
     fi
-    restore_config
+    restored=true
+    restore_config || restored=false
     held=true
     register_target || held=false
     "$opkg" flag hold magitrickle || held=false
@@ -329,12 +340,14 @@ main() {
             die 'The program was not written completely; /opt may be full. The service was not restarted. Before rebooting, free some space and run the same command again.' ;;
         *) die 'Cannot read the installed program. The service was not restarted. Before rebooting, check the storage of /opt and run the same command again.' ;;
     esac
+    [ "$restored" = true ] || die 'Package installed, but the service was not restarted.'
     sync
-    rm -f "$mt_unfinished"
+    echo restart > "$mt_unfinished" || :
     trap 'exit 130' INT
     /opt/etc/init.d/S99magitrickle restart
     sleep 2
     /opt/etc/init.d/S99magitrickle check || die 'Package installed, but service is not running. Check the router log.'
+    rm -f "$mt_unfinished"
     [ "$held" = true ] || die 'Service started, but opkg flag hold magitrickle failed.'
     printf 'Installed WeirdTrickle %s. Future updates: weirdtrickle-update (magitrickle-update also works)\n' "$version"
 }

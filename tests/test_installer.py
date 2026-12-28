@@ -27,7 +27,8 @@ with (root / 'calls').open('a') as f:
 if name == 'id':
     print('0')
 elif name == 'sync':
-    pass
+    if os.environ.get('FAKE_EDIT_DURING_SYNC'):
+        (root / 'opt/var/lib/magitrickle/config.yaml').write_text('groups: [edited]\n')
 elif name == 'curl':
     url = next(x for x in args if x.startswith('https://'))
     filename = url.rsplit('/', 1)[1]
@@ -104,6 +105,9 @@ elif name == 'opkg':
         raise SystemExit('Unexpected opkg command: ' + command)
 elif name == 'S99magitrickle':
     if args == ['restart']:
+        if os.environ.get('FAKE_KILL_BEFORE_RESTART'):
+            os.kill(os.getppid(), signal.SIGKILL)
+            sys.exit(1)
         if os.environ.get('FAKE_START_FAIL') or (root / 'opt/bin/magitrickled').read_bytes() == b'cut':
             sys.exit(255)
         shutil.copyfile(root / 'opt/var/lib/magitrickle/config.yaml', root / 'started_with')
@@ -599,6 +603,51 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual('opkg flag ok' in self.run_installer(success=success), success)
                 self.assertEqual('Not enough free space' in self.last_result.stderr, not success)
                 self.assertEqual((self.opt / 'var/backups/magitrickle').exists(), success)
+
+    def test_config_saved_during_sync_is_not_overwritten(self):
+        config = self.existing_config()
+        self.env['FAKE_EDIT_DURING_SYNC'] = '1'
+        self.assertNotIn('opkg flag', self.run_installer(success=False))
+        self.assertIn('Configuration changed', self.last_result.stderr)
+        self.assertEqual(config.read_bytes(), b'groups: [edited]\n')
+
+    def test_interrupted_restart_is_repeated_without_reinstalling(self):
+        for failure in ['FAKE_KILL_BEFORE_RESTART', 'FAKE_START_FAIL']:
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.existing_config()
+                self.env[failure] = '1'
+                self.run_installer(success=False)
+                if failure == 'FAKE_KILL_BEFORE_RESTART':  # A reboot also clears /tmp.
+                    (self.root / 'magitrickle-update.lock').rmdir()
+
+                # The previous version may still run, so the service looks healthy.
+                del self.env[failure]
+                (self.root / 'calls').unlink()
+                calls = self.run_installer()
+                self.assertEqual(calls.count('S99magitrickle restart'), 1)
+                self.assertNotIn('.ipk', calls)
+                (self.root / 'calls').unlink()
+                self.assertNotIn('S99magitrickle restart', self.run_installer())
+
+    def test_failed_config_restoration_keeps_the_hold_and_the_whole_config(self):
+        for failure in ['', 'FAKE_PARTIAL_INSTALL_FAIL']:
+            with self.subTest(failure=failure):
+                self.setUp()
+                config = self.existing_config()
+                before = config.read_bytes()
+                self.executable(self.opt / 'bin/cp', f'#!/bin/sh\ncase "$3" in */var/lib/*) printf cut > "$3"; exit 1 ;; esac\n'
+                                                     f'exec {shutil.which("cp")} "$@"\n')
+                if failure: self.env[failure] = '1'
+                self.assertNotIn('S99magitrickle restart', self.run_installer(success=False))
+                self.assertEqual((self.root / 'flag').read_text(), 'hold')
+                self.assertIn('arch mipsel-3.4_kn 250', (self.opt / 'etc/opkg/magitrickle-fork.conf').read_text())
+                self.assertEqual(config.read_bytes(), TEMPLATE)
+                self.assertEqual(list(config.parent.iterdir()), [config])
+
+                command = self.last_result.stderr.split('and run: ')[1].splitlines()[0]
+                subprocess.run(command.split(), check=True)
+                self.assertEqual(config.read_bytes(), before)
 
     def test_unknown_space_or_size_stops_before_any_changes(self):
         self.existing_config()
