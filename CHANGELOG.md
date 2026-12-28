@@ -4,9 +4,12 @@
 
 ## [Unreleased]
 
+## [2.6.1] — 2026-12-28
+
 ### Обновление
 
 - `weirdtrickle-update` больше не прерывается, если один из подключённых к `opkg` репозиториев недоступен. Раньше такая ошибка останавливала обновление, даже когда новый пакет был уже загружен и проверен.
+- На 2.6.1 вас переводит ещё прежний установщик. Если он остановится на этой ошибке, используйте [команду установки из README](https://github.com/WeirdPhrog/WeirdTrickle#установка-keenetic--netcraze--entware). Она тоже больше не прерывается из-за недоступного репозитория.
 
 ### Журнал
 
@@ -456,7 +459,8 @@ curl -fsSL https://github.com/WeirdPhrog/WeirdTrickle/releases/latest/download/i
 
 Выпуски до 1.0.0 использовали номера `2026.x.x.x`; последний из них — `2026.10.16.20`. Их файлы и заметки доступны на странице [Releases](https://github.com/WeirdPhrog/WeirdTrickle/releases).
 
-[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.6.0...develop
+[Unreleased]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.6.1...develop
+[2.6.1]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.9...v2.6.0
 [2.5.9]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.8...v2.5.9
 [2.5.8]: https://github.com/WeirdPhrog/WeirdTrickle/compare/v2.5.7...v2.5.8
