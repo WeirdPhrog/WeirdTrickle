@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -17,6 +18,8 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/vishvananda/netlink"
 )
+
+const firewallSettleDelay = time.Second
 
 // Start запускает приложение (ядро)
 func (a *App) Start(ctx context.Context) (err error) {
@@ -81,6 +84,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	a.nfHelper = nfh
 	finishStartupRetries := iptables.StartupRetries(newCtx, nfh.IPTables4, nfh.IPTables6)
+	if err := nfh.DropUnavailableIPv6(); err != nil {
+		return err
+	}
 
 	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
 		if ipt == nil {
@@ -188,6 +194,8 @@ func (a *App) Start(ctx context.Context) (err error) {
 			networkRepair.clear()
 		}
 	}
+	// One rebuild fires several hooks. Check once, shortly after the first.
+	var firewallSettled <-chan time.Time
 	applyBatch := func(changes networkChanges) {
 		links.drain(changes.link)
 		addresses.drain(changes.addr)
@@ -226,6 +234,13 @@ func (a *App) Start(ctx context.Context) (err error) {
 		case <-networkRepair.ready:
 			networkRepair.fired()
 			repairNetwork()
+		case <-a.firewallRebuilt:
+			if firewallSettled == nil {
+				firewallSettled = time.After(firewallSettleDelay)
+			}
+		case <-firewallSettled:
+			firewallSettled = nil
+			repairNetwork()
 		case err := <-errChan:
 			return err
 		case <-restoreTicker.C:
@@ -262,21 +277,23 @@ func (a *App) ForceCommitIPTables() error {
 		return nil
 	}
 
-	if a.nfHelper.IPTables4 != nil {
-		err := a.nfHelper.IPTables4.Commit()
-		if err != nil {
-			return fmt.Errorf("failed to commit iptables rules: %w", err)
-		}
+	// The firmware may have changed policy routing too. The event loop checks it.
+	select {
+	case a.firewallRebuilt <- struct{}{}:
+	default:
 	}
 
-	if a.nfHelper.IPTables6 != nil {
-		err := a.nfHelper.IPTables6.Commit()
-		if err != nil {
-			return fmt.Errorf("failed to commit iptables rules: %w", err)
+	// A failure in one family must not leave the other without its rules.
+	var errs []error
+	for _, ipt := range []*iptables.IPTables{a.nfHelper.IPTables4, a.nfHelper.IPTables6} {
+		if ipt == nil {
+			continue
+		}
+		if err := ipt.Commit(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
 	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 func (a *App) setupLogging() {

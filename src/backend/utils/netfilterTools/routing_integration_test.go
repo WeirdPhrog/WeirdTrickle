@@ -110,7 +110,7 @@ func TestRealRouting(t *testing.T) {
 		for _, chain := range []string{"MT_ROUTE", "MT_SUBS", "MT_GROUPS", group.chainName, sub.chainName} {
 			run(family.command, "-t", "mangle", "-F", chain)
 		}
-		run(family.command, "-t", "mangle", "-D", "PREROUTING", "-j", "MT_ROUTE")
+		run(family.command, "-t", "mangle", "-D", "PREROUTING", "!", "-i", "lo", "-j", "MT_ROUTE")
 		check(ipt.Commit())
 		verify(group.mark)
 		check(sub.deleteIPTablesRules(ipt))

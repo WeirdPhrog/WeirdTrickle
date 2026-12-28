@@ -24,8 +24,31 @@ type IPSet struct {
 	locker  sync.Mutex
 
 	ipsetName string
+	families  []ipsetFamily // address families with a working iptables
 	deadlines map[netip.Prefix]time.Time
 	nextSweep time.Time
+}
+
+type ipsetFamily struct {
+	suffix, tempSuffix string // tempSuffix names the set Replace prepares
+	family             uint8
+	length             int
+}
+
+var (
+	ipsetIPv4 = ipsetFamily{"_4", "_t4", unix.AF_INET, net.IPv4len}
+	ipsetIPv6 = ipsetFamily{"_6", "_t6", unix.AF_INET6, net.IPv6len}
+)
+
+// familyOf returns nil when the prefix belongs to a family without iptables.
+// Nothing would read such a set, so it is not created and entries are skipped.
+func (r *IPSet) familyOf(prefix netip.Prefix) *ipsetFamily {
+	for i := range r.families {
+		if (r.families[i].family == unix.AF_INET) == prefix.Addr().Is4() {
+			return &r.families[i]
+		}
+	}
+	return nil
 }
 
 // setName selects the kernel set by address family. A 16-byte address,
@@ -69,7 +92,7 @@ func (r *IPSet) Add(prefix netip.Prefix, timeout IPSetTimeout) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || r.familyOf(prefix) == nil {
 		return nil
 	}
 	if r.longerTimeout(prefix, timeout) {
@@ -95,7 +118,7 @@ func (r *IPSet) Del(prefix netip.Prefix) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() {
+	if !r.enabled.Load() || r.familyOf(prefix) == nil {
 		return nil
 	}
 
@@ -108,7 +131,7 @@ func (r *IPSet) Del(prefix netip.Prefix) error {
 	return nil
 }
 
-// List returns the entries of both address families.
+// List returns the entries of all handled address families.
 func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -118,10 +141,7 @@ func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	}
 
 	addresses := make(map[netip.Prefix]IPSetTimeout)
-	for _, family := range []struct {
-		suffix string
-		length int
-	}{{"_4", net.IPv4len}, {"_6", net.IPv6len}} {
+	for _, family := range r.families {
 		list, err := netlink.IpsetList(r.ipsetName + family.suffix)
 		if err != nil {
 			return nil, err
@@ -147,7 +167,7 @@ func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	return addresses, nil
 }
 
-// Replace prepares both families before publishing either. An invalid entry or
+// Replace prepares all families before publishing any. An invalid entry or
 // a full set must leave the live routing set intact, not partially emptied.
 func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 	r.locker.Lock()
@@ -155,60 +175,56 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 	if !r.enabled.Load() {
 		return fmt.Errorf("ipset is disabled")
 	}
-	count4 := 0
+	counts := make(map[uint8]int, len(r.families))
 	for prefix := range entries {
 		if !prefix.IsValid() {
 			return fmt.Errorf("invalid routing prefix %s", prefix)
 		}
-		if prefix.Addr().Is4() {
-			count4++
+		if f := r.familyOf(prefix); f != nil {
+			counts[f.family]++
 		}
 	}
-	tmp4, tmp6 := r.ipsetName+"_t4", r.ipsetName+"_t6"
 	preparedAt := time.Now()
-	for _, name := range []string{tmp4, tmp6} {
+	for _, f := range r.families {
+		name := r.ipsetName + f.tempSuffix
 		if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-	}
-	defer netlink.IpsetDestroy(tmp4)
-	defer netlink.IpsetDestroy(tmp6)
-	create := func(name string, family uint8, count int) error {
+		defer netlink.IpsetDestroy(name)
 		// maxelem is a limit, not an up-front allocation. Leave room for DNS
 		// hosts and allow subscriptions larger than ipset's 65536 default.
-		timeout := uint32(300)
-		return netlink.IpsetCreate(name, "hash:net", netlink.IpsetCreateOptions{
-			Timeout: &timeout, Family: family,
+		timeout, count := uint32(300), counts[f.family]
+		if err := netlink.IpsetCreate(name, "hash:net", netlink.IpsetCreateOptions{
+			Timeout: &timeout, Family: f.family,
 			MaxElements: uint32(max(65536, count+count/4)),
-		})
-	}
-	if err := create(tmp4, unix.AF_INET, count4); err != nil {
-		return err
-	}
-	if err := create(tmp6, unix.AF_INET6, len(entries)-count4); err != nil {
-		return err
+		}); err != nil {
+			return err
+		}
 	}
 	for prefix, ttl := range entries {
+		f := r.familyOf(prefix)
+		if f == nil {
+			continue
+		}
 		if ttl == nil {
 			ttl = zeroTimeout
 		}
-		name, family := tmp6, "IPv6"
-		if prefix.Addr().Is4() {
-			name, family = tmp4, "IPv4"
-		}
-		if err := netlink.IpsetAdd(name, ipsetEntry(prefix, ttl)); err != nil {
-			return fmt.Errorf("prepare %s set: %w", family, err)
+		if err := netlink.IpsetAdd(r.ipsetName+f.tempSuffix, ipsetEntry(prefix, ttl)); err != nil {
+			return fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
 		}
 	}
-	if err := netlink.IpsetSwap(tmp4, r.ipsetName+"_4"); err != nil {
-		return err
-	}
-	if err := netlink.IpsetSwap(tmp6, r.ipsetName+"_6"); err != nil {
-		return errors.Join(err, netlink.IpsetSwap(tmp4, r.ipsetName+"_4"))
+	for i, f := range r.families {
+		if err := netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix); err != nil {
+			errs := []error{err}
+			for _, published := range r.families[:i] {
+				errs = append(errs, netlink.IpsetSwap(r.ipsetName+published.tempSuffix, r.ipsetName+published.suffix))
+			}
+			return errors.Join(errs...)
+		}
 	}
 	r.deadlines = make(map[netip.Prefix]time.Time)
 	for prefix, ttl := range entries {
-		if ttl != nil && *ttl != 0 {
+		if ttl != nil && *ttl != 0 && r.familyOf(prefix) != nil {
 			r.deadlines[prefix] = preparedAt.Add(time.Duration(*ttl) * time.Second)
 		}
 	}
@@ -216,34 +232,23 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 }
 
 func (r *IPSet) ipsetCreate() error {
-	err := netlink.IpsetCreate(r.ipsetName+"_4", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
+	for _, f := range r.families {
+		if err := netlink.IpsetCreate(r.ipsetName+f.suffix, "hash:net", netlink.IpsetCreateOptions{
+			Timeout: func(i uint32) *uint32 { return &i }(300),
+			Family:  f.family,
+		}); err != nil {
+			return fmt.Errorf("failed to create ipset: %w", err)
+		}
 	}
-
-	err = netlink.IpsetCreate(r.ipsetName+"_6", "hash:net", netlink.IpsetCreateOptions{
-		Timeout: func(i uint32) *uint32 { return &i }(300),
-		Family:  unix.AF_INET6,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create ipset: %w", err)
-	}
-
 	return nil
 }
 
 func (r *IPSet) ipsetDestroy() error {
 	var errs []error
-	err := netlink.IpsetDestroy(r.ipsetName + "_4")
-	if err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
-	}
-	err = netlink.IpsetDestroy(r.ipsetName + "_6")
-	if err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
+	for _, f := range r.families {
+		if err := netlink.IpsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
 	}
 	if errs != nil {
 		return fmt.Errorf("failed to destroy ipsets: %w", errors.Join(errs...))
@@ -302,7 +307,12 @@ func (r *IPSet) Disable() error {
 }
 
 func (nh *Helper) IPSet(name string) *IPSet {
-	return &IPSet{
-		ipsetName: nh.IpsetPrefix + name,
+	set := &IPSet{ipsetName: nh.IpsetPrefix + name}
+	if nh.IPTables4 != nil {
+		set.families = append(set.families, ipsetIPv4)
 	}
+	if nh.IPTables6 != nil {
+		set.families = append(set.families, ipsetIPv6)
+	}
+	return set
 }

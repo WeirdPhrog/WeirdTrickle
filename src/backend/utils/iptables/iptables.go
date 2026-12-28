@@ -233,6 +233,23 @@ func splitFields(data []byte) [][]byte {
 	return fields
 }
 
+// Probe checks that the given tables can be read and written, without changing rules.
+func (ipt *IPTables) Probe(tables ...string) error {
+	ipt.sync.Lock()
+	defer ipt.sync.Unlock()
+
+	buf := new(bytes.Buffer)
+	for _, table := range tables {
+		fmt.Fprintf(buf, "*%s\nCOMMIT\n", table)
+	}
+	return ipt.retryLock(func() error {
+		if _, err := ipt.executable.Save(); err != nil {
+			return err
+		}
+		return ipt.executable.Restore(buf.Bytes())
+	})
+}
+
 func (ipt *IPTables) Commit() (err error) {
 	// The save/diff/restore transaction must not overlap another commit or edit.
 	ipt.sync.Lock()

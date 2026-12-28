@@ -172,11 +172,11 @@ func (a *App) applyNetworkChanges(changes networkChanges) error {
 	for _, group := range a.ruleSetSnapshotLocked() {
 		name := group.RouteInterface()
 		if !group.Enabled() || !group.ConfiguredEnabled() || group.restoreState.Load() != nil ||
-			name == netfilterTools.Blackhole || name == netfilterTools.Direct {
+			name == netfilterTools.Direct {
 			continue
 		}
 		link, seen := interfaces[name]
-		if !seen {
+		if !seen && name != netfilterTools.Blackhole {
 			var err error
 			link, err = netlink.LinkByName(name)
 			if err != nil {

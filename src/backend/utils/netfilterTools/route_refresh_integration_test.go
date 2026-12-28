@@ -126,4 +126,40 @@ func TestRealRoutingRouteRefresh(t *testing.T) {
 	if healthy4 != routing.ip4Route[1] {
 		t.Fatal("blackhole or IPv6 recovery rewrote the working IPv4 route")
 	}
+
+	// Firmware can drop policy rules. Without them marked traffic would use the
+	// main table, and with it the WAN, including for blackhole rule sets.
+	routing.mark = uint32(routing.table)
+	check(routing.insertIPRule())
+	defer routing.deleteIPRule()
+	countRules := func() map[int]int {
+		t.Helper()
+		rules, err := netlink.RuleList(nl.FAMILY_ALL)
+		check(err)
+		found := map[int]int{}
+		for _, rule := range rules {
+			if rule.Mark == routing.mark && rule.Table == routing.table {
+				found[rule.Family]++
+			}
+		}
+		return found
+	}
+	for _, name := range []string{"mt-refresh", Blackhole} {
+		routing.ifaceName = name
+		link := iface
+		if name == Blackhole {
+			link = nil
+		}
+		for _, missing := range [][]string{{"-4"}, {"-6"}, {"-4", "-6"}, nil} {
+			for _, family := range missing {
+				run(family, "rule", "del", "fwmark", "12345", "lookup", "12345")
+			}
+			snapshot, err := ReadRouteSnapshot()
+			check(err)
+			check(routing.RefreshRoutes(link, snapshot))
+			if got := countRules(); got[nl.FAMILY_V4] != 1 || got[nl.FAMILY_V6] != 1 {
+				t.Fatalf("%s: policy rules after losing %v: %v", name, missing, got)
+			}
+		}
+	}
 }

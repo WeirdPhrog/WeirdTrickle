@@ -75,6 +75,9 @@ func TestRoutingPriority(t *testing.T) {
 				if got := fake.GetRules("mangle", "MT_ROUTE"); !reflect.DeepEqual(got, [][]string{{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"}, {"-j", "MT_SUBS"}, {"-j", "MT_GROUPS"}}) {
 					t.Fatalf("unexpected tier order: %v", got)
 				}
+				if got := fake.GetRules("mangle", "PREROUTING"); !reflect.DeepEqual(got, [][]string{{"!", "-i", "lo", "-j", "MT_ROUTE"}}) {
+					t.Fatalf("loopback traffic is not excluded once: %v", got)
+				}
 				must(t, nh.CleanIPTables())
 				for _, name := range []string{"MT_ROUTE", "MT_SUBS", "MT_GROUPS", group.chainName, sub.chainName} {
 					if fake.ChainExists("mangle", name) {
