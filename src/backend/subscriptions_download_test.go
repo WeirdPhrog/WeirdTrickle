@@ -213,6 +213,62 @@ func TestLateScheduledSyncKeepsManuallySyncedRules(t *testing.T) {
 	}
 }
 
+// A subscription created again with the same ID and URL is another one. The
+// list requested for the removed one must not replace its rules.
+func TestLateListDoesNotReachRecreatedSubscription(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	recreated := func() *models.Subscription {
+		return &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://one.test", Interval: 60, Rules: []*models.SubscriptionRule{
+			{ID: intID.ID{15}, Rule: "recreated.example", Type: models.RuleTypeDomain, Enable: true},
+		}}
+	}
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	if err := (&App{config: constant.DefaultAppConfig, subscriptions: []*models.Subscription{recreated()}}).saveConfig(config); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(a *App) error {
+		_, err := a.RemoveSubscriptionByID(intID.ID{1}, app.SubscriptionRevision{})
+		return err
+	}
+	for name, recreate := range map[string]func(*App) error{
+		"added": func(a *App) error { return errors.Join(remove(a), a.AddSubscription(recreated())) },
+		"replaced": func(a *App) error {
+			return errors.Join(remove(a), a.ReplaceSubscriptions([]*models.Subscription{recreated()}))
+		},
+		"reloaded": func(a *App) error { return errors.Join(remove(a), a.loadConfig(config)) },
+	} {
+		for _, scheduled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, scheduled=%t", name, scheduled), func(t *testing.T) {
+				d := newSlowDownload()
+				a := downloadTestApp(d)
+				result := make(chan error, 1)
+				want := app.ErrListChanged
+				if scheduled {
+					want = nil
+				}
+				go func() {
+					var err error
+					if scheduled {
+						_, err = a.syncDueSubscriptionsTo(context.Background(), now, filepath.Join(t.TempDir(), "config.yaml"))
+					} else {
+						_, _, err = a.SyncSubscriptionByID(intID.ID{1}, now, "")
+					}
+					result <- err
+				}()
+				<-d.started
+				within(t, name, func() error { return recreate(a) })
+				d.finish <- nil
+				if err := <-result; !errors.Is(err, want) {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+				if sub := findSubscriptionByID(a.subscriptions, intID.ID{1}); sub.Rules[0].Rule != "recreated.example" || sub.LastCheck != 0 {
+					t.Fatalf("the late list reached the new subscription: %q, checked %d", sub.Rules[0].Rule, sub.LastCheck)
+				}
+			})
+		}
+	}
+}
+
 // Rules switched off during the download stay off when the list is applied.
 func TestDownloadKeepsRuleEditsMadeMeanwhile(t *testing.T) {
 	now := time.Unix(1800000000, 0)

@@ -237,6 +237,9 @@ func (a *App) loadConfig(filename string) (err error) {
 	a.subscriptions = nil
 	if cfg.Subscriptions != nil {
 		a.subscriptions = slices.Clone(*cfg.Subscriptions)
+		for _, sub := range a.subscriptions {
+			sub.Generation = rand.Text()
+		}
 	}
 	restoreSubscriptions := func(cause error) error {
 		a.subscriptions = previousSubscriptions

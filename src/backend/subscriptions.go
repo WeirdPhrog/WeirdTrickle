@@ -40,17 +40,6 @@ func (a *App) subscriptionFailed(id intID.ID, url string, now time.Time) {
 	a.subscriptionRetries[id] = subscriptionRetry{url: url, delay: delay, next: now.Add(delay)}
 }
 
-// Caller holds subscriptionSyncMu and stateMu. A download that was running
-// meanwhile compares the counter and drops its list, which may be older. The
-// revisions do not show this: they stay the same if the rules have not changed.
-func (a *App) subscriptionSynced(id intID.ID) {
-	delete(a.subscriptionRetries, id)
-	if a.subscriptionSyncs == nil {
-		a.subscriptionSyncs = make(map[intID.ID]uint64)
-	}
-	a.subscriptionSyncs[id]++
-}
-
 func (a *App) FetchSubscriptionList(ctx context.Context, url string) (string, error) {
 	if a.subscriptionFetch != nil {
 		return a.subscriptionFetch(ctx, url, a.Config().SubscriptionFetchInterface)
@@ -153,8 +142,11 @@ func (a *App) subscriptionToSync(id intID.ID, urlOverride string, expected app.S
 func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string, expected app.SubscriptionRevision) (app.SubscriptionSyncResult, bool, error) {
 	started := time.Now()
 	a.stateMu.RLock()
-	_, fetchURL, err := a.subscriptionToSync(id, urlOverride, expected)
-	syncs := a.subscriptionSyncs[id]
+	sub, fetchURL, err := a.subscriptionToSync(id, urlOverride, expected)
+	var generation string
+	if sub != nil {
+		generation = sub.Generation
+	}
 	a.stateMu.RUnlock()
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, err
@@ -169,12 +161,12 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	// call can change it.
 	a.stateMu.RLock()
 	current, currentURL, err := a.subscriptionToSync(id, urlOverride, expected)
-	synced := a.subscriptionSyncs[id] != syncs
 	a.stateMu.RUnlock()
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, err
 	}
-	if currentURL != fetchURL || synced {
+	// The revisions do not show a fresher sync that has confirmed the rules.
+	if currentURL != fetchURL || current.Generation != generation {
 		return app.SubscriptionSyncResult{}, false, app.ErrListChanged
 	}
 	if fetchErr != nil {
@@ -215,7 +207,8 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 			return app.SubscriptionSyncResult{}, true, err
 		}
 	}
-	a.subscriptionSynced(id)
+	delete(a.subscriptionRetries, id)
+	current.Generation = rand.Text()
 
 	if urlChanged || rulesChanged {
 		a.subscriptionRevision = rand.Text()
@@ -234,12 +227,12 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 }
 
 type subscriptionDownload struct {
-	id       intID.ID
-	url      string
-	syncs    uint64 // subscriptionSyncs before the download
-	err      error
-	previous []*models.SubscriptionRule // the rules the list was compared with
-	rules    []*models.SubscriptionRule // nil if the list has not changed them
+	id         intID.ID
+	url        string
+	generation string
+	err        error
+	previous   []*models.SubscriptionRule // the rules the list was compared with
+	rules      []*models.SubscriptionRule // nil if the list has not changed them
 }
 
 func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filename string) (bool, error) {
@@ -291,7 +284,7 @@ func (a *App) nextDownload(now time.Time, requested map[intID.ID]bool) *subscrip
 		if retry := a.subscriptionRetries[sub.ID]; retry.url == sub.URL && now.Before(retry.next) {
 			continue
 		}
-		return &subscriptionDownload{id: sub.ID, url: sub.URL, syncs: a.subscriptionSyncs[sub.ID]}
+		return &subscriptionDownload{id: sub.ID, url: sub.URL, generation: sub.Generation}
 	}
 	return nil
 }
@@ -320,10 +313,11 @@ func (a *App) planDownload(item *subscriptionDownload, list string, now time.Tim
 }
 
 // Caller holds stateMu. The result is nil if the subscription was removed,
-// disabled, synced or given another URL since the download started.
+// created again, disabled, synced or given another URL since the download
+// started.
 func (a *App) downloadTarget(item *subscriptionDownload, now time.Time) *models.Subscription {
 	sub := findSubscriptionByID(a.subscriptions, item.id)
-	if sub == nil || sub.URL != item.url || a.subscriptionSyncs[item.id] != item.syncs || !subscriptions.IsDue(sub, now) {
+	if sub == nil || sub.Generation != item.generation || sub.URL != item.url || !subscriptions.IsDue(sub, now) {
 		return nil
 	}
 	return sub
@@ -400,7 +394,8 @@ func (a *App) applyDownloads(ctx context.Context, downloads []subscriptionDownlo
 		a.subscriptionRevision = app.SubscriptionSettingsRevision(a.subscriptionRevision) + "." + revision
 	}
 	for _, r := range refreshed {
-		a.subscriptionSynced(r.sub.ID)
+		delete(a.subscriptionRetries, r.sub.ID)
+		r.sub.Generation = rand.Text()
 	}
 	if anyChanged || firstCheck {
 		a.configSavePending.Store(true)

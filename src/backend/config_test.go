@@ -79,7 +79,12 @@ func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 			if len(loaded.userRuleSets) != 1 || !reflect.DeepEqual(loaded.userRuleSets[0].Model(), group) {
 				t.Fatal("group changed across restart")
 			}
-			if len(loaded.subscriptions) != 1 || !reflect.DeepEqual(loaded.subscriptions[0], sub) {
+			if len(loaded.subscriptions) != 1 {
+				t.Fatal("subscriptions lost across restart")
+			}
+			loadedSub := *loaded.subscriptions[0]
+			loadedSub.Generation = sub.Generation // every load starts a new one
+			if !reflect.DeepEqual(&loadedSub, sub) {
 				t.Fatal("subscription changed across restart")
 			}
 			if err := loaded.saveConfig(filename); err != nil {

@@ -48,7 +48,6 @@ type App struct {
 
 	subscriptionSyncMu  sync.Mutex
 	subscriptionRetries map[intID.ID]subscriptionRetry
-	subscriptionSyncs   map[intID.ID]uint64                                   // successful syncs, also those that changed nothing
 	subscriptionFetch   func(context.Context, string, string) (string, error) // immutable dependency; nil uses the protected HTTP downloader
 
 	dnsMITM              *dnsMITMProxy.DNSMITMProxy
@@ -192,8 +191,10 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 		}
 		live := current[s.ID]
 		if live == nil {
+			s.Generation = rand.Text()
 			continue
 		}
+		s.Generation = live.Generation
 		if s.URL == live.URL {
 			s.LastCheck = live.LastCheck
 		}
@@ -256,6 +257,7 @@ func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expect
 			return "", app.ErrSubscriptionConflict
 		}
 	}
+	subscription.Generation = rand.Text()
 	return a.setSubscriptionsLocked(append(slices.Clip(a.subscriptions), subscription))
 }
 
