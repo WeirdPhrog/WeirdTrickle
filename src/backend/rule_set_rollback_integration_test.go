@@ -939,6 +939,9 @@ func TestRealRuleSetSyncRetriesKeepTheirTime(t *testing.T) {
 	if err := a.retryRoutingRestores(start.Add(time.Hour)); err != nil || a.routingRestoresPending.Load() {
 		t.Fatalf("not everything was restored: %v", err)
 	}
+	if err := errors.Join(a.ReplaceGroups(nil), a.ReplaceSubscriptions(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The event loop repeats firewall work a second after it has failed. Any other
