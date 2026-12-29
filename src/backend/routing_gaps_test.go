@@ -2,13 +2,16 @@ package magitrickle
 
 import (
 	"errors"
+	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"magitrickle/groups"
 	"magitrickle/models"
 	"magitrickle/utils/intID"
+	"magitrickle/utils/iptables"
 	"magitrickle/utils/netfilterTools"
 	"magitrickle/utils/recordsCache"
 )
@@ -52,6 +55,36 @@ func TestWantedAddresses(t *testing.T) {
 	single.add(learned, time.Now().Add(time.Hour)) // The first one of this length.
 	if !single.contain(learned.Addr()) || single.contain(netip.MustParseAddr("203.0.113.2")) {
 		t.Error("a learned address does not count")
+	}
+}
+
+// Rules for a family that is switched off must not make a set look incomplete.
+func TestEntriesOfAvailableFamilies(t *testing.T) {
+	working := iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))
+	for _, test := range []struct {
+		helper *netfilterTools.Helper
+		want   []string
+	}{
+		{&netfilterTools.Helper{IPTables4: working}, []string{"192.0.2.0/24", "198.51.100.1/32"}},
+		{&netfilterTools.Helper{IPTables6: working}, []string{"2001:db8::/32", "2001:db8:1::1/128"}},
+	} {
+		a := &App{recordsCache: recordsCache.New(), nfHelper: test.helper}
+		a.recordsCache.AddAddress("site.example", net.IPv4(198, 51, 100, 1).To4(), 100)
+		a.recordsCache.AddAddress("site.example", net.ParseIP("2001:db8:1::1"), 100)
+		g := newRuleSet(groups.BuildRuntimeRuleSet(&models.Group{ID: intID.ID{1}, Interface: "vpn", Enable: true, Rules: []*models.Rule{
+			{ID: intID.ID{1}, Type: models.RuleTypeSubnet, Rule: "192.0.2.0/24", Enable: true},
+			{ID: intID.ID{2}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::/32", Enable: true},
+			{ID: intID.ID{3}, Type: models.RuleTypeDomain, Rule: "site.example", Enable: true},
+		}}), a)
+		var got []string
+		for prefix := range g.entries(g.model.Load()) {
+			got = append(got, prefix.String())
+		}
+		slices.Sort(got)
+		slices.Sort(test.want)
+		if !slices.Equal(got, test.want) {
+			t.Errorf("got %v, want %v", got, test.want)
+		}
 	}
 }
 

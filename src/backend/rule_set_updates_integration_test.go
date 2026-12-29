@@ -325,9 +325,20 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	run("iptables", "-t", "mangle", "-A", "BUSY_DIRECT", "-m", "set", "--match-set", busy, "dst", "-j", "RETURN")
 	extended := *direct
 	extended.Rules = append(append([]*models.Rule(nil), direct.Rules...), &models.Rule{ID: intID.ID{29}, Type: models.RuleTypeSubnet, Rule: "203.0.113.2/32", Enable: true})
-	directSet.forget()
-	if err := a.UpdateGroup(&extended); err == nil {
-		t.Fatal("a blocked direct replacement unexpectedly succeeded")
+	for _, extra := range []bool{false, true} {
+		directSet.forget()
+		if extra {
+			check(directSet.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), nil))
+		}
+		if err := a.UpdateGroup(&extended); err == nil {
+			t.Fatal("a blocked direct replacement unexpectedly succeeded")
+		}
+		if !extra { // The set has just what it needs, so there is nothing to restore.
+			if status := a.RoutingStatus(); len(status) != 0 {
+				t.Fatalf("a complete direct set waits: %+v", status)
+			}
+			assertDirect()
+		}
 	}
 	if status := a.RoutingStatus(); len(status) != 1 || status[0].ID != direct.ID {
 		t.Fatalf("failed direct rollback is not visible: %+v", status)
@@ -423,9 +434,9 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertEgress("mtother")
 	// A referenced temporary set makes replacement fail in the kernel while
-	// leaving the live sets intact, so the group keeps working. If their contents
-	// are uncertain, the rollback fails too. It must retry, rather than release an
-	// unverified set or remain suspended after the fault clears.
+	// leaving the live sets intact, so the group keeps working. If they have an
+	// address of another edit, the rollback fails too. It must retry, rather than
+	// release such a set or remain suspended after the fault clears.
 	tmp4 := "up_" + g.RuntimeKey() + "_t4"
 	run("ipset", "create", tmp4, "hash:net", "family", "inet")
 	run("iptables", "-t", "mangle", "-N", "BUSY_SET")
@@ -433,14 +444,15 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	defer exec.Command("iptables", "-t", "mangle", "-X", "BUSY_SET").Run()
 	defer exec.Command("iptables", "-t", "mangle", "-F", "BUSY_SET").Run()
 	run("iptables", "-t", "mangle", "-A", "BUSY_SET", "-m", "set", "--match-set", tmp4, "dst", "-j", "RETURN")
-	for _, uncertain := range []bool{false, true} {
-		if uncertain {
+	for _, extra := range []bool{false, true} {
+		if extra {
 			g.forget()
+			check(g.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), nil))
 		}
 		if err := a.UpdateGroup(&combined); err == nil {
 			t.Fatal("a blocked replacement unexpectedly succeeded")
 		}
-		if !uncertain {
+		if !extra {
 			if status := a.RoutingStatus(); len(status) != 0 {
 				t.Fatalf("an intact set was suspended: %+v", status)
 			}

@@ -61,6 +61,14 @@ var (
 	ipsetIPv6 = ipsetFamily{"_6", unix.AF_INET6, net.IPv6len}
 )
 
+// Handles reports whether the family of a prefix has a working iptables.
+func (nh *Helper) Handles(prefix netip.Prefix) bool {
+	if prefix.Addr().Is4() {
+		return nh.IPTables4 != nil
+	}
+	return nh.IPTables6 != nil
+}
+
 // familyOf returns nil when the prefix belongs to a family without iptables.
 // Nothing would read such a set, so it is not created and entries are skipped.
 func (r *IPSet) familyOf(prefix netip.Prefix) *ipsetFamily {

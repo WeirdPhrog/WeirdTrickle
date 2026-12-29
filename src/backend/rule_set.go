@@ -253,7 +253,8 @@ func (g *RuleSet) Disable() error {
 }
 
 // entries returns what the rules of a model ask for: their subnets and the known
-// addresses of their domains.
+// addresses of their domains. Families without iptables are left out, because the
+// kernel never has them.
 func (g *RuleSet) entries(model *ruleSetModel) addresses {
 	rules, domains := model.group.Rules, model.domains
 	now := time.Now()
@@ -293,6 +294,9 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 		}
 	}
 
+	if nh := g.app.nfHelper; nh != nil {
+		maps.DeleteFunc(next, func(p netip.Prefix, _ netfilterTools.IPSetTimeout) bool { return !nh.Handles(p) })
+	}
 	return next
 }
 
