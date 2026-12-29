@@ -191,8 +191,7 @@ func TestDirectRoutingExemption(t *testing.T) {
 			must(t, sub.insertIPTablesRules(ipt))
 			must(t, group.insertIPTablesRules(ipt))
 			must(t, direct.Enable())
-			// Ordering a tier must not reference the direct set's (absent) chain.
-			must(t, nh.SetRoutingOrder([]string{"direct", "group"}, false))
+			must(t, nh.SetRoutingOrder([]string{"group"}, false))
 			if fake.ChainExists("mangle", direct.chainName) || fake.ChainExists("filter", direct.chainName) || fake.ChainExists("nat", direct.chainName) {
 				t.Fatal("direct rule set created marking, filter or NAT rules")
 			}
@@ -223,8 +222,6 @@ func TestDirectRoutingExemption(t *testing.T) {
 			// Suspending a direct set (failed rollback) withdraws its exemption, so
 			// unverified addresses follow the other sets instead of bypassing VPN.
 			must(t, direct.SetInterface(Blackhole))
-			// A suspended set is still direct: tiers must not jump to its absent chain.
-			must(t, nh.SetRoutingOrder([]string{"direct", "group"}, false))
 			if mark, _ := routePacket(t, fake, all, false, 77); mark != group.mark {
 				t.Fatalf("suspended direct set still exempts traffic: mark %d", mark)
 			}

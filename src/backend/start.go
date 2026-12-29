@@ -259,6 +259,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return err
 		case <-restoreTicker.C:
 			repairNetwork()
+			if err := a.nfHelper.DestroyUnusedIPSets(); err != nil {
+				log.Debug().Err(err).Msg("unused ipsets are still busy")
+			}
 			if err := a.retryRoutingRestores(time.Now()); err != nil {
 				log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
 			}

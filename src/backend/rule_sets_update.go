@@ -95,7 +95,7 @@ func (a *App) orderRuleSets(sets []*RuleSet, subscription bool) error {
 	var keys []string
 	for _, g := range sets {
 		g.locker.Lock()
-		if g.ConfiguredEnabled() && g.linked() {
+		if g.ConfiguredEnabled() && g.linked() && !g.ipsetToLink.Direct() {
 			keys = append(keys, g.RuntimeKey())
 		}
 		g.locker.Unlock()
@@ -105,27 +105,38 @@ func (a *App) orderRuleSets(sets []*RuleSet, subscription bool) error {
 	return err
 }
 
-// checkRoutingOrder rejects a DNS answer that depends on an order the kernel
-// may not have: the last matching set of a tier decides on the route.
-func (a *App) checkRoutingOrder(ip net.IP) error {
-	if !a.routingOrderPending.Load() {
+// checkRouting rejects a DNS answer that would be routed wrongly after a failed
+// edit: a set with this address waits for recovery, or the address belongs to
+// several sets of a tier, whose last one decides, and their order in the kernel
+// is uncertain. Names do not matter, because subnets apply to every address.
+func (a *App) checkRouting(ip net.IP) error {
+	ordered := !a.routingOrderPending.Load()
+	if ordered && !a.routingRestoresPending.Load() {
 		return nil
 	}
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
 		return fmt.Errorf("invalid address %s", ip)
 	}
+	a.stateMu.RLock()
+	sets := append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...)
+	a.stateMu.RUnlock()
 	groups, subscriptions := 0, 0
-	for _, g := range a.ruleSetSnapshot() {
-		if found, err := g.contains(addr); err != nil {
+	for _, g := range sets {
+		found, err := g.covers(addr)
+		switch {
+		case err != nil:
 			return fmt.Errorf("group %s: %w", g.IDValue(), err)
-		} else if found && g.subscription {
+		case !found:
+		case g.restoreState.Load() != nil:
+			return fmt.Errorf("group %s: routing is not ready", g.IDValue())
+		case g.subscription:
 			subscriptions++
-		} else if found {
+		default:
 			groups++
 		}
 	}
-	if groups > 1 || groups == 0 && subscriptions > 1 {
+	if !ordered && (groups > 1 || groups == 0 && subscriptions > 1) {
 		return errors.New("the order of routing is not restored yet")
 	}
 	return nil

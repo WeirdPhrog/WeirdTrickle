@@ -18,6 +18,9 @@ import (
 
 const Blackhole = "blackhole"
 
+// maxMark is the last number for a mark and its routing table.
+const maxMark = 0x7ffffffe
+
 // Direct is the interface value of a rule set whose traffic bypasses
 // WeirdTrickle: it is exempted before both tiers and keeps the router's own
 // marks and routes, with no mark, table, filter or NAT rules of its own.
@@ -379,25 +382,28 @@ func (r *IPSetToLink) reserveMarkAndTable() (idx uint32, err error) {
 
 	r.nh.mu.Lock()
 	defer r.nh.mu.Unlock()
-	for idx = r.startIdx; idx < 0x7ffffffe; idx++ {
+	for idx = r.startIdx; idx <= maxMark; idx++ {
 		_, tableExists := tableMap[int(idx)]
 		_, markExists := markMap[idx]
 		_, reserved := r.nh.marks[idx]
-		if !tableExists && !markExists && !reserved {
-			break
+		if tableExists || markExists || reserved {
+			continue
 		}
+		if r.nh.marks == nil {
+			r.nh.marks = make(map[uint32]struct{})
+		}
+		r.nh.marks[idx] = struct{}{}
+		return idx, nil
 	}
-	if r.nh.marks == nil {
-		r.nh.marks = make(map[uint32]struct{})
-	}
-	r.nh.marks[idx] = struct{}{}
-
-	return idx, nil
+	return 0, fmt.Errorf("no free mark and routing table from %d (startMarkTableIndex) to %d", r.startIdx, maxMark)
 }
 
 func (r *IPSetToLink) enable() error {
 	if r.enabled.Load() {
 		return nil
+	}
+	if err := r.ipset.link(); err != nil {
+		return err
 	}
 	if r.direct {
 		state := directActive
@@ -484,6 +490,7 @@ func (r *IPSetToLink) disable() error {
 		if err := r.nh.setDirect(r.ipset.ipsetName, directAbsent); err != nil {
 			return err
 		}
+		r.ipset.linked.Store(false)
 		r.enabled.Store(false)
 		r.unstaged = false
 		return nil
@@ -502,6 +509,7 @@ func (r *IPSetToLink) disable() error {
 	r.nh.mu.Lock()
 	delete(r.nh.marks, r.mark)
 	r.nh.mu.Unlock()
+	r.ipset.linked.Store(false)
 	r.enabled.Store(false)
 	r.unstaged = false
 	return nil

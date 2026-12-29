@@ -9,7 +9,8 @@ import (
 
 // SetRoutingOrder preserves last-match priority when lists are reordered or a
 // previously disabled set is enabled again. The table commit is atomic.
-// Direct rule sets are not part of a tier; their exemptions live in ROUTE.
+// Direct rule sets are not part of a tier; their exemptions live in ROUTE, so
+// keys must not contain them.
 func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
 	chain := nh.ChainPrefix + "GROUPS"
 	if subscription {
@@ -21,9 +22,6 @@ func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
 		}
 		suffix := setSuffix(ipt)
 		for _, key := range keys {
-			if nh.isDirect(nh.IpsetPrefix + key) {
-				continue
-			}
 			if err := ipt.Append("mangle", chain, "-m", "set", "--match-set", nh.IpsetPrefix+key+suffix, "dst", "-j", nh.ChainPrefix+key); err != nil {
 				return err
 			}
@@ -85,8 +83,7 @@ func (nh *Helper) appendRouteRules(ipt *iptables.IPTables, direct []string) erro
 	return nil
 }
 
-// directState tracks an enabled direct set. A suspended set stays direct (it
-// owns no tier chain, so tiers must keep skipping it) but has no exemption.
+// directState tracks an enabled direct set. A suspended set has no exemption.
 type directState int
 
 const (
@@ -138,12 +135,6 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 		return err
 	}
 	return nil
-}
-
-func (nh *Helper) isDirect(ipsetName string) bool {
-	nh.mu.Lock()
-	defer nh.mu.Unlock()
-	return nh.directSets[ipsetName] != directAbsent
 }
 
 // Names of direct sets whose exemption is active.

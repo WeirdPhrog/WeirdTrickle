@@ -23,6 +23,10 @@ type IPSet struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
+	nh         *Helper
+	linked     atomic.Bool // firewall rules may refer to the kernel sets
+	incomplete bool        // a kernel set may be missing; ensure creates it
+
 	ipsetName string
 	families  []ipsetFamily // address families with a working iptables
 	deadlines map[netip.Prefix]time.Time
@@ -103,6 +107,9 @@ func (r *IPSet) Add(prefix netip.Prefix, timeout IPSetTimeout) error {
 		timeout = zeroTimeout
 	}
 
+	if err := r.ensure(); err != nil {
+		return err
+	}
 	addedAt := time.Now()
 	entry := ipsetEntry(prefix, timeout)
 	entry.Replace = true
@@ -141,7 +148,7 @@ func (r *IPSet) Contains(addr netip.Addr) (bool, error) {
 		return false, nil
 	}
 	found, err := netlink.IpsetTest(r.setName(prefix), ipsetEntry(prefix, nil))
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("failed to look up address: %w", err)
 	}
 	return found, nil
@@ -183,8 +190,27 @@ func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	return addresses, nil
 }
 
+// Flush removes all entries at once, without a firewall commit.
+func (r *IPSet) Flush() error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if !r.enabled.Load() {
+		return nil
+	}
+	var errs []error
+	for _, f := range r.families {
+		if err := netlink.IpsetFlush(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("failed to flush ipset: %w", err))
+		}
+	}
+	r.deadlines = nil
+	return errors.Join(errs...)
+}
+
 // Replace prepares all families before publishing any. An invalid entry or
 // a full set must leave the live routing set intact, not partially emptied.
+// A set that no rule refers to yet is filled directly.
 func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -201,12 +227,16 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 		}
 	}
 	preparedAt := time.Now()
+	prepared := make(map[uint8]string, len(r.families))
 	for _, f := range r.families {
-		name := r.ipsetName + f.tempSuffix
-		if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
-			return err
+		name := r.ipsetName + f.suffix
+		if r.linked.Load() || !r.destroyLive(name) {
+			name = r.ipsetName + f.tempSuffix
+			if err := r.nh.destroyIPSet(name); err != nil {
+				return err
+			}
+			defer r.nh.destroyIPSet(name)
 		}
-		defer netlink.IpsetDestroy(name)
 		// maxelem is a limit, not an up-front allocation. Leave room for DNS
 		// hosts and allow subscriptions larger than ipset's 65536 default.
 		timeout, count := uint32(300), counts[f.family]
@@ -216,7 +246,9 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 		}); err != nil {
 			return err
 		}
+		prepared[f.family] = name
 	}
+	r.incomplete = false
 	for prefix, ttl := range entries {
 		f := r.familyOf(prefix)
 		if f == nil {
@@ -225,18 +257,23 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 		if ttl == nil {
 			ttl = zeroTimeout
 		}
-		if err := netlink.IpsetAdd(r.ipsetName+f.tempSuffix, ipsetEntry(prefix, ttl)); err != nil {
+		if err := netlink.IpsetAdd(prepared[f.family], ipsetEntry(prefix, ttl)); err != nil {
 			return fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
 		}
 	}
-	for i, f := range r.families {
+	var published []ipsetFamily
+	for _, f := range r.families {
+		if prepared[f.family] != r.ipsetName+f.tempSuffix {
+			continue
+		}
 		if err := netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix); err != nil {
 			errs := []error{err}
-			for _, published := range r.families[:i] {
-				errs = append(errs, netlink.IpsetSwap(r.ipsetName+published.tempSuffix, r.ipsetName+published.suffix))
+			for _, f := range published {
+				errs = append(errs, netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix))
 			}
 			return errors.Join(errs...)
 		}
+		published = append(published, f)
 	}
 	r.deadlines = make(map[netip.Prefix]time.Time)
 	for prefix, ttl := range entries {
@@ -247,32 +284,90 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 	return nil
 }
 
-func (r *IPSet) ipsetCreate() error {
+// destroyLive makes room for a larger set as long as no rule refers to the
+// current one. It fails if something else does, such as a listing.
+func (r *IPSet) destroyLive(name string) bool {
+	r.incomplete = true
+	if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	r.deadlines = nil
+	return true
+}
+
+// ensure creates the kernel sets that are missing: a rule that refers to a
+// missing set would fail every commit.
+func (r *IPSet) ensure() error {
+	if !r.incomplete {
+		return nil
+	}
 	for _, f := range r.families {
+		timeout := uint32(300)
 		if err := netlink.IpsetCreate(r.ipsetName+f.suffix, "hash:net", netlink.IpsetCreateOptions{
-			Timeout: func(i uint32) *uint32 { return &i }(300),
-			Family:  f.family,
-		}); err != nil {
+			Timeout: &timeout, Family: f.family,
+		}); err != nil && !os.IsExist(err) {
 			return fmt.Errorf("failed to create ipset: %w", err)
 		}
 	}
+	r.incomplete = false
 	return nil
 }
 
-func (r *IPSet) ipsetDestroy() error {
-	var errs []error
-	for _, f := range r.families {
-		// Replace may have failed to remove its temporary set.
-		for _, suffix := range []string{f.suffix, f.tempSuffix} {
-			if err := netlink.IpsetDestroy(r.ipsetName + suffix); err != nil && !os.IsNotExist(err) {
-				errs = append(errs, err)
-			}
-		}
+// link is called before rules refer to the set.
+func (r *IPSet) link() error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	if err := r.ensure(); err != nil {
+		return err
 	}
-	if errs != nil {
-		return fmt.Errorf("failed to destroy ipsets: %w", errors.Join(errs...))
-	}
+	r.linked.Store(true)
 	return nil
+}
+
+// destroyIPSet removes a kernel set that no rule of ours refers to. Something
+// else may still use it, such as a listing: DestroyUnusedIPSets tries again.
+func (nh *Helper) destroyIPSet(name string) error {
+	nh.unusedMu.Lock()
+	defer nh.unusedMu.Unlock()
+	return nh.destroyIPSetLocked(name)
+}
+
+func (nh *Helper) destroyIPSetLocked(name string) error {
+	if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
+		if nh.unusedSets == nil {
+			nh.unusedSets = make(map[string]struct{})
+		}
+		nh.unusedSets[name] = struct{}{}
+		return fmt.Errorf("failed to destroy ipset %s: %w", name, err)
+	}
+	delete(nh.unusedSets, name)
+	return nil
+}
+
+// takeIPSet empties a set for a new owner of its name and forgets that it was
+// to be destroyed.
+func (nh *Helper) takeIPSet(name string) error {
+	nh.unusedMu.Lock()
+	defer nh.unusedMu.Unlock()
+	if nh.destroyIPSetLocked(name) == nil {
+		return nil
+	}
+	if err := netlink.IpsetFlush(name); err != nil {
+		return fmt.Errorf("failed to flush ipset %s: %w", name, err)
+	}
+	delete(nh.unusedSets, name)
+	return nil
+}
+
+// DestroyUnusedIPSets removes the kernel sets that could not be removed before.
+func (nh *Helper) DestroyUnusedIPSets() error {
+	nh.unusedMu.Lock()
+	defer nh.unusedMu.Unlock()
+	var errs []error
+	for name := range nh.unusedSets {
+		errs = append(errs, nh.destroyIPSetLocked(name))
+	}
+	return errors.Join(errs...)
 }
 
 func (r *IPSet) enable() error {
@@ -280,13 +375,13 @@ func (r *IPSet) enable() error {
 		return nil
 	}
 
-	err := r.ipsetDestroy()
-	if err != nil {
-		return err
+	for _, f := range r.families {
+		if err := r.nh.takeIPSet(r.ipsetName + f.suffix); err != nil {
+			return err
+		}
 	}
-
-	err = r.ipsetCreate()
-	if err != nil {
+	r.incomplete = true
+	if err := r.ensure(); err != nil {
 		return err
 	}
 	r.deadlines = nil
@@ -310,14 +405,17 @@ func (r *IPSet) disable() error {
 	if !r.enabled.Load() {
 		return nil
 	}
-	if err := r.ipsetDestroy(); err != nil {
-		return err
+	var errs []error
+	for _, f := range r.families {
+		errs = append(errs, r.nh.destroyIPSet(r.ipsetName+f.suffix), r.nh.destroyIPSet(r.ipsetName+f.tempSuffix))
 	}
 	r.enabled.Store(false)
 	r.deadlines = nil
-	return nil
+	return errors.Join(errs...)
 }
 
+// Disable gives the set up; no rule may refer to it any more. After an error
+// DestroyUnusedIPSets removes the rest.
 func (r *IPSet) Disable() error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -326,7 +424,7 @@ func (r *IPSet) Disable() error {
 }
 
 func (nh *Helper) IPSet(name string) *IPSet {
-	set := &IPSet{ipsetName: nh.IpsetPrefix + name}
+	set := &IPSet{nh: nh, ipsetName: nh.IpsetPrefix + name}
 	if nh.IPTables4 != nil {
 		set.families = append(set.families, ipsetIPv4)
 	}

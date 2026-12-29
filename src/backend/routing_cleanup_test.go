@@ -113,7 +113,7 @@ func testRoutingCleanup(t *testing.T, scenario string, wantWait time.Duration) {
 			check(a.dnsOverrider.Enable())
 			// Exercise group removal without requiring kernel ipsets.
 			for _, name := range []string{"one", "two"} {
-				g := &RuleSet{ipsetToLink: nh.IPSetToLink(name, netfilterTools.Direct, nh.IPSet(name), false)}
+				g := &RuleSet{setRoute: setRoute{ipsetToLink: nh.IPSetToLink(name, netfilterTools.Direct, nh.IPSet(name), false)}}
 				check(g.ipsetToLink.Enable())
 				g.enabled.Store(true)
 				a.userRuleSets = append(a.userRuleSets, g)

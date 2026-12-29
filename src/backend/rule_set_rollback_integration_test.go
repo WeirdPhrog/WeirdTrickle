@@ -173,7 +173,15 @@ func siteGroup(id byte, iface string, enable bool) *models.Group {
 		{ID: intID.ID{id, 1}, Type: models.RuleTypeDomain, Rule: fmt.Sprintf("site%d.example", id), Enable: true},
 		{ID: intID.ID{id, 2}, Type: models.RuleTypeSubnet, Rule: fmt.Sprintf("198.51.100.%d/32", id), Enable: true},
 		{ID: intID.ID{id, 3}, Type: models.RuleTypeDomain, Rule: "shared.example", Enable: true},
+		{ID: intID.ID{id, 4}, Type: models.RuleTypeSubnet, Rule: "192.0.2.0/24", Enable: true},
 	}}
+}
+
+func ipsetOf(g *models.Group) string {
+	if isDirect(g.Interface) {
+		return "rb_" + g.ID.String() + "_d_4"
+	}
+	return "rb_" + g.ID.String() + "_4"
 }
 
 // checkLeftovers compares what is in the kernel with what the groups need.
@@ -268,6 +276,8 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 		{"disable direct", []*models.Group{vpn1, vpn2, disable(direct), off}, nil},
 		{"enable", []*models.Group{vpn1, vpn2, direct, with(off, func(g *models.Group) { g.Enable = true })}, nil},
 		{"to direct", []*models.Group{via(vpn1, netfilterTools.Direct), vpn2, direct, off}, nil},
+		{"to direct and rules", []*models.Group{via(fewer(vpn1), netfilterTools.Direct), vpn2, direct, off}, nil},
+		{"from direct and rules", []*models.Group{vpn1, vpn2, via(fewer(direct), "mt-vpn1"), off}, nil},
 		{"from direct", []*models.Group{vpn1, vpn2, via(direct, "mt-vpn1"), off}, nil},
 		{"interface and rules", []*models.Group{via(fewer(vpn1), "mt-vpn2"), fewer(vpn2), direct, off}, nil},
 		{"add, disable and remove", []*models.Group{added, disable(vpn2), direct, off}, nil},
@@ -373,10 +383,14 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							}
 						}
 					}
-					// This site is in all groups, so their order decides on its route.
+					// All groups have this site and this subnet, so their order decides
+					// on the route. The subnet also applies to sites without a rule.
 					checkOrder := func(when string) error {
 						t.Helper()
 						err := a.routeDNSAddress([]string{"shared.example"}, net.IPv4(203, 0, 113, 100).To4(), 60)
+						if subnetErr := a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, 1).To4(), 60); (err == nil) != (subnetErr == nil) {
+							fatal("%s: answers for a shared site and a shared subnet differ: %v, %v", when, err, subnetErr)
+						}
 						for family, rules := range state() {
 							order := func(rules []string) []string {
 								return slices.DeleteFunc(slices.Clone(rules), func(line string) bool { return !strings.Contains(line, "-A RB_GROUPS ") })
@@ -410,8 +424,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 								fatal("mark %s of group %s has no table", mark, g.IDValue())
 							}
 						}
-						// An exemption that might still be there must not get new members.
-						if !hasSubnet(g) && g.staleLink == nil {
+						if !hasSubnet(g) {
 							fatal("the ipset of group %s lacks its subnet", g.IDValue())
 						}
 					}
@@ -631,13 +644,16 @@ func runIPSet(t *testing.T, args ...string) {
 // A group that could be neither added nor cleaned up is not in the list any
 // more, but what it left in the kernel must not stay there or pile up.
 func TestRealRuleSetSyncFailedAdditions(t *testing.T) {
-	var adding *models.Group // its commit fails, and its ipset is in use by then
+	// The first commit with a group leaves its mangle rules, then none succeeds.
+	// Its ipset is in use from then on.
+	var adding, started *models.Group
 	a, _ := newStrictApp(t, func() (bool, bool) {
-		if adding == nil {
+		if adding == nil || exec.Command("ipset", "add", "busy", ipsetOf(adding), "-exist").Run() != nil {
 			return false, false
 		}
-		runIPSet(t, "add", "busy", "rb_"+adding.ID.String()+"_4", "-exist")
-		return true, false
+		first := started != adding
+		started = adding
+		return true, first
 	})
 	runIPSet(t, "create", "busy", "list:set")
 	groups := []*models.Group{siteGroup(1, "mt-vpn1", true), siteGroup(2, "mt-vpn1", true), siteGroup(3, netfilterTools.Direct, true)}
@@ -650,33 +666,30 @@ func TestRealRuleSetSyncFailedAdditions(t *testing.T) {
 	if len(a.UserGroups()) != 0 || len(a.RoutingStatus()) != 0 {
 		t.Fatalf("a group that was not added is shown: %+v", a.RoutingStatus())
 	}
-	if checkLeftovers(a) == nil {
+	if checkLeftovers(a) == nil || len(a.droppedRuleSets) != len(groups) {
 		t.Fatal("test setup: nothing was left behind")
 	}
-	// The old and the new set would share their names.
-	for _, add := range []func() error{
-		func() error { return a.AddGroup(groups[0]) },
-		func() error { return a.ReplaceGroups(groups[:1]) },
-	} {
-		if err := add(); err == nil || len(a.UserGroups()) != 0 || len(a.droppedRuleSets) != 3 {
-			t.Fatalf("a group was added over the rest of the previous one: %v, waiting %d", err, len(a.droppedRuleSets))
+	for _, g := range a.droppedRuleSets {
+		if found, err := g.contains(netip.MustParseAddr("192.0.2.1")); found || err != nil {
+			t.Fatalf("the rest of group %s still routes its subnet: %v", g.IDValue(), err)
 		}
 	}
-	if err := a.retryRoutingRestores(time.Now()); err != nil {
+	// A group with the same names cannot start before the old rules are gone.
+	// The ipsets are still in use after that, but can be taken over.
+	if err := a.AddGroup(groups[0]); err != nil || len(a.droppedRuleSets) != 2 || !hasSubnet(a.userRuleSets[0]) {
+		t.Fatalf("a group was not added again: %v, waiting %d", err, len(a.droppedRuleSets))
+	}
+	if err := a.retryRoutingRestores(time.Now()); err != nil || len(a.droppedRuleSets) != 2 {
 		t.Fatalf("the cleanup ignored its delay: %v", err)
-	}
-	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err == nil || len(a.droppedRuleSets) != 3 {
-		t.Fatalf("an unfinished cleanup was forgotten: %v", err)
-	}
-	runIPSet(t, "destroy", "busy")
-	// Adding the same group again does not wait for the retry.
-	if err := a.AddGroup(groups[1]); err != nil {
-		t.Fatal(err)
 	}
 	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.droppedRuleSets) != 0 || a.routingRestoresPending.Load() {
 		t.Fatalf("the cleanup did not finish: %v", err)
 	}
-	if err := checkLeftovers(a); err != nil {
+	if err := a.nfHelper.DestroyUnusedIPSets(); err == nil || checkLeftovers(a) == nil {
+		t.Fatal("test setup: the ipsets are not in use")
+	}
+	runIPSet(t, "destroy", "busy")
+	if err := errors.Join(a.nfHelper.DestroyUnusedIPSets(), checkLeftovers(a)); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(a.ReplaceGroups(groups), checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
@@ -733,7 +746,7 @@ func TestRealRuleSetSyncPendingGroupChangesInterface(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := a.userRuleSets[0]
-		runIPSet(t, "flush", "rb_"+g.RuntimeKey()+"_4")
+		runIPSet(t, "flush", ipsetOf(g.Model()))
 		g.locker.Lock()
 		g.recordRestoreFailure(errors.New("the set could not be filled"), time.Now())
 		g.locker.Unlock()
@@ -749,5 +762,105 @@ func TestRealRuleSetSyncPendingGroupChangesInterface(t *testing.T) {
 		if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A temporary set that is still in use must not cost a group its own set,
+// neither when the group is removed nor when that is undone.
+func TestRealRuleSetSyncBusyTemporarySet(t *testing.T) {
+	calls, from := 0, 0
+	a, firewalls := newStrictApp(t, func() (bool, bool) { calls++; return calls == from, false })
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("commit %d failed: %v", from, err)
+		}
+	}
+	groups := []*models.Group{siteGroup(1, "mt-vpn1", true), siteGroup(2, "mt-vpn2", true)}
+	for start := 0; start <= 6; start++ {
+		from = 0
+		check(a.ReplaceGroups(groups))
+		set := a.userRuleSets[0]
+		busy := "rb_" + set.RuntimeKey() + "_t4"
+		runIPSet(t, "create", busy, "hash:net")
+		runIPSet(t, "create", "busy", "list:set")
+		runIPSet(t, "add", "busy", busy)
+		calls, from = 0, start
+		if err := a.ReplaceGroups([]*models.Group{groups[1]}); err == nil {
+			if len(a.UserGroups()) != 1 {
+				t.Fatal("the group was not removed")
+			}
+		} else if start == 0 {
+			t.Fatalf("a temporary set prevented the removal: %v", err)
+		}
+		from = 0
+		check(a.commitIPTables())
+		for _, g := range a.userRuleSets {
+			if !firewalls[0].routes(g) || !hasSubnet(g) {
+				t.Fatalf("commit %d failed: group %s is not protected: %+v", start, g.IDValue(), a.RoutingStatus())
+			}
+		}
+		runIPSet(t, "destroy", "busy")
+		check(a.retryRoutingRestores(time.Now().Add(time.Hour)))
+		check(a.nfHelper.DestroyUnusedIPSets())
+		check(checkLeftovers(a))
+		check(a.ReplaceGroups(nil))
+		check(checkLeftovers(a))
+	}
+}
+
+// Without a free number an addition fails instead of sharing one.
+func TestRealRuleSetSyncMarksRunOut(t *testing.T) {
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	a.nfHelper.StartIdx = 0x7ffffffd // The last two.
+	first, second, third := siteGroup(1, "mt-vpn1", true), siteGroup(2, "mt-vpn2", true), siteGroup(3, "mt-vpn1", true)
+	if err := errors.Join(a.AddGroup(first), a.AddGroup(second), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddGroup(third); err == nil || len(a.UserGroups()) != 2 {
+		t.Fatalf("a third group was added: %v", err)
+	}
+	if err := errors.Join(checkLeftovers(a), a.ReplaceGroups([]*models.Group{second}), a.AddGroup(third), checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Lists of subnets have no names, but their order decides just the same.
+func TestRealRuleSetSyncSubscriptionOrder(t *testing.T) {
+	failing, commits := false, 0
+	a, _ := newStrictApp(t, func() (bool, bool) { commits++; return failing, commits == 1 })
+	list := func(id byte, iface, subnet string) *models.Subscription {
+		return &models.Subscription{ID: intID.ID{id}, Interface: iface, Enable: true, Rules: []*models.SubscriptionRule{
+			{ID: intID.ID{id, 1}, Type: models.RuleTypeSubnet, Rule: subnet, Enable: true},
+		}}
+	}
+	set := func(next ...*models.Subscription) error {
+		a.subscriptionSyncMu.Lock()
+		defer a.subscriptionSyncMu.Unlock()
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		_, err := a.setSubscriptionsLocked(next)
+		return err
+	}
+	ask := func(last byte) error {
+		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, last).To4(), 60)
+	}
+	wide, narrow := list(1, "mt-vpn1", "192.0.2.0/24"), list(2, "mt-vpn2", "192.0.2.0/25")
+	if err := errors.Join(set(wide, narrow), ask(1), ask(200)); err != nil {
+		t.Fatal(err)
+	}
+	failing, commits = true, 0 // The new order gets into the kernel, the old one does not.
+	if err := set(narrow, wide); err == nil {
+		t.Fatal("test setup: the edit did not fail")
+	}
+	if err := ask(1); err == nil {
+		t.Fatal("a DNS answer passed in spite of the wrong order")
+	}
+	if err := ask(200); err != nil {
+		t.Fatalf("an address of one list does not depend on the order: %v", err)
+	}
+	failing = false
+	if err := errors.Join(a.reapplyFirewall(), ask(1), set(), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
 	}
 }

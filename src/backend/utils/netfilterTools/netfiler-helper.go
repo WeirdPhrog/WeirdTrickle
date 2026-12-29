@@ -38,6 +38,9 @@ type Helper struct {
 	directSets map[string]directState // ipset base names of enabled direct rule sets
 	marks      map[uint32]struct{}    // marks and tables of enabled links
 	guard      egressGuard
+
+	unusedMu   sync.Mutex
+	unusedSets map[string]struct{} // kernel sets that could not be destroyed yet
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {

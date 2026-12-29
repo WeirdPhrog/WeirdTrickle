@@ -319,7 +319,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	// A failed rollback suspends a direct set by withdrawing its exemption: the
 	// addresses fall back to the subscription VPN, never to the system route.
 	directSet := a.userRuleSets[0]
-	busy := "up_" + directSet.RuntimeKey() + "_t4"
+	busy := "up_" + directSet.RuntimeKey() + "_d_t4"
 	run("ipset", "create", busy, "hash:net", "family", "inet")
 	run("iptables", "-t", "mangle", "-N", "BUSY_DIRECT")
 	run("iptables", "-t", "mangle", "-A", "BUSY_DIRECT", "-m", "set", "--match-set", busy, "dst", "-j", "RETURN")
