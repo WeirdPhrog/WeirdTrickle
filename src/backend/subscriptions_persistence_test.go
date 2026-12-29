@@ -30,13 +30,14 @@ func TestRetryFailedSubscriptionWriteWithoutRefetch(t *testing.T) {
 		}
 		return changed
 	}
-	if !tick(0) || !a.subscriptionSavePending.Load() {
+	if !tick(0) || !a.configSavePending.Load() {
 		t.Fatal("failed save was forgotten")
 	}
 	if err := os.Remove(filename); err != nil {
 		t.Fatal(err)
 	}
-	if tick(time.Minute) || a.subscriptionSavePending.Load() || n != 1 {
+	a.savePendingConfig(filename)
+	if a.configSavePending.Load() || n != 1 {
 		t.Fatal("save retry refetched or failed")
 	}
 	loaded := &App{config: constant.DefaultAppConfig}
@@ -50,7 +51,8 @@ func TestRetryFailedSubscriptionWriteWithoutRefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tick(2 * time.Minute)
+	a.savePendingConfig(filename)
+	tick(time.Minute)
 	after, err := os.Stat(filename)
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("rewrote unchanged config")

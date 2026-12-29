@@ -1,6 +1,7 @@
 package magitrickle
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"magitrickle/config"
 	"magitrickle/constant"
@@ -18,6 +20,7 @@ import (
 	"magitrickle/models"
 	"magitrickle/subscriptions"
 
+	"github.com/rs/zerolog/log"
 	"go.yaml.in/yaml/v2"
 )
 
@@ -254,7 +257,7 @@ func (a *App) loadConfig(filename string) (err error) {
 	}
 	a.subscriptionRevision = rand.Text()
 	// Configuration readers see the new snapshot only after routing succeeded.
-	a.subscriptionSavePending.Store(false)
+	a.configSavePending.Store(false)
 	a.config = nextConfig
 	a.publishConfigLocked()
 	a.setupLogging()
@@ -286,7 +289,40 @@ func (a *App) saveConfig(filename string) error {
 	defer a.configFileMu.Unlock()
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
-	return a.saveConfigLocked(filename)
+	err := a.saveConfigLocked(filename)
+	// An unreadable file is left alone until it is fixed and reloaded.
+	if err != nil && a.configLoadErr == nil {
+		a.configSavePending.Store(true)
+		return fmt.Errorf("%w; retrying every minute", err)
+	}
+	return err
+}
+
+func (a *App) savePendingConfig(filename string) {
+	// A reload clears the flag. It must not come between the check and the write.
+	a.subscriptionSyncMu.Lock()
+	defer a.subscriptionSyncMu.Unlock()
+	if !a.configSavePending.Load() {
+		return
+	}
+	if err := a.saveConfig(filename); err != nil {
+		log.Error().Err(err).Msg("failed to save config")
+	}
+}
+
+// This has its own goroutine: downloads by the subscription scheduler can take
+// many minutes when the servers do not answer.
+func (a *App) retryConfigSaves(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.savePendingConfig(cfgFileLocation)
+		}
+	}
 }
 
 // Caller holds configFileMu and stateMu (read or write).
@@ -361,7 +397,7 @@ func (a *App) saveConfigLocked(filename string) error {
 	if err := writeConfigAtomically(filename, cfg.WriteYAML); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
-	a.subscriptionSavePending.Store(false)
+	a.configSavePending.Store(false)
 	return nil
 }
 

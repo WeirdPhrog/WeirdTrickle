@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"magitrickle/api"
@@ -175,8 +176,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	a.firewallDirty.Store(true)
 	a.requestNetworkRepair()
 	a.ready.Store(true)
-	autoDone := make(chan struct{})
-	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
+	var background sync.WaitGroup
+	background.Go(func() { a.StartSubscriptionAutoUpdate(newCtx) })
+	background.Go(func() { a.retryConfigSaves(newCtx) })
 	defer func() {
 		a.ready.Store(false)
 		cancel()
@@ -186,7 +188,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			_ = httpServer.Shutdown(shutdownCtx)
 		}
 		_ = unixServer.Shutdown(shutdownCtx)
-		<-autoDone
+		background.Wait()
 	}()
 
 	restoreTicker := time.NewTicker(time.Minute)
