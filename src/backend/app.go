@@ -41,6 +41,8 @@ type App struct {
 	routingRestoresPending              atomic.Bool
 	routingOrderPending                 atomic.Bool // the kernel may have the sets of a tier in another order
 	droppedRuleSets                     []*RuleSet  // failed additions whose removal has not finished
+	editedRuleSets                      []*RuleSet  // these keep their former ipsets until the edit ends
+	reloading                           bool        // an edit of both lists, which ends with the second one
 	configSavePending                   atomic.Bool // the file lacks changes that should be in it
 	stateMu                             sync.RWMutex
 	groupRevision, subscriptionRevision string // protected by stateMu

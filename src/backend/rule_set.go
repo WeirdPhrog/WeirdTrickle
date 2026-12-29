@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,10 @@ type RuleSet struct {
 	setRoute
 	stale        setRoute // the route of the other mode that must go
 	restoreState atomic.Pointer[routingRestoreState]
+
+	// The model before the edit that is running. Until it ends, the routes keep
+	// their former ipsets, so that a rollback needs no additions.
+	before *models.Group
 }
 
 // setRoute is the ipset of a rule set and its link to the firewall. Direct and
@@ -38,8 +43,9 @@ type setRoute struct {
 	ipset       *netfilterTools.IPSet
 	ipsetToLink *netfilterTools.IPSetToLink
 	permanent   map[netip.Prefix]bool
-	content     *models.Group // the ipset has everything that its rules ask for
-	extra       bool          // and also other addresses
+	content     *models.Group                 // the ipset has everything that its rules ask for
+	extra       bool                          // and also other addresses
+	former      []*netfilterTools.FormerIPSet // what it had before, oldest first
 }
 
 func (r *setRoute) has(model *models.Group) bool {
@@ -63,13 +69,20 @@ func (g *RuleSet) newRoute(iface string) setRoute {
 	return setRoute{ipset: ipset, ipsetToLink: g.app.nfHelper.IPSetToLink(g.RuntimeKey(), iface, ipset, g.subscription)}
 }
 
-// remove may be repeated after a failure. The ipset stays as long as a rule may
-// refer to it.
-func (r *setRoute) remove() error {
+// unlink may be repeated after a failure.
+func (r *setRoute) unlink() error {
 	if r.ipsetToLink != nil {
 		if err := r.ipsetToLink.Disable(); err != nil {
 			return fmt.Errorf("failed to unlink ipset from interface: %w", err)
 		}
+	}
+	return nil
+}
+
+// remove also destroys the ipset, which stays as long as a rule may refer to it.
+func (r *setRoute) remove() error {
+	if err := r.unlink(); err != nil {
+		return err
 	}
 	if r.ipset != nil {
 		if err := r.ipset.Disable(); err != nil {
@@ -169,7 +182,8 @@ func (g *RuleSet) addSubnet(prefix netip.Prefix, ttl netfilterTools.IPSetTimeout
 func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	if !g.ConfiguredEnabled() && g.restoreState.Load() == nil {
+	state := g.restoreState.Load()
+	if !g.ConfiguredEnabled() && state == nil {
 		return false, nil
 	}
 	for _, ipset := range []*netfilterTools.IPSet{g.ipset, g.stale.ipset} {
@@ -179,27 +193,17 @@ func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 			}
 		}
 	}
-	if !g.ConfiguredEnabled() {
-		return false, nil
+	return g.ConfiguredEnabled() && state != nil && g.wanted(state).contain(addr), nil
+}
+
+// wanted returns what the rules of a set that waits for recovery ask for. Each
+// failed attempt to restore it starts a new index, which has no expired
+// addresses. Caller holds g.locker.
+func (g *RuleSet) wanted(state *routingRestoreState) *wantedAddresses {
+	if model := g.model.Load(); state.wanted == nil || state.wanted.model != model {
+		state.wanted = newWantedAddresses(model, g.entries(model))
 	}
-	if domains := g.model.Load().domains; g.restoreState.Load() != nil && !domains.Empty() &&
-		domains.Matches(g.app.recordsCache.GetNames(addr.AsSlice())) {
-		return true, nil
-	}
-	if g.has(g.Model()) {
-		return false, nil
-	}
-	for _, rule := range g.RuleModels() {
-		if !rule.IsEnabled() || rule.Type != models.RuleTypeSubnet && rule.Type != models.RuleTypeSubnet6 {
-			continue
-		}
-		for _, prefix := range subnetPrefixes(rule.Rule, rule.Type == models.RuleTypeSubnet6) {
-			if prefix.Contains(addr) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return state.wanted
 }
 
 // contains looks into the kernel, whatever state the set is in.
@@ -293,23 +297,87 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 }
 
 // sync fills the ipset with what the rules ask for, and with keepOld also with
-// everything that it already has.
-func (g *RuleSet) sync(keepOld bool) error {
-	next := g.entries(g.model.Load())
+// everything that it already has. During an edit it keeps the former content.
+func (g *RuleSet) sync(keepOld, restoring bool) error {
+	wanted := g.entries(g.model.Load())
+	old, err := g.ipset.List()
+	if err != nil && keepOld {
+		return err
+	}
+	next, extra := wanted, !includes(wanted, old)
 	if keepOld {
-		old, err := g.ipset.List()
-		if err != nil {
-			return err
-		}
+		next = maps.Clone(wanted)
 		retainSubnets(next, old)
 	}
-	if intact, err := g.ipset.Replace(next); err != nil {
+	if err == nil && includes(old, wanted) && (keepOld || !extra) {
+		g.published(next, extra)
+		return nil
+	}
+	former, intact, err := g.ipset.Replace(next, g.before != nil && !restoring)
+	if err != nil {
 		if !intact {
 			g.content = nil
 		}
 		return fmt.Errorf("failed to replace routing set: %w", err)
 	}
-	g.published(next, keepOld)
+	if former != nil {
+		g.former = append(g.former, former)
+	}
+	g.published(next, keepOld && extra)
+	return nil
+}
+
+// recall brings back what the ipset had before the edit if it lacks something of
+// that. The kernel may refuse to fill it. As long as other sets may need what the
+// edit has added, the set keeps it too, so recall takes the latest former content.
+// The caller checks with sync what the set has now.
+func (g *RuleSet) recall() error {
+	if len(g.former) == 0 || !sameRules(g.before.Rules, g.RuleModels()) {
+		return nil
+	}
+	wanted := g.entries(g.model.Load())
+	present, err := g.ipset.List()
+	if err != nil || includes(present, wanted) {
+		return err
+	}
+	last := len(g.former) - 1
+	present, err = g.ipset.ListFormer(g.former[last])
+	if err != nil {
+		return err
+	}
+	err = g.completeFormer(g.former[last], present, wanted)
+	if recalled := g.ipset.Recall(g.former[last]); recalled != nil {
+		return errors.Join(err, recalled)
+	}
+	g.former = g.former[:last]
+	return err
+}
+
+// recallExact ends a rollback: the ipset gets rid of what the edit has added.
+func (g *RuleSet) recallExact() bool {
+	if len(g.former) == 0 {
+		return false
+	}
+	first, wanted := g.former[0], g.entries(g.model.Load())
+	present, err := g.ipset.ListFormer(first)
+	if err != nil || !includes(wanted, present) || g.completeFormer(first, present, wanted) != nil || g.ipset.Recall(first) != nil {
+		return false
+	}
+	g.former = g.former[1:]
+	g.published(wanted, false)
+	return true
+}
+
+// completeFormer adds the addresses that DNS answers have brought during the edit.
+func (g *RuleSet) completeFormer(former *netfilterTools.FormerIPSet, present, wanted addresses) error {
+	for prefix, ttl := range wanted {
+		if timeout, found := present[prefix]; found && lasts(timeout, ttl) {
+			continue
+		}
+		if err := g.ipset.AddFormer(former, prefix, ttl); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -418,10 +486,15 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 			}
 		}
 	}
+	if restoring && !g.has(model) {
+		if err := g.recall(); err != nil {
+			log.Warn().Err(err).Str("id", g.IDValue().String()).Msg("the former addresses were not restored at once")
+		}
+	}
 	// A route that is not in use may lose addresses at once, and must do so
 	// before it is linked: an exemption would let them pass.
 	if !g.has(model) && keepOld || !used && (g.extra || !g.has(model)) {
-		if err := g.sync(used); err != nil {
+		if err := g.sync(used, restoring); err != nil {
 			errs = append(errs, err)
 			if !restoring || direct && !used {
 				return errors.Join(errs...) // The set still has what it had.
@@ -431,11 +504,10 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 			}
 		}
 	}
-	if used || g.has(model) {
-		// Even if something has failed: a later commit makes use of the link.
-		if err := link.Link(iface); err != nil {
-			errs = append(errs, fmt.Errorf("failed to link ipset to interface: %w", err))
-		}
+	// Even if something has failed: a later commit makes use of the link, and a VPN
+	// route holds at least what it has.
+	if err := link.Link(iface); err != nil {
+		errs = append(errs, fmt.Errorf("failed to link ipset to interface: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -452,9 +524,9 @@ func (g *RuleSet) mustWait(exposed bool) bool {
 }
 
 // finish takes away what the model does not need from the routes of one mode.
-// When it succeeds for both, the set works according to its model. While an
-// edit is undone, a route that must go does nothing even if it cannot be
-// removed: it is emptied.
+// When it succeeds for both, the set works according to its model. The ipset of a
+// route that an edit removes stays for a rollback. While an edit is undone, a
+// route that must go does nothing even if it cannot be removed: it is emptied.
 func (g *RuleSet) finish(direct, restoring bool) (err error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
@@ -469,11 +541,12 @@ func (g *RuleSet) finish(direct, restoring bool) (err error) {
 		if r.ipset == nil || r.ipsetToLink.Direct() != direct {
 			continue
 		}
-		if restoring {
-			r.content = nil
-			errs = append(errs, r.ipset.Flush())
+		if !restoring {
+			errs = append(errs, r.unlink())
+			continue
 		}
-		errs = append(errs, r.remove())
+		r.content = nil
+		errs = append(errs, r.ipset.Flush(), r.remove())
 	}
 	if err := errors.Join(errs...); err != nil || !model.Enable || isDirect(model.Interface) != direct {
 		return err
@@ -488,12 +561,36 @@ func (g *RuleSet) finish(direct, restoring bool) (err error) {
 		}
 	}
 	state := g.restoreState.Load()
-	if g.extra || !g.has(model) || state != nil && state.delay != 0 {
-		if err := g.sync(false); err != nil {
+	if (g.extra || !g.has(model) || state != nil && state.delay != 0) && !(restoring && g.recallExact()) {
+		if err := g.sync(false, restoring); err != nil {
 			return err
 		}
 	}
 	return link.Link(model.Interface)
+}
+
+// beginEdit makes the set keep what it has for a rollback until endEdit.
+func (g *RuleSet) beginEdit() {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if g.before == nil {
+		g.before = g.Model()
+	}
+}
+
+func (g *RuleSet) endEdit() {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.before = nil
+	for _, r := range []*setRoute{&g.setRoute, &g.stale} {
+		for _, former := range r.former {
+			r.ipset.Discard(former)
+		}
+		r.former = nil
+		if r.ipset != nil && !r.ipsetToLink.Enabled() && (r == &g.stale || !g.ConfiguredEnabled()) {
+			_ = r.remove() // Nothing refers to it any more.
+		}
+	}
 }
 
 // keepRouting takes over the details of a model that does not change routing.

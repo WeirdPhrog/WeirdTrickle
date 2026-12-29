@@ -102,8 +102,12 @@ func (a *App) restorePending(sets []*RuleSet, subscription bool, now time.Time, 
 
 // createRuleSet builds a set for a new group or subscription. Its chains and
 // ipsets have the names of an earlier set with the same ID, which must be gone.
+// A failed reload returns to the one that it has removed.
 func (a *App) createRuleSet(spec rulesets.Spec) (*RuleSet, error) {
 	left := func(g *RuleSet) bool { return g.RuntimeKey() == spec.RuntimeKey }
+	if i := slices.IndexFunc(a.editedRuleSets, left); i >= 0 {
+		return a.editedRuleSets[i], nil
+	}
 	if slices.ContainsFunc(a.droppedRuleSets, left) {
 		err := a.restoreRuleSetsLocked(time.Now(), false)
 		if slices.ContainsFunc(a.droppedRuleSets, left) {
@@ -208,7 +212,8 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 			failed[c.set] = errors.Join(failed[c.set], err)
 		}
 	}
-	keepOld := restoring || reordered || len(changes) > 1
+	// Other sets may need what one of them has.
+	keepOld := restoring || reordered || len(changes) > 1 || a.reloading
 	var gaps []routingGap     // An edit does not even start if it depends on one.
 	var unlinked []routingGap // The kernel may lack the rules until the next commit.
 	if restoring {
@@ -422,6 +427,11 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 	if err := a.checkEdit(edited, oldTier, order, reordered); err != nil {
 		return nil, err
 	}
+	defer a.endEdit()
+	for _, c := range edited {
+		c.set.beginEdit()
+		a.editedRuleSets = append(a.editedRuleSets, c.set)
+	}
 	failed, err := a.applyChanges(edited, order, subscription, reordered, false)
 	if err != nil {
 		return rollback(err)
@@ -439,6 +449,17 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		c.set.restoreState.Store(nil)
 	}
 	return next, nil
+}
+
+// endEdit destroys the ipsets that a rollback would have needed.
+func (a *App) endEdit() {
+	if a.reloading {
+		return
+	}
+	for _, g := range a.editedRuleSets {
+		g.endEdit()
+	}
+	a.editedRuleSets = nil
 }
 
 // restoreAfterEdit does not wait for the next retry of a set that needs recovery,

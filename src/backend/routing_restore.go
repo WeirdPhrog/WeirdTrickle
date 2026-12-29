@@ -13,6 +13,8 @@ type routingRestoreState struct {
 	err   string
 	delay time.Duration
 	next  time.Time
+
+	wanted *wantedAddresses // for DNS, protected by RuleSet.locker
 }
 
 // Caller holds g.locker. Successful edits/recovery/disable clear the snapshot.

@@ -367,10 +367,10 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertEgress("mtother")
 	// A bad replacement must preserve both old address families.
-	if _, err := g.ipset.Replace(map[netip.Prefix]netfilterTools.IPSetTimeout{
+	if _, _, err := g.ipset.Replace(map[netip.Prefix]netfilterTools.IPSetTimeout{
 		netip.MustParsePrefix("198.18.0.1/32"):         nil,
 		netip.PrefixFrom(netip.IPv6Unspecified(), 255): nil,
-	}); err == nil {
+	}, false); err == nil {
 		t.Fatal("invalid replacement unexpectedly succeeded")
 	}
 	assertEgress("mtother")

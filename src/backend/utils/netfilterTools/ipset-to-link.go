@@ -492,7 +492,6 @@ func (r *IPSetToLink) disable() error {
 		if err := r.nh.setDirect(r.ipset.ipsetName, directAbsent); err != nil {
 			return err
 		}
-		r.ipset.linked.Store(false)
 		r.enabled.Store(false)
 		r.unstaged = false
 		return nil
@@ -511,7 +510,6 @@ func (r *IPSetToLink) disable() error {
 	r.nh.mu.Lock()
 	delete(r.nh.marks, r.mark)
 	r.nh.mu.Unlock()
-	r.ipset.linked.Store(false)
 	r.enabled.Store(false)
 	r.unstaged = false
 	return nil

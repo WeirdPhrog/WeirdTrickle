@@ -233,6 +233,11 @@ func (a *App) loadConfig(filename string) (err error) {
 		a.publishDNSRulesLocked(nil)
 	}()
 
+	a.reloading = true
+	defer func() {
+		a.reloading = false
+		a.endEdit()
+	}()
 	previousSubscriptions := a.subscriptions
 	a.subscriptions = nil
 	if cfg.Subscriptions != nil {

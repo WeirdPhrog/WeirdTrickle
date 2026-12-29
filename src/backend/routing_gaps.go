@@ -10,6 +10,8 @@ import (
 
 	"magitrickle/models"
 	"magitrickle/utils/netfilterTools"
+
+	"github.com/rs/zerolog/log"
 )
 
 // routingGap is a set that waits for recovery and the addresses that it should
@@ -38,6 +40,16 @@ func (gap routingGap) waiting(g *RuleSet) error {
 func lasts(timeout, other netfilterTools.IPSetTimeout) bool {
 	const rounding = 2
 	return timeout == nil || other != nil && uint64(*timeout)+rounding >= uint64(*other)
+}
+
+// includes reports whether all has every entry of some, for as long.
+func includes(all, some addresses) bool {
+	for p, timeout := range some {
+		if present, found := all[p]; !found || !lasts(present, timeout) {
+			return false
+		}
+	}
+	return true
 }
 
 // gaps returns those of the sets that wait for recovery, except for the sets of
@@ -261,29 +273,95 @@ func (g *RuleSet) usedInterface() string {
 // blackhole lacks: the user wants it blocked. They wait until the blackhole is
 // restored. Behind another VPN set, a healthy one goes on working.
 func (a *App) holdBehindGaps(now time.Time) error {
-	gaps := slices.DeleteFunc(a.gaps(nil, !a.routingOrderPending.Load()), func(gap routingGap) bool {
-		return gap.set.RouteInterface() != netfilterTools.Blackhole
-	})
-	if len(gaps) == 0 {
-		return nil
-	}
 	var errs []error
-	for _, order := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
-		for _, g := range order {
-			c := ruleSetChange{g, g.Model()}
-			if used := g.usedInterface(); used == "" || isDirect(used) || used == netfilterTools.Blackhole {
-				continue
+	wanted := make(map[*RuleSet]addresses)
+	for _, gap := range a.gaps(nil, !a.routingOrderPending.Load()) {
+		for _, g := range a.behindBlackhole(gap.set) {
+			if wanted[g] == nil {
+				wanted[g] = g.entries(g.model.Load())
 			}
-			wanted := g.entries(g.model.Load())
-			for _, gap := range gaps {
-				if !c.decidesBefore(gap.set, order) && len(common(wanted, gap.missing)) != 0 {
-					errs = append(errs, g.holdBehind(gap, now))
-					break
-				}
+			if len(common(wanted[g], gap.missing)) != 0 {
+				errs = append(errs, g.holdBehind(gap, now))
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// holdBehindAddress does the same as soon as a DNS answer brings a new address
+// for a blackhole that waits: clients may know it by another name.
+func (a *App) holdBehindAddress(blackhole *RuleSet, addr netip.Addr) {
+	a.stateMu.RLock()
+	found := len(a.servingBehind(blackhole, addr)) != 0
+	a.stateMu.RUnlock()
+	if found {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		a.holdBehindAddressLocked(blackhole, addr)
+	}
+}
+
+// suspendBlackhole makes a healthy blackhole wait for recovery because the kernel
+// has refused one of its addresses. Until then no other set may get that address.
+func (a *App) suspendBlackhole(g *RuleSet, addr netip.Addr, refused error) {
+	healthy := func() bool {
+		return g.ConfiguredEnabled() && g.RouteInterface() == netfilterTools.Blackhole && g.restoreState.Load() == nil
+	}
+	if !healthy() {
+		return
+	}
+	a.stateMu.Lock() // An edit may be running.
+	defer a.stateMu.Unlock()
+	g.locker.Lock()
+	if healthy() {
+		g.content = nil
+		g.recordRestoreFailure(refused, time.Now())
+	}
+	g.locker.Unlock()
+	a.holdBehindAddressLocked(g, addr)
+}
+
+func (a *App) holdBehindAddressLocked(blackhole *RuleSet, addr netip.Addr) {
+	var errs []error
+	for _, g := range a.servingBehind(blackhole, addr) {
+		errs = append(errs, g.holdBehind(routingGap{set: blackhole}, time.Now()))
+	}
+	if err := errors.Join(errs...); err != nil {
+		log.Warn().Err(err).Str("address", addr.String()).Msg("routing is suspended")
+		if errors.Is(err, netfilterTools.ErrCommit) {
+			a.repairFirewall()
+		}
+	}
+}
+
+// servingBehind returns the VPN sets that have an address which a waiting
+// blackhole should have.
+func (a *App) servingBehind(blackhole *RuleSet, addr netip.Addr) []*RuleSet {
+	if blackhole.restoreState.Load() == nil {
+		return nil
+	}
+	return slices.DeleteFunc(a.behindBlackhole(blackhole), func(g *RuleSet) bool {
+		found, err := g.contains(addr)
+		return !found && err == nil
+	})
+}
+
+// behindBlackhole returns the sets that send traffic to a VPN and get only what
+// the blackhole does not take. For another set there are none.
+func (a *App) behindBlackhole(blackhole *RuleSet) (behind []*RuleSet) {
+	if !blackhole.ConfiguredEnabled() || blackhole.RouteInterface() != netfilterTools.Blackhole {
+		return nil
+	}
+	for _, order := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
+		for _, g := range order {
+			used := g.usedInterface()
+			if used == "" || isDirect(used) || used == netfilterTools.Blackhole || (ruleSetChange{g, g.Model()}).decidesBefore(blackhole, order) {
+				continue
+			}
+			behind = append(behind, g)
+		}
+	}
+	return behind
 }
 
 func (g *RuleSet) holdBehind(gap routingGap, now time.Time) error {
@@ -294,6 +372,47 @@ func (g *RuleSet) holdBehind(gap routingGap, now time.Time) error {
 		g.recordRestoreFailure(err, now)
 	}
 	return err
+}
+
+// wantedAddresses tells quickly whether the rules of a set ask for an address.
+type wantedAddresses struct {
+	model   *ruleSetModel
+	until   map[netip.Prefix]time.Time // zero: for good
+	lengths []int                      // of these prefixes
+}
+
+func newWantedAddresses(model *ruleSetModel, entries addresses) *wantedAddresses {
+	w := &wantedAddresses{model: model, until: make(map[netip.Prefix]time.Time, len(entries))}
+	now := time.Now()
+	for p, timeout := range entries {
+		var until time.Time
+		if timeout != nil {
+			until = now.Add(time.Duration(*timeout) * time.Second)
+		}
+		w.add(p, until)
+	}
+	return w
+}
+
+func (w *wantedAddresses) add(p netip.Prefix, until time.Time) {
+	if previous, found := w.until[p]; found && (previous.IsZero() || until.Before(previous) && !until.IsZero()) {
+		return
+	}
+	w.until[p] = until
+	if !slices.Contains(w.lengths, p.Bits()) {
+		w.lengths = append(w.lengths, p.Bits())
+	}
+}
+
+func (w *wantedAddresses) contain(addr netip.Addr) bool {
+	for _, bits := range w.lengths {
+		if p, err := addr.Prefix(bits); err == nil {
+			if until, found := w.until[p]; found && (until.IsZero() || time.Now().Before(until)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkEdit rejects an edit of the routing that depends on a set that cannot be

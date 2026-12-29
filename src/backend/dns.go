@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"time"
 
+	"magitrickle/utils/netfilterTools"
+
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -325,13 +327,19 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 }
 
 func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
-	// No set may get an address that another one still lacks. Those that have it
-	// keep it as long as after any other answer.
-	rejected := a.checkRouting(ip)
 	addr, _ := netip.AddrFromSlice(ip)
+	groups := a.dnsRuleSetSnapshot(names)
+	for _, group := range groups {
+		if group.learn(names, addr, ttl) {
+			a.holdBehindAddress(group, addr)
+		}
+	}
+	// No VPN set may get an address that another one still lacks. Those that have
+	// it keep it as long as after any other answer.
+	rejected := a.checkRouting(ip)
 	var errs []error
-	for _, group := range a.dnsRuleSetSnapshot(names) {
-		if rejected != nil {
+	for _, group := range groups {
+		if rejected != nil && group.RouteInterface() != netfilterTools.Blackhole {
 			if found, err := group.contains(addr); !found || err != nil {
 				continue
 			}
@@ -339,15 +347,63 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 		matched, err := group.addDNSAddress(names, ip, ttl)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
+			if matched {
+				a.suspendBlackhole(group, addr, err)
+				rejected = a.checkRouting(ip)
+			}
 		} else if matched && zerolog.GlobalLevel() <= zerolog.DebugLevel {
 			log.Debug().Str("address", ip.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}
 	}
-	if len(errs) == 0 && rejected == nil {
-		return a.checkRouting(ip)
+	if rejected == nil {
+		if rejected = a.checkRouting(ip); rejected != nil {
+			// Something has happened in between. If another answer has brought the
+			// address to a blackhole, it did not find it in the sets above.
+			for _, group := range groups {
+				if group.lacks(addr) {
+					a.holdBehindAddress(group, addr)
+				}
+			}
+		}
 	}
 	return errors.Join(append(errs, rejected)...)
+}
+
+// learn takes note of an address for the domains of a set that waits for
+// recovery. It reports whether the set lacks the address.
+func (g *RuleSet) learn(names []string, addr netip.Addr, ttl uint32) bool {
+	if g.restoreState.Load() == nil {
+		return false
+	}
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	state := g.restoreState.Load()
+	if state == nil || !g.model.Load().domains.Matches(names) {
+		return false
+	}
+	prefix := netip.PrefixFrom(addr, addr.BitLen())
+	g.wanted(state).add(prefix, time.Now().Add(time.Duration(ttl)*time.Second))
+	return !g.routes(addr) || g.addSubnet(prefix, &ttl) != nil // Keep it for longer.
+}
+
+// lacks reports whether a set that waits for recovery does not route an address
+// that its rules ask for.
+func (g *RuleSet) lacks(addr netip.Addr) bool {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	state := g.restoreState.Load()
+	return state != nil && g.ConfiguredEnabled() && !g.routes(addr) && g.wanted(state).contain(addr)
+}
+
+// routes reports whether the kernel surely has the address and the rules of the
+// set in their place. Caller holds g.locker.
+func (g *RuleSet) routes(addr netip.Addr) bool {
+	if !g.linked() || g.app.routingOrderPending.Load() {
+		return false
+	}
+	found, err := g.ipset.Contains(addr)
+	return found && err == nil
 }
 
 // Match and add under one lock: a concurrent group edit must not add a DNS

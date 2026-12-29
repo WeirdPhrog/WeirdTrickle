@@ -8,10 +8,11 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// FakeIPSetErrors asks fail before each addition to an ipset and each listing,
-// for which added is nil. Without a function nothing fails any more.
+// FakeIPSetErrors asks fail before each addition to an ipset and before each
+// listing and exchange, for which added is nil. Without a function nothing fails
+// any more.
 func FakeIPSetErrors(fail func(set string, added net.IP) error) {
-	ipsetAdd, ipsetList = netlink.IpsetAdd, netlink.IpsetList
+	ipsetAdd, ipsetList, ipsetSwap = netlink.IpsetAdd, netlink.IpsetList, netlink.IpsetSwap
 	if fail == nil {
 		return
 	}
@@ -26,5 +27,11 @@ func FakeIPSetErrors(fail func(set string, added net.IP) error) {
 			return nil, err
 		}
 		return netlink.IpsetList(name)
+	}
+	ipsetSwap = func(spare, live string) error {
+		if err := fail(live, nil); err != nil {
+			return err
+		}
+		return netlink.IpsetSwap(spare, live)
 	}
 }

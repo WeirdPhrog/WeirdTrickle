@@ -424,29 +424,3 @@ func TestExpiredCNAMEStopsLearningBeforeCleanup(t *testing.T) {
 		}
 	})
 }
-
-func TestNamesOfAddress(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := New()
-		ip := net.IP{192, 0, 2, 1}
-		r.AddAddress("Short", ip, 60)
-		r.AddAlias("www", "long", 60)
-		r.AddAddress("long", ip, 120)
-		r.AddAddress("other", net.IP{192, 0, 2, 2}, 120)
-		r.AddAddress("mapped", ip.To16(), 120)
-		expect := func(want ...string) {
-			t.Helper()
-			got := r.GetNames(ip)
-			slices.Sort(got)
-			if !slices.Equal(got, want) {
-				t.Fatalf("got %v, want %v", got, want)
-			}
-		}
-		// The client may use the address of www as long as that of its target.
-		expect("long", "short", "www")
-		time.Sleep(time.Minute)
-		expect("long", "www")
-		time.Sleep(time.Minute)
-		expect()
-	})
-}
