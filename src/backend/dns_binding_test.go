@@ -200,6 +200,51 @@ func TestNewCNAMEDoesNotInheritFormerAddresses(t *testing.T) {
 	}
 }
 
+// A group can be rebuilt between two records of an answer. At that moment the
+// shared name still leads to its former target, whose address is not for www.
+func TestRebuildDuringAnswerIgnoresFormerTarget(t *testing.T) {
+	answer := func(records ...string) (msg []dns.RR) {
+		t.Helper()
+		for _, text := range records {
+			rr, err := dns.NewRR(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg = append(msg, rr)
+		}
+		return msg
+	}
+	former := answer("cdn.example. 60 IN CNAME old.example.", "old.example. 60 IN A 192.0.2.1")
+	current := answer("www.example. 60 IN CNAME cdn.example.", "cdn.example. 60 IN CNAME new.example.", "new.example. 60 IN A 192.0.2.2")
+	for range 1000 {
+		a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+		a.publishConfigLocked()
+		if _, err := a.recordAnswer(former); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.recordAnswer(current)
+			done <- err
+		}()
+		for finished := false; !finished; {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				finished = true
+			default:
+			}
+			for _, address := range a.recordsCache.GetAddresses("www.example") {
+				if !address.Address.Equal(net.IPv4(192, 0, 2, 2)) {
+					t.Fatalf("a rebuild gave www.example the address %s", address.Address)
+				}
+			}
+		}
+	}
+}
+
 // Rebuilding a group must give exactly the addresses that the answers gave it:
 // a lost one leaves a client without a route, a foreign one takes another route
 // than it should. Random answers are compared with a plain model that goes

@@ -76,7 +76,7 @@ func (r *Records) IssueTargets(name string) ([]string, []*Address) {
 	name = strings.ToLower(name)
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	names, addresses := r.aliasesLocked(name), r.addressesLocked(name)
+	names, addresses := r.aliasesLocked(name), r.targetsLocked(name)
 	for _, owner := range names {
 		for _, addr := range addresses {
 			remember(r.issued, owner, addr.Address, addr.Deadline)
@@ -226,25 +226,58 @@ func (r *Records) aliasesLocked(domainName string) []string {
 	return result
 }
 
-// GetAddresses returns every address that clients may still use for the name:
-// those it leads to now and those issued for it before.
+// GetAddresses returns every address that clients may still use for the name.
+// It must not follow the links: a group can be rebuilt while an answer is being
+// learned, when a new link still leads to a former target.
 func (r *Records) GetAddresses(domainName string) []*Address {
 	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
-	return r.addressesLocked(domainName, r.issued[domainName]...)
+	return liveAddresses(r.addresses[domainName], r.issued[domainName])
 }
 
-// The live ones of the given issued addresses are added to the result.
-func (r *Records) addressesLocked(domainName string, issued ...*Address) []*Address {
+// targetsLocked returns the addresses that the name leads to now.
+func (r *Records) targetsLocked(domainName string) []*Address {
 	now := time.Now()
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
 
 	queue := []string{domainName}
+	var found [][]*Address
+	for len(queue) > 0 {
+		domainName, queue = queue[0], queue[1:]
+		for target, deadline := range r.bindings[domainName] {
+			if _, ok := seen[target]; !ok && now.Before(deadline) {
+				seen[target] = struct{}{}
+				queue = append(queue, target)
+			}
+		}
+		// An owner can still have live A/AAAA or HTTPS hints when it
+		// switches to a CNAME. Walk both paths, including chained aliases.
+		found = append(found, r.addresses[domainName])
+
+		alias, ok := r.aliases[domainName]
+		if !ok || !now.Before(alias.Deadline) {
+			continue
+		}
+
+		// Защита от циклов
+		if _, ok := seen[alias.Alias]; ok {
+			continue
+		}
+		seen[alias.Alias] = struct{}{}
+		queue = append(queue, alias.Alias)
+	}
+	return liveAddresses(found...)
+}
+
+// liveAddresses copies the unexpired addresses, each IP once with its longest
+// lifetime.
+func liveAddresses(lists ...[]*Address) []*Address {
+	now := time.Now()
 	var result []*Address
 	byIP := make(map[string]*Address)
-	collect := func(addresses []*Address) {
+	for _, addresses := range lists {
 		for _, addr := range addresses {
 			if !now.Before(addr.Deadline) {
 				continue
@@ -260,52 +293,21 @@ func (r *Records) addressesLocked(domainName string, issued ...*Address) []*Addr
 			result = append(result, copy)
 		}
 	}
-	for len(queue) > 0 {
-		domainName, queue = queue[0], queue[1:]
-		for target, deadline := range r.bindings[domainName] {
-			if _, ok := seen[target]; !ok && now.Before(deadline) {
-				seen[target] = struct{}{}
-				queue = append(queue, target)
-			}
-		}
-		// An owner can still have live A/AAAA or HTTPS hints when it
-		// switches to a CNAME. Walk both paths, including chained aliases.
-		collect(r.addresses[domainName])
-
-		alias, ok := r.aliases[domainName]
-		if !ok || !now.Before(alias.Deadline) {
-			continue
-		}
-
-		// Защита от циклов
-		if _, ok := seen[alias.Alias]; ok {
-			continue
-		}
-		seen[alias.Alias] = struct{}{}
-		queue = append(queue, alias.Alias)
-	}
-	collect(issued)
 	return result
 }
 
+// ListKnownDomains returns the names that have addresses.
 func (r *Records) ListKnownDomains() []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
 	// Собираем уникальные домены из обоих map'ов
-	domains := make(map[string]struct{}, len(r.addresses)+len(r.aliases))
+	domains := make(map[string]struct{}, len(r.addresses)+len(r.issued))
 
 	for name := range r.addresses {
 		domains[name] = struct{}{}
 	}
 	for name := range r.issued {
-		domains[name] = struct{}{}
-	}
-
-	for name := range r.aliases {
-		domains[name] = struct{}{}
-	}
-	for name := range r.bindings {
 		domains[name] = struct{}{}
 	}
 
