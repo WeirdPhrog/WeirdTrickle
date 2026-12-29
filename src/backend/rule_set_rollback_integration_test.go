@@ -3,10 +3,13 @@
 package magitrickle
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
@@ -27,16 +30,26 @@ import (
 )
 
 // strictFirewall rejects what the kernel would: jumps to missing chains and
-// matches on missing sets. A rejected or failed commit changes nothing.
+// matches on missing sets. A failed commit changes nothing, or only the first
+// table if it is partial: iptables-restore commits them one by one.
 type strictFirewall struct {
 	*iptables.FakeIPTables
-	fail func() bool
+	fail func() (fail, partial bool)
 }
 
 func (f *strictFirewall) Restore(data []byte) error {
-	if f.fail() {
+	if fail, partial := f.fail(); fail {
+		if first, _, more := bytes.Cut(data, []byte("COMMIT\n")); partial && more {
+			if err := f.restore(append(first, "COMMIT\n"...)); err != nil {
+				return err
+			}
+		}
 		return errors.New("injected failure")
 	}
+	return f.restore(data)
+}
+
+func (f *strictFirewall) restore(data []byte) error {
 	saved, err := f.Save()
 	if err != nil {
 		return err
@@ -106,6 +119,107 @@ func (f *strictFirewall) state(t *testing.T) []string {
 	return append(ordered, unordered...)
 }
 
+func ipProtocols() []iptables.Protocol {
+	if _, err := os.Stat("/proc/net/if_inet6"); err == nil {
+		return []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6}
+	}
+	return []iptables.Protocol{iptables.ProtocolIPv4}
+}
+
+// newStrictApp returns a running App whose commits fail while fail says so.
+func newStrictApp(t *testing.T, fail func() (fail, partial bool)) (*App, []*strictFirewall) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var firewalls []*strictFirewall
+	nh := &netfilterTools.Helper{ChainPrefix: "RB_", IpsetPrefix: "rb_", StartIdx: 30000}
+	nh.FakeEgressGuard("raw_out")
+	for _, proto := range ipProtocols() {
+		f := &strictFirewall{FakeIPTables: iptables.NewFakeIPTables(proto), fail: fail}
+		f.SetInitialRules("raw_out", "POSTROUTING", nil)
+		ipt := iptables.NewIPTables(f)
+		for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
+			check(ipt.RegisterChainPatch(table, chain))
+		}
+		if proto == iptables.ProtocolIPv4 {
+			nh.IPTables4 = ipt
+		} else {
+			nh.IPTables6 = ipt
+		}
+		firewalls = append(firewalls, f)
+	}
+	check(nh.InitRouting())
+	check(nh.InitEgressGuard())
+	a := &App{config: constant.DefaultAppConfig, nfHelper: nh, recordsCache: recordsCache.New()}
+	a.enabled.Store(true)
+	t.Cleanup(func() {
+		if t.Failed() { // Do not confuse the next test.
+			_ = nh.CleanIPSets()
+			_ = nh.CleanIPRules()
+		}
+	})
+	return a, firewalls
+}
+
+func siteGroup(id byte, iface string, enable bool) *models.Group {
+	return &models.Group{ID: intID.ID{id}, Interface: iface, Enable: enable, Rules: []*models.Rule{
+		{ID: intID.ID{id, 1}, Type: models.RuleTypeDomain, Rule: fmt.Sprintf("site%d.example", id), Enable: true},
+		{ID: intID.ID{id, 2}, Type: models.RuleTypeSubnet, Rule: fmt.Sprintf("198.51.100.%d/32", id), Enable: true},
+	}}
+}
+
+// checkLeftovers compares what is in the kernel with what the groups need.
+func checkLeftovers(a *App) error {
+	want := map[string]int{}
+	for _, g := range a.userRuleSets {
+		if g.ConfiguredEnabled() {
+			want["ipsets"] += len(ipProtocols())
+			if !isDirect(g.RouteInterface()) {
+				want["rules"] += len(ipProtocols())
+				want["blackhole routes"] += len(ipProtocols())
+			}
+		}
+	}
+	got := map[string]int{}
+	sets, err := netlink.IpsetListAll()
+	if err != nil {
+		return err
+	}
+	for _, set := range sets {
+		if strings.HasPrefix(set.SetName, a.nfHelper.IpsetPrefix) {
+			got["ipsets"]++
+		}
+	}
+	for _, proto := range ipProtocols() {
+		rules, err := netlink.RuleList(familyOf(proto))
+		if err != nil {
+			return err
+		}
+		for _, rule := range rules {
+			if rule.Mark >= a.nfHelper.StartIdx {
+				got["rules"]++
+			}
+		}
+		routes, err := netlink.RouteListFiltered(familyOf(proto), &netlink.Route{}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			return err
+		}
+		for _, route := range routes {
+			if route.Type == unix.RTN_BLACKHOLE && route.Table >= int(a.nfHelper.StartIdx) {
+				got["blackhole routes"]++
+			}
+		}
+	}
+	if !maps.Equal(got, want) {
+		return fmt.Errorf("the kernel has %v, the groups need %v", got, want)
+	}
+	return nil
+}
+
 // A commit may fail at any moment of an edit and for any time. Whatever the
 // edit did by then, the firewall must stay complete for every group: a later
 // commit succeeds, a set that could not be restored is reported and retried,
@@ -117,16 +231,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	protocols := []iptables.Protocol{iptables.ProtocolIPv4}
-	if _, err := os.Stat("/proc/net/if_inet6"); err == nil {
-		protocols = append(protocols, iptables.ProtocolIPv6)
-	}
-	group := func(id byte, iface string, enable bool) *models.Group {
-		return &models.Group{ID: intID.ID{id}, Interface: iface, Enable: enable, Rules: []*models.Rule{
-			{ID: intID.ID{id, 1}, Type: models.RuleTypeDomain, Rule: fmt.Sprintf("site%d.example", id), Enable: true},
-			{ID: intID.ID{id, 2}, Type: models.RuleTypeSubnet, Rule: fmt.Sprintf("198.51.100.%d/32", id), Enable: true},
-		}}
-	}
+	group := siteGroup
 	with := func(g *models.Group, change func(*models.Group)) *models.Group {
 		changed := *g
 		change(&changed)
@@ -165,31 +270,13 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 		{"everything", []*models.Group{via(direct, "mt-vpn2"), added, via(fewer(vpn2), netfilterTools.Direct)}, nil},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			calls, from, count := 0, 0, 0
-			var firewalls []*strictFirewall
-			nh := &netfilterTools.Helper{ChainPrefix: "RB_", IpsetPrefix: "rb_", StartIdx: 30000}
-			nh.FakeEgressGuard("raw_out")
-			a := &App{config: constant.DefaultAppConfig, nfHelper: nh}
-			for _, proto := range protocols {
-				f := &strictFirewall{FakeIPTables: iptables.NewFakeIPTables(proto), fail: func() bool {
-					calls++
-					return calls >= from && calls < from+count
-				}}
-				f.SetInitialRules("raw_out", "POSTROUTING", nil)
-				ipt := iptables.NewIPTables(f)
-				for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
-					check(ipt.RegisterChainPatch(table, chain))
-				}
-				if proto == iptables.ProtocolIPv4 {
-					nh.IPTables4 = ipt
-				} else {
-					nh.IPTables6 = ipt
-				}
-				firewalls = append(firewalls, f)
-			}
-			check(nh.InitRouting())
-			check(nh.InitEgressGuard())
-			a.enabled.Store(true)
+			calls, from, count, partial := 0, 0, 0, false
+			ask := func() {} // clients also ask while an edit is running
+			a, firewalls := newStrictApp(t, func() (bool, bool) {
+				ask()
+				calls++
+				return calls >= from && calls < from+count, partial && calls == from
+			})
 			state := func() (all [][]string) {
 				t.Helper()
 				for _, f := range firewalls {
@@ -218,15 +305,30 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 				t.Fatal("test setup: the edit does not change the firewall")
 			}
 			for start := 1; start <= cleanCalls; start++ {
-				for i := range 8 {
-					length, saveAgain := []int{1, 2, 4, 1000}[i/2], i%2 == 1
+				for i := range 12 {
+					length, saveAgain := []int{1, 4, 1000}[i/4], i%2 == 1
 					reset()
-					calls, from, count = 0, start, length
+					calls, from, count, partial = 0, start, length, i/2%2 == 1
+					ask = func() {
+						t.Helper()
+						for _, g := range a.userRuleSets {
+							if !g.locker.TryLock() {
+								continue // An answer would have to wait.
+							}
+							g.locker.Unlock()
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 9).To4(), 60)
+							for _, f := range firewalls {
+								if matched && err == nil && !f.routes(g) {
+									t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s passed without its rules", start, length, partial, calls+1, g.IDValue())
+								}
+							}
+						}
+					}
 					err := apply(a)
-					count = 0
+					ask, count = func() {}, 0
 					fatal := func(format string, args ...any) {
 						t.Helper()
-						t.Fatalf("commits %d+%d failed: %s\nedit error: %v", start, length, fmt.Sprintf(format, args...), err)
+						t.Fatalf("commits %d+%d failed (partial=%t): %s\nedit error: %v", start, length, partial, fmt.Sprintf(format, args...), err)
 					}
 					want, wantState := before, stateBefore
 					if err == nil {
@@ -235,25 +337,48 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 					if got, _ := a.GroupSnapshot(); !reflect.DeepEqual(got, want) {
 						fatal("unexpected groups after the edit")
 					}
+					// Clients ask at any moment, also before anything is repaired. An
+					// answer may pass only if the kernel has all rules of its group.
+					checkDNS := func(when string) {
+						t.Helper()
+						pending := make(map[intID.ID]bool)
+						for _, status := range a.RoutingStatus() {
+							pending[status.ID] = true
+						}
+						got := state()
+						for i, g := range a.userRuleSets {
+							if !g.ConfiguredEnabled() {
+								continue
+							}
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, byte(i+1)).To4(), 60)
+							if !matched || (err != nil) != pending[g.IDValue()] {
+								fatal("%s: a DNS answer for group %s: matched=%t pending=%t err=%v", when, g.IDValue(), matched, pending[g.IDValue()], err)
+							}
+							if err != nil {
+								if slices.Contains(before, g.Model()) && slices.Contains(edit.after, g.Model()) {
+									fatal("%s: group %s is suspended, but the edit does not change it", when, g.IDValue())
+								}
+								continue
+							}
+							for family := range got {
+								if got, want := rulesOf(got[family], g), rulesOf(wantState[family], g); !slices.Equal(got, want) {
+									fatal("%s: a DNS answer for group %s passed without its rules:\n%s\nwant:\n%s", when, g.IDValue(), strings.Join(got, "\n"), strings.Join(want, "\n"))
+								}
+							}
+						}
+					}
+					checkDNS("after the edit")
 					if err := a.commitIPTables(); err != nil {
 						fatal("the next commit fails: %v", err)
 					}
-					for i, g := range a.userRuleSets {
-						ip := net.IPv4(203, 0, 113, byte(i+1)).To4()
-						matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, ip, 60)
-						linked := firewalls[0].ChainExists("mangle", "RB_"+g.RuntimeKey())
-						if isDirect(g.RouteInterface()) {
-							linked = slices.ContainsFunc(firewalls[0].GetRules("mangle", "RB_ROUTE"), func(rule []string) bool {
-								return slices.Contains(rule, "rb_"+g.RuntimeKey()+"_4")
-							}) || g.restoreState.Load() != nil
-						}
-						if g.ConfiguredEnabled() && (!matched || err == nil && !linked) {
-							fatal("a DNS answer for group %s passed without a route: matched=%t err=%v", g.IDValue(), matched, err)
-						}
-					}
+					checkDNS("after the next commit")
 					if !saveAgain {
 						if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 {
 							fatal("recovery failed: %v, status %+v", err, a.RoutingStatus())
+						}
+						checkDNS("after the recovery")
+						if err := checkLeftovers(a); err != nil {
+							fatal("after the recovery: %v", err)
 						}
 						// The firmware rebuilds its tables and calls the hook.
 						for _, f := range firewalls {
@@ -281,23 +406,41 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 					if status := a.RoutingStatus(); len(status) != 0 {
 						fatal("the repeated edit left a status: %+v", status)
 					}
+					if err := checkLeftovers(a); err != nil {
+						fatal("after the repeated edit: %v", err)
+					}
 					if got := state(); !reflect.DeepEqual(got, stateAfter) {
 						fatal("unexpected firewall after the repeated edit:\n%s\nwant:\n%s", strings.Join(got[0], "\n"), strings.Join(stateAfter[0], "\n"))
 					}
 				}
 			}
 			check(a.ReplaceGroups(nil))
-			// A new link is dropped if even its cleanup failed. Like the next
-			// start, remove the sets, rules and tables that it left.
-			check(nh.CleanIPSets())
-			check(nh.CleanIPRules())
-			for _, proto := range protocols {
-				if rules, err := netlink.RuleList(familyOf(proto)); err != nil || slices.ContainsFunc(rules, func(r netlink.Rule) bool { return r.Mark >= nh.StartIdx }) {
-					t.Fatalf("policy rules were left behind: %v %v", rules, err)
-				}
-			}
+			check(checkLeftovers(a))
 		})
 	}
+}
+
+// routes reports whether the traffic of the group gets its own route.
+func (f *strictFirewall) routes(g *RuleSet) bool {
+	uses := func(chain string) bool {
+		return slices.ContainsFunc(f.GetRules("mangle", chain), func(rule []string) bool {
+			return slices.ContainsFunc(rule, func(s string) bool { return strings.HasPrefix(s, "rb_"+g.RuntimeKey()+"_") })
+		})
+	}
+	if isDirect(g.RouteInterface()) {
+		return uses("RB_ROUTE")
+	}
+	return !uses("RB_ROUTE") && uses("RB_GROUPS") && len(f.GetRules("mangle", "RB_"+g.RuntimeKey())) == 2
+}
+
+// rulesOf returns the rules in which the name of the group's set or chain occurs.
+func rulesOf(state []string, g *RuleSet) (rules []string) {
+	for _, line := range state {
+		if strings.Contains(line, "_"+g.RuntimeKey()) {
+			rules = append(rules, line)
+		}
+	}
+	return rules
 }
 
 func familyOf(proto iptables.Protocol) int {
@@ -326,4 +469,136 @@ func markIsRouted(t *testing.T, proto iptables.Protocol, value string) bool {
 		t.Fatal(err)
 	}
 	return slices.ContainsFunc(routes, func(r netlink.Route) bool { return r.Type == unix.RTN_BLACKHOLE })
+}
+
+// A group that waits for recovery must answer no DNS and must not get in the
+// way of edits that have nothing to do with it.
+func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ipset := func(args ...string) { t.Helper(); runIPSet(t, args...) }
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	broken, healthy, direct := siteGroup(1, "mt-vpn1", true), siteGroup(2, "mt-vpn2", true), siteGroup(3, netfilterTools.Direct, true)
+	check(a.ReplaceGroups([]*models.Group{broken, healthy, direct}))
+	set := a.userRuleSets[0]
+	// Replace cannot recreate a temporary set that is in use.
+	busy := "rb_" + set.RuntimeKey() + "_t4"
+	ipset("create", busy, "hash:net")
+	ipset("create", "busy", "list:set")
+	ipset("add", "busy", busy)
+	fewer := *broken
+	fewer.Rules = fewer.Rules[:1]
+	if err := a.ReplaceGroups([]*models.Group{&fewer, healthy, direct}); err == nil {
+		t.Fatal("test setup: the edit did not fail")
+	}
+	first := a.RoutingStatus()
+	if len(first) != 1 || first[0].ID != broken.ID || first[0].RetryDelaySeconds != 60 {
+		t.Fatalf("unexpected status after the failure: %+v", first)
+	}
+	checkPending := func() {
+		t.Helper()
+		status := a.RoutingStatus()
+		if len(status) != 1 || status[0].NextRetryAt != first[0].NextRetryAt || status[0].RetryDelaySeconds != 60 {
+			t.Fatalf("an unrelated edit changed the recovery of the pending group: %+v, was %+v", status, first)
+		}
+		for _, g := range a.userRuleSets {
+			_, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), 60)
+			if (err != nil) != (g == set) {
+				t.Fatalf("a DNS answer for group %s: %v", g.IDValue(), err)
+			}
+		}
+	}
+	checkPending()
+	if removed, err := a.RemoveGroupByID(healthy.ID); err != nil || !removed {
+		t.Fatalf("a healthy group cannot be removed: %t %v", removed, err)
+	}
+	checkPending()
+	check(a.AddGroup(healthy))
+	checkPending()
+	viaOther := *healthy
+	viaOther.Interface = "mt-vpn1"
+	check(a.ReplaceGroups([]*models.Group{direct, broken, &viaOther}))
+	checkPending()
+	if err := a.ReplaceGroups([]*models.Group{&fewer, &viaOther}); err == nil {
+		t.Fatal("an edit of the pending group succeeded without restoring it")
+	}
+	// A manual save does not wait for the next retry.
+	ipset("destroy", "busy")
+	check(a.ReplaceGroups([]*models.Group{broken, &viaOther}))
+	if status := a.RoutingStatus(); len(status) != 0 {
+		t.Fatalf("the group was not restored: %+v", status)
+	}
+	if _, err := set.addDNSAddress([]string{broken.Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), 60); err != nil {
+		t.Fatal(err)
+	}
+	check(checkLeftovers(a))
+	check(a.ReplaceGroups(nil))
+	check(checkLeftovers(a))
+}
+
+func runIPSet(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("ipset", args...).CombinedOutput(); err != nil {
+		t.Fatalf("ipset %v: %v %s", args, err, out)
+	}
+}
+
+// A group that could be neither added nor cleaned up is not in the list any
+// more, but what it left in the kernel must not stay there or pile up.
+func TestRealRuleSetSyncFailedAdditions(t *testing.T) {
+	var adding *models.Group // its commit fails, and its ipset is in use by then
+	a, _ := newStrictApp(t, func() (bool, bool) {
+		if adding == nil {
+			return false, false
+		}
+		runIPSet(t, "add", "busy", "rb_"+adding.ID.String()+"_4", "-exist")
+		return true, false
+	})
+	runIPSet(t, "create", "busy", "list:set")
+	groups := []*models.Group{siteGroup(1, "mt-vpn1", true), siteGroup(2, "mt-vpn1", true), siteGroup(3, netfilterTools.Direct, true)}
+	for _, adding = range groups {
+		if err := a.AddGroup(adding); err == nil {
+			t.Fatal("test setup: the addition did not fail")
+		}
+	}
+	adding = nil
+	if len(a.UserGroups()) != 0 || len(a.RoutingStatus()) != 0 {
+		t.Fatalf("a group that was not added is shown: %+v", a.RoutingStatus())
+	}
+	if checkLeftovers(a) == nil {
+		t.Fatal("test setup: nothing was left behind")
+	}
+	// The old and the new set would share their names.
+	for _, add := range []func() error{
+		func() error { return a.AddGroup(groups[0]) },
+		func() error { return a.ReplaceGroups(groups[:1]) },
+	} {
+		if err := add(); err == nil || len(a.UserGroups()) != 0 || len(a.droppedRuleSets) != 3 {
+			t.Fatalf("a group was added over the rest of the previous one: %v, waiting %d", err, len(a.droppedRuleSets))
+		}
+	}
+	if err := a.retryRoutingRestores(time.Now()); err != nil {
+		t.Fatalf("the cleanup ignored its delay: %v", err)
+	}
+	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err == nil || len(a.droppedRuleSets) != 3 {
+		t.Fatalf("an unfinished cleanup was forgotten: %v", err)
+	}
+	runIPSet(t, "destroy", "busy")
+	// Adding the same group again does not wait for the retry.
+	if err := a.AddGroup(groups[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.droppedRuleSets) != 0 || a.routingRestoresPending.Load() {
+		t.Fatalf("the cleanup did not finish: %v", err)
+	}
+	if err := checkLeftovers(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.ReplaceGroups(groups), checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
 }

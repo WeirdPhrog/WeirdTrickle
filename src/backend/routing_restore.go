@@ -27,6 +27,15 @@ func (g *RuleSet) recordRestoreFailure(err error, now time.Time) {
 	}
 }
 
+// suspendAfter stops DNS answers for a set as soon as its edit fails: other
+// sets may be restored before it. Caller holds g.locker and calls restoreModel
+// next, which decides whether the set stays suspended.
+func (g *RuleSet) suspendAfter(err error) {
+	if err != nil && g.restoreState.Load() == nil {
+		g.restoreState.Store(&routingRestoreState{err: err.Error()})
+	}
+}
+
 func (a *App) RoutingStatus() []models.RoutingRestoreStatus {
 	statuses := make([]models.RoutingRestoreStatus, 0)
 	if !a.routingRestoresPending.Load() {
@@ -36,7 +45,7 @@ func (a *App) RoutingStatus() []models.RoutingRestoreStatus {
 	defer a.stateMu.RUnlock()
 	for _, sets := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
 		for _, g := range sets {
-			if state := g.restoreState.Load(); state != nil {
+			if state := g.restoreState.Load(); state != nil && g.ConfiguredEnabled() {
 				statuses = append(statuses, models.RoutingRestoreStatus{
 					ID: g.IDValue(), Name: g.DisplayName(), Subscription: g.subscription,
 					Error: state.err, NextRetryAt: state.next.Unix(), RetryDelaySeconds: uint32(state.delay / time.Second),

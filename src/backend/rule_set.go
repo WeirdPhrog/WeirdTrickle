@@ -27,6 +27,7 @@ type RuleSet struct {
 	app          *App
 	ipset        *netfilterTools.IPSet
 	ipsetToLink  *netfilterTools.IPSetToLink
+	staleLink    *netfilterTools.IPSetToLink // a link of the other mode whose removal has not finished
 	permanent    map[netip.Prefix]bool
 	restoreState atomic.Pointer[routingRestoreState]
 }
@@ -67,9 +68,10 @@ func (g *RuleSet) RuleModels() []*models.Rule { return g.Model().Rules }
 func (g *RuleSet) ConfiguredEnabled() bool    { return g.Model().Enable }
 
 // After an error the set may be in any state until restoreModel is called.
-func (g *RuleSet) updateModel(model *models.Group) error {
+func (g *RuleSet) updateModel(model *models.Group) (err error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
+	defer func() { g.suspendAfter(err) }()
 	previous := g.Model()
 	running := g.Enabled()
 	if running && previous.Enable && !g.linked() {
@@ -137,11 +139,15 @@ func (g *RuleSet) leaveDirectLocked(iface string) error {
 // moves the traffic in one firewall commit, never through other rule sets.
 // The ipset is kept; on failure the previous link and rules stay in place.
 func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
+	if err := g.removeStaleLink(); err != nil {
+		return err
+	}
 	current := g.ipsetToLink
 	next := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), model.Interface, g.ipset, g.subscription)
 	g.storeModel(model)
 	rollback := func(err error) error {
-		errs := []error{err, next.Disable()}
+		g.staleLink = next
+		errs := []error{err, g.removeStaleLink()}
 		g.storeModel(previous)
 		return errors.Join(append(errs, g.sync())...)
 	}
@@ -164,6 +170,19 @@ func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 	return nil
 }
 
+// removeStaleLink finishes a removal that failed. The names of its rules are
+// the same as those of any other link of the set, so it must go first.
+func (g *RuleSet) removeStaleLink() error {
+	if g.staleLink == nil {
+		return nil
+	}
+	if err := g.staleLink.Disable(); err != nil {
+		return fmt.Errorf("failed to remove a stale link: %w", err)
+	}
+	g.staleLink = nil
+	return nil
+}
+
 func isDirect(iface string) bool {
 	return iface == netfilterTools.Direct
 }
@@ -173,6 +192,12 @@ func modelFromSpec(spec rulesets.Spec) *models.Group {
 		return spec.Model
 	}
 	return &models.Group{ID: spec.ID, Name: spec.Name, Interface: spec.Interface, Enable: spec.Enable, Rules: spec.Rules}
+}
+
+// An edit leaves such a set alone. A renamed one is not, so that a client that
+// edits a set waiting for recovery learns whether it works.
+func sameSet(a, b *models.Group) bool {
+	return a.Name == b.Name && a.Interface == b.Interface && a.Enable == b.Enable && sameRules(a.Rules, b.Rules)
 }
 
 // Compare rule values; equivalent request snapshots may have different pointers.
@@ -249,11 +274,17 @@ func (g *RuleSet) disable() error {
 	if !g.Enabled() {
 		return nil
 	}
+	// Start both removals: a set may not stay linked after a failure.
+	err := g.removeStaleLink()
 	if g.ipsetToLink != nil {
-		if err := g.ipsetToLink.Disable(); err != nil {
-			return fmt.Errorf("failed to unlink ipset from interface: %w", err)
+		if linkErr := g.ipsetToLink.Disable(); linkErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to unlink ipset from interface: %w", linkErr))
+		} else {
+			g.ipsetToLink = nil
 		}
-		g.ipsetToLink = nil
+	}
+	if err != nil {
+		return err
 	}
 	if g.ipset != nil {
 		if err := g.ipset.Disable(); err != nil {
@@ -360,9 +391,10 @@ func retainSubnets(next, old map[netip.Prefix]netfilterTools.IPSetTimeout) {
 
 // Prepare additions for every edited set before any set removes addresses.
 // This covers a domain/IP being moved between two existing groups in one edit.
-func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) error {
+func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) (err error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
+	defer func() { g.suspendAfter(err) }()
 	if !g.Enabled() || !g.ConfiguredEnabled() || !model.Enable {
 		return nil
 	}
@@ -385,9 +417,17 @@ func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) error {
 	return nil
 }
 
+// keepRouting takes over the details of a model that does not change routing.
+func (g *RuleSet) keepRouting(model *models.Group) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.storeModel(model)
+}
+
 // restoreModel returns the set to its model before a failed edit, whatever the
 // edit has done to it. A set that cannot be restored now keeps that model, is
-// reported as suspended and retried later.
+// reported as suspended and retried later. For a disabled model this removes
+// what is left of the set.
 func (g *RuleSet) restoreModel(model *models.Group, running bool) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
@@ -403,7 +443,7 @@ func (g *RuleSet) restoreLocked(model *models.Group) error {
 	err := g.restoreRuntimeLocked(model)
 	g.storeModel(model)
 	g.restoreState.Store(pending) // Disabling clears it, but the next delay depends on it.
-	if err != nil && model.Enable {
+	if err != nil {
 		g.recordRestoreFailure(err, time.Now())
 	} else {
 		g.restoreState.Store(nil)
@@ -412,6 +452,9 @@ func (g *RuleSet) restoreLocked(model *models.Group) error {
 }
 
 func (g *RuleSet) restoreRuntimeLocked(model *models.Group) error {
+	if err := g.removeStaleLink(); err != nil {
+		return err
+	}
 	sameMode := g.ipsetToLink != nil && g.ipsetToLink.Direct() == isDirect(model.Interface)
 	if !sameMode && g.linked() && model.Enable {
 		if err := g.switchModeLocked(g.Model(), model); err == nil {
@@ -455,11 +498,26 @@ func (g *RuleSet) retryRestore(now time.Time) error {
 	if state == nil || now.Before(state.next) {
 		return nil
 	}
-	if !g.app.enabled.Load() || !g.ConfiguredEnabled() {
+	if !g.app.enabled.Load() {
 		g.restoreState.Store(nil)
 		return nil
 	}
 	return g.restoreLocked(g.Model())
+}
+
+// restoreNow does not wait for the next retry. A failure does not delay it.
+func (g *RuleSet) restoreNow() error {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	pending := g.restoreState.Load()
+	if pending == nil {
+		return nil
+	}
+	err := g.restoreLocked(g.Model())
+	if err != nil {
+		g.restoreState.Store(pending)
+	}
+	return err
 }
 
 func (g *RuleSet) refreshRoutes(iface netlink.Link, snapshot *netfilterTools.RouteSnapshot) error {

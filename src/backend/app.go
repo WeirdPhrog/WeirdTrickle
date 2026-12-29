@@ -40,6 +40,7 @@ type App struct {
 	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
 	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
 	routingRestoresPending              atomic.Bool
+	droppedRuleSets                     []*RuleSet  // failed additions whose removal has not finished
 	configSavePending                   atomic.Bool // the file lacks changes that should be in it
 	stateMu                             sync.RWMutex
 	groupRevision, subscriptionRevision string // protected by stateMu
@@ -120,13 +121,13 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 			return ErrGroupIDConflict
 		}
 	}
-	grp := newRuleSet(groupruntime.BuildRuntimeRuleSet(groupModel), a)
+	grp, err := a.createRuleSet(groupruntime.BuildRuntimeRuleSet(groupModel))
+	if err != nil {
+		return err
+	}
 	a.userRuleSets = append(a.userRuleSets, grp)
 	a.publishDNSRulesLocked(nil)
 	defer a.publishDNSRulesLocked(nil)
-	removeAdded := func() {
-		a.userRuleSets = a.userRuleSets[:len(a.userRuleSets)-1]
-	}
 
 	log.Info().
 		Str("id", grp.IDValue().String()).
@@ -136,9 +137,9 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 	// если приложение уже запущено – включаем группу и выполняем синхронизацию
 	if a.enabled.Load() {
 		if err := grp.Enable(); err != nil {
-			removeAdded()
+			a.userRuleSets = a.userRuleSets[:len(a.userRuleSets)-1]
 			a.repairFirewall()
-			return fmt.Errorf("failed to enable group: %w", err)
+			return errors.Join(fmt.Errorf("failed to enable group: %w", err), a.dropRuleSet(grp))
 		}
 	}
 	a.groupRevision = rand.Text()

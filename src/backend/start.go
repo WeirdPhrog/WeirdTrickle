@@ -289,7 +289,10 @@ func (a *App) cleanupRouting(stopDNS func()) {
 	if err == nil {
 		stopDNS() // Otherwise keep answering until the last attempt above.
 	}
-	for _, group := range a.ruleSetSnapshot() {
+	a.stateMu.RLock()
+	sets := append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...)
+	a.stateMu.RUnlock()
+	for _, group := range sets {
 		_ = group.Disable()
 	}
 }

@@ -348,7 +348,9 @@ func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, er
 		return false, nil
 	}
 	if g.model.Load().domains.Matches(names) {
-		if !g.linked() {
+		// Until a failed edit is undone, the firewall may lack some of the rules,
+		// even if the set is linked.
+		if g.restoreState.Load() != nil || !g.linked() {
 			return true, fmt.Errorf("routing is not ready")
 		}
 		addr, ok := netip.AddrFromSlice(ip)

@@ -3,11 +3,14 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"magitrickle/models"
 	"magitrickle/rulesets"
 	"magitrickle/utils/intID"
+
+	"github.com/rs/zerolog/log"
 )
 
 // Only failed rollbacks are retried. Healthy sets and routing choices are not
@@ -41,8 +44,41 @@ func (a *App) retryRoutingRestores(now time.Time) error {
 			}
 		}
 	}
-	a.routingRestoresPending.Store(pending)
+	a.droppedRuleSets = slices.DeleteFunc(a.droppedRuleSets, func(g *RuleSet) bool {
+		if err := g.retryRestore(now); err != nil {
+			errs = append(errs, fmt.Errorf("remove what is left of %s: %w", g.RuntimeKey(), err))
+		}
+		return g.restoreState.Load() == nil
+	})
+	a.routingRestoresPending.Store(pending || len(a.droppedRuleSets) != 0)
 	return errors.Join(errs...)
+}
+
+// createRuleSet builds a set for a new group or subscription. Its chains and
+// ipsets have the names of an earlier set with the same ID, which must be gone.
+func (a *App) createRuleSet(spec rulesets.Spec) (*RuleSet, error) {
+	for i, old := range a.droppedRuleSets {
+		if old.RuntimeKey() == spec.RuntimeKey {
+			if err := old.restoreNow(); err != nil {
+				return nil, fmt.Errorf("remove what is left of %s: %w", spec.RuntimeKey, err)
+			}
+			a.droppedRuleSets = slices.Delete(a.droppedRuleSets, i, i+1)
+			break
+		}
+	}
+	return newRuleSet(spec, a), nil
+}
+
+// dropRuleSet removes a new set that could not be added. If even that fails,
+// the set is kept aside: its ipsets, rules and routes are removed later.
+func (a *App) dropRuleSet(g *RuleSet) error {
+	off := *g.Model()
+	off.Enable = false
+	err := g.restoreModel(&off, a.enabled.Load())
+	if err != nil {
+		a.droppedRuleSets = append(a.droppedRuleSets, g)
+	}
+	return err
 }
 
 // orderRuleSets sets the priorities within a tier. A set that could not be
@@ -63,7 +99,8 @@ func (a *App) orderRuleSets(sets []*RuleSet, subscription bool) error {
 }
 
 // Caller holds stateMu. Reuse live sets by ID, prepare additions first and
-// remove obsolete sets last. Unrelated subscriptions never lose their routes.
+// remove obsolete sets last. Sets that stay the same are left alone, both here
+// and in a rollback.
 func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subscription bool) ([]*RuleSet, error) {
 	existing := make(map[intID.ID]*RuleSet, len(previous))
 	oldModels := make(map[*RuleSet]*models.Group, len(previous))
@@ -72,6 +109,7 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		oldModels[g] = g.Model()
 	}
 	seen := make(map[intID.ID]bool, len(specs))
+	same := make(map[*RuleSet]bool, len(specs))
 	next := make([]*RuleSet, 0, len(specs))
 	for _, spec := range specs {
 		if seen[spec.ID] {
@@ -80,7 +118,12 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		seen[spec.ID] = true
 		g := existing[spec.ID]
 		if g == nil {
-			g = newRuleSet(spec, a)
+			var err error
+			if g, err = a.createRuleSet(spec); err != nil {
+				return nil, err
+			}
+		} else {
+			same[g] = sameSet(oldModels[g], modelFromSpec(spec))
 		}
 		next = append(next, g)
 	}
@@ -88,11 +131,15 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		errs := []error{cause}
 		for _, g := range next {
 			if oldModels[g] == nil {
-				errs = append(errs, g.Disable())
+				errs = append(errs, a.dropRuleSet(g))
 			}
 		}
 		for _, g := range previous {
-			errs = append(errs, g.restoreModel(oldModels[g], a.enabled.Load()))
+			if same[g] {
+				g.keepRouting(oldModels[g])
+			} else {
+				errs = append(errs, g.restoreModel(oldModels[g], a.enabled.Load()))
+			}
 		}
 		errs = append(errs, a.orderRuleSets(previous, subscription))
 		// Some of these commits may have failed too.
@@ -118,13 +165,17 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		}
 	}
 	for i, g := range next {
-		if oldModels[g] != nil {
+		if oldModels[g] != nil && !same[g] {
 			if err := g.prepareUpdate(modelFromSpec(specs[i]), changed > 1); err != nil {
 				return rollback(err)
 			}
 		}
 	}
 	for i, g := range next {
+		if same[g] {
+			g.keepRouting(modelFromSpec(specs[i]))
+			continue
+		}
 		if err := g.updateModel(modelFromSpec(specs[i])); err != nil {
 			return rollback(err)
 		}
@@ -138,6 +189,15 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		if !seen[g.IDValue()] {
 			if err := g.Disable(); err != nil {
 				return rollback(err)
+			}
+		}
+	}
+	// Saving does not wait for the next retry of a set that needs recovery, but
+	// a failure of that set is not a failure of the edit.
+	if a.enabled.Load() {
+		for _, g := range next {
+			if err := g.restoreNow(); err != nil {
+				log.Warn().Err(err).Str("id", g.IDValue().String()).Msg("routing is still suspended")
 			}
 		}
 	}
