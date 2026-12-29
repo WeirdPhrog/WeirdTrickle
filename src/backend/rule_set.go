@@ -31,9 +31,9 @@ type RuleSet struct {
 	stale        setRoute // the route of the other mode that must go
 	restoreState atomic.Pointer[routingRestoreState]
 
-	// The model before the edit that is running. Until it ends, the routes keep
-	// their former ipsets, so that a rollback needs no additions.
-	before *models.Group
+	// Until an edit ends, the routes keep their former ipsets, so that a rollback
+	// needs no additions.
+	edited bool
 }
 
 // setRoute is the ipset of a rule set and its link to the firewall. Direct and
@@ -43,12 +43,20 @@ type setRoute struct {
 	ipset       *netfilterTools.IPSet
 	ipsetToLink *netfilterTools.IPSetToLink
 	permanent   map[netip.Prefix]bool
-	content     *models.Group                 // the ipset has everything that its rules ask for
-	extra       bool                          // and also other addresses
-	former      []*netfilterTools.FormerIPSet // what it had before, oldest first
+	content     *models.Group // the ipset has got everything that its rules ask for
+	lacking     bool          // but maybe not all that DNS has brought since then
+	extra       bool          // it also has other addresses
+
+	former   []formerContent // what it had before, oldest first
+	retained int             // so many are left from an edit that could not be undone
 }
 
-func (r *setRoute) has(model *models.Group) bool {
+type formerContent struct {
+	*netfilterTools.FormerIPSet
+	reduced bool // the next content lacks some of it
+}
+
+func (r *setRoute) filled(model *models.Group) bool {
 	return r.content != nil && sameRules(r.content.Rules, model.Rules)
 }
 
@@ -98,6 +106,16 @@ type ruleSetModel struct {
 	domains models.DomainIndex
 }
 
+// has reports whether the set needs no other addresses for a model. A healthy set
+// goes on without an address that the kernel has refused, because DNS does not
+// return it. A blackhole must have it: clients may know it by another name. A set
+// that waits for recovery is not restored without it either.
+func (g *RuleSet) has(model *models.Group) bool {
+	state := g.restoreState.Load()
+	waits := state != nil && state.delay != 0
+	return g.filled(model) && (!g.lacking || !waits && model.Interface != netfilterTools.Blackhole)
+}
+
 func newRuleSetModel(group *models.Group) *ruleSetModel {
 	return &ruleSetModel{group: group, domains: models.IndexDomains(group)}
 }
@@ -122,7 +140,7 @@ func (g *RuleSet) Model() *models.Group {
 }
 
 func (g *RuleSet) storeModel(group *models.Group) {
-	if g.has(group) {
+	if g.filled(group) {
 		g.content = group // Do not keep a second copy of equal rules.
 	}
 	g.model.Store(newRuleSetModel(group))
@@ -303,21 +321,21 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 // sync fills the ipset with what the rules ask for, and with keepOld also with
 // everything that it already has. During an edit it keeps the former content.
 func (g *RuleSet) sync(keepOld, restoring bool) error {
-	wanted := g.entries(g.model.Load())
 	old, err := g.ipset.List()
 	if err != nil && keepOld {
 		return err
 	}
-	next, extra := wanted, !includes(wanted, old)
+	wanted := g.entries(g.model.Load())
+	next, extra := wanted, !includes(wanted, old, rounding)
 	if keepOld {
 		next = maps.Clone(wanted)
 		retainSubnets(next, old)
 	}
-	if err == nil && includes(old, wanted) && (keepOld || !extra) {
+	if err == nil && includes(old, wanted, 0) && (keepOld || !extra) {
 		g.published(next, extra)
 		return nil
 	}
-	former, intact, err := g.ipset.Replace(next, g.before != nil && !restoring)
+	former, intact, err := g.ipset.Replace(next, g.edited && !restoring)
 	if err != nil {
 		if !intact {
 			g.content = nil
@@ -325,7 +343,7 @@ func (g *RuleSet) sync(keepOld, restoring bool) error {
 		return fmt.Errorf("failed to replace routing set: %w", err)
 	}
 	if former != nil {
-		g.former = append(g.former, former)
+		g.former = append(g.former, formerContent{former, !keepOld})
 	}
 	g.published(next, keepOld && extra)
 	return nil
@@ -336,24 +354,31 @@ func (g *RuleSet) sync(keepOld, restoring bool) error {
 // edit has added, the set keeps it too, so recall takes the latest former content.
 // The caller checks with sync what the set has now.
 func (g *RuleSet) recall() error {
-	if len(g.former) == 0 || !sameRules(g.before.Rules, g.RuleModels()) {
+	n := len(g.former) - 1
+	if n < 0 {
 		return nil
 	}
-	wanted := g.entries(g.model.Load())
+	last := g.former[n]
+	var present, had addresses
 	present, err := g.ipset.List()
-	if err != nil || includes(present, wanted) {
+	had, unread := g.ipset.ListFormer(last.FormerIPSet)
+	wanted := g.entries(g.model.Load())
+	if err = errors.Join(err, unread); err == nil {
+		useful := false
+		for prefix, ttl := range wanted {
+			useful = useful || !present.keeps(prefix, ttl, 0) && had.keeps(prefix, ttl, 0)
+		}
+		if !useful {
+			return nil
+		}
+		err = g.completeFormer(last, had, wanted)
+	} else if !last.reduced {
 		return err
 	}
-	last := len(g.former) - 1
-	present, err = g.ipset.ListFormer(g.former[last])
-	if err != nil {
-		return err
-	}
-	err = g.completeFormer(g.former[last], present, wanted)
-	if recalled := g.ipset.Recall(g.former[last]); recalled != nil {
+	if recalled := g.ipset.Recall(last.FormerIPSet); recalled != nil {
 		return errors.Join(err, recalled)
 	}
-	g.former = g.former[:last]
+	g.former = g.former[:n]
 	return err
 }
 
@@ -362,9 +387,10 @@ func (g *RuleSet) recallExact() bool {
 	if len(g.former) == 0 {
 		return false
 	}
-	first, wanted := g.former[0], g.entries(g.model.Load())
-	present, err := g.ipset.ListFormer(first)
-	if err != nil || !includes(wanted, present) || g.completeFormer(first, present, wanted) != nil || g.ipset.Recall(first) != nil {
+	first := g.former[0]
+	had, err := g.ipset.ListFormer(first.FormerIPSet)
+	wanted := g.entries(g.model.Load())
+	if err != nil || !includes(wanted, had, rounding) || g.completeFormer(first, had, wanted) != nil || g.ipset.Recall(first.FormerIPSet) != nil {
 		return false
 	}
 	g.former = g.former[1:]
@@ -372,14 +398,37 @@ func (g *RuleSet) recallExact() bool {
 	return true
 }
 
-// completeFormer adds the addresses that DNS answers have brought during the edit.
-func (g *RuleSet) completeFormer(former *netfilterTools.FormerIPSet, present, wanted addresses) error {
-	for prefix, ttl := range wanted {
-		if timeout, found := present[prefix]; found && lasts(timeout, ttl) {
-			continue
+// releaseFormer gives up what the ipset had before an edit when that has ended. A
+// set that waits for recovery keeps it until it has everything again: the kernel
+// may still refuse to fill it. A later edit that fails too has nothing to add.
+func (g *RuleSet) releaseFormer() {
+	if g.edited {
+		return
+	}
+	model, keep := g.Model(), 0
+	if g.restoreState.Load() != nil && model.Enable && (g.extra || !g.filled(model)) {
+		if keep = len(g.former); g.retained != 0 {
+			keep = min(keep, g.retained)
 		}
-		if err := g.ipset.AddFormer(former, prefix, ttl); err != nil {
-			return err
+	}
+	g.setRoute.discardFormer(keep)
+	g.stale.discardFormer(0)
+}
+
+func (r *setRoute) discardFormer(from int) {
+	for _, former := range r.former[from:] {
+		r.ipset.Discard(former.FormerIPSet)
+	}
+	r.former, r.retained = r.former[:from], from
+}
+
+// completeFormer adds the addresses that DNS answers have brought during the edit.
+func (g *RuleSet) completeFormer(former formerContent, had, wanted addresses) error {
+	for prefix, ttl := range wanted {
+		if !had.keeps(prefix, ttl, 0) {
+			if err := g.ipset.AddFormer(former.FormerIPSet, prefix, ttl); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -389,7 +438,9 @@ func (g *RuleSet) completeFormer(former *netfilterTools.FormerIPSet, present, wa
 // removes the other addresses.
 func (g *RuleSet) addMissing() error {
 	next := g.entries(g.model.Load())
-	g.content = nil // A failure may leave some of the additions.
+	if g.lacking = true; !g.filled(g.Model()) {
+		g.content = nil // A failure may leave some of the additions.
+	}
 	for prefix, ttl := range next {
 		if err := g.addSubnet(prefix, ttl); err != nil {
 			return err
@@ -400,7 +451,7 @@ func (g *RuleSet) addMissing() error {
 }
 
 func (g *RuleSet) published(next map[netip.Prefix]netfilterTools.IPSetTimeout, extra bool) {
-	g.content, g.extra = g.Model(), extra
+	g.content, g.lacking, g.extra = g.Model(), false, extra
 	g.permanent = make(map[netip.Prefix]bool)
 	for prefix, ttl := range next {
 		if ttl == nil && prefix.IsSingleIP() {
@@ -506,6 +557,9 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 			if err := g.addMissing(); err != nil {
 				errs = append(errs, err)
 			}
+			if !used && (g.extra || !g.filled(model)) {
+				iface = netfilterTools.Blackhole // It may have addresses of another VPN.
+			}
 		}
 	}
 	// Even if something has failed: a later commit makes use of the link, and a VPN
@@ -577,20 +631,15 @@ func (g *RuleSet) finish(direct, restoring bool) (err error) {
 func (g *RuleSet) beginEdit() {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	if g.before == nil {
-		g.before = g.Model()
-	}
+	g.edited = true
 }
 
 func (g *RuleSet) endEdit() {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	g.before = nil
+	g.edited = false
+	g.releaseFormer()
 	for _, r := range []*setRoute{&g.setRoute, &g.stale} {
-		for _, former := range r.former {
-			r.ipset.Discard(former)
-		}
-		r.former = nil
 		if r.ipset != nil && !r.ipsetToLink.Enabled() && (r == &g.stale || !g.ConfiguredEnabled()) {
 			_ = r.remove() // Nothing refers to it any more.
 		}
@@ -623,7 +672,7 @@ func (g *RuleSet) holdLocked(direct bool) (held bool, err error) {
 			continue
 		}
 		own := r == &g.setRoute && model.Enable
-		if own && !r.extra && r.has(model) && link.Interface() == model.Interface {
+		if own && !r.extra && r.filled(model) && link.Interface() == model.Interface {
 			continue
 		}
 		if link.Linked() {
@@ -664,7 +713,15 @@ func (g *RuleSet) suspend(err error, now time.Time) error {
 		state.delay, state.next = previous.delay, previous.next
 		g.restoreState.Store(&state)
 	}
+	g.releaseFormer()
 	return err
+}
+
+func (g *RuleSet) restored() {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	g.restoreState.Store(nil)
+	g.releaseFormer()
 }
 
 func (g *RuleSet) refreshRoutes(iface netlink.Link, snapshot *netfilterTools.RouteSnapshot) error {

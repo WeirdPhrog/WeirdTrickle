@@ -292,7 +292,7 @@ func (a *App) restore(changes []ruleSetChange, order []*RuleSet, subscription, r
 	for _, c := range changes {
 		err := errors.Join(uncommitted, failed[c.set])
 		if err == nil {
-			c.set.restoreState.Store(nil)
+			c.set.restored()
 			continue
 		}
 		err = c.set.suspend(err, now)

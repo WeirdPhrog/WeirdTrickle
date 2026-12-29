@@ -357,13 +357,14 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 		}
 	}
 	if rejected == nil {
-		if rejected = a.checkRouting(ip); rejected != nil {
-			// Something has happened in between. If another answer has brought the
-			// address to a blackhole, it did not find it in the sets above.
-			for _, group := range groups {
-				if group.lacks(addr) {
-					a.holdBehindAddress(group, addr)
-				}
+		rejected = a.checkRouting(ip)
+	}
+	if rejected != nil {
+		// A blackhole may lack the address since a moment ago: its edit has failed,
+		// or another answer did not find the address in the sets above.
+		for _, group := range groups {
+			if group.lacks(addr) {
+				a.holdBehindAddress(group, addr)
 			}
 		}
 	}
@@ -382,9 +383,24 @@ func (g *RuleSet) learn(names []string, addr netip.Addr, ttl uint32) bool {
 	if state == nil || !g.model.Load().domains.Matches(names) {
 		return false
 	}
+	return !g.expect(state, addr, ttl)
+}
+
+// expect notes that a set that waits for recovery should have an address for some
+// time. It reports whether the set routes the address for that long. Otherwise the
+// next attempt to restore the set must not take it for complete. Caller holds
+// g.locker.
+func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, ttl uint32) bool {
 	prefix := netip.PrefixFrom(addr, addr.BitLen())
 	g.wanted(state).add(prefix, time.Now().Add(time.Duration(ttl)*time.Second))
-	return !g.routes(addr) || g.addSubnet(prefix, &ttl) != nil // Keep it for longer.
+	if g.ipset == nil {
+		return false
+	}
+	if found, err := g.ipset.Contains(addr); !found || err != nil || g.addSubnet(prefix, &ttl) != nil {
+		g.lacking = true
+		return false
+	}
+	return g.linked() && !g.app.routingOrderPending.Load()
 }
 
 // lacks reports whether a set that waits for recovery does not route an address
@@ -416,16 +432,22 @@ func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, er
 		return false, nil
 	}
 	if g.model.Load().domains.Matches(names) {
-		// Until a failed edit is undone, the firewall may lack some of the rules,
-		// even if the set is linked.
-		if g.restoreState.Load() != nil || !g.linked() {
-			return true, fmt.Errorf("routing is not ready")
-		}
 		addr, ok := netip.AddrFromSlice(ip)
 		if !ok {
 			return true, fmt.Errorf("invalid address %s", ip)
 		}
-		return true, g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), &ttl)
+		// Until a failed edit is undone, the firewall may lack some of the rules,
+		// even if the set is linked.
+		if state := g.restoreState.Load(); state != nil {
+			g.expect(state, addr, ttl)
+			return true, fmt.Errorf("routing is not ready")
+		}
+		if !g.linked() {
+			return true, fmt.Errorf("routing is not ready")
+		}
+		err := g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), &ttl)
+		g.lacking = g.lacking || err != nil
+		return true, err
 	}
 	return false, nil
 }

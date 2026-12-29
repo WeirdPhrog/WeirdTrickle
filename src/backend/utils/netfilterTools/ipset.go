@@ -38,8 +38,9 @@ type IPSet struct {
 }
 
 // spareNames tell the sets that Replace prepares from those in use. An edit
-// replaces a set twice at most, and both former contents may have to be kept.
-const spareNames = "tuv"
+// replaces a set twice at most, and both former contents may have to be kept,
+// also those of an earlier edit that could not be undone.
+const spareNames = "tuvwx"
 
 // FormerIPSet is an earlier content of a set. The kernel has it under a spare
 // name until it is recalled or discarded.
@@ -189,10 +190,11 @@ func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	if !r.enabled.Load() {
 		return nil, nil
 	}
-	return r.list(func(f ipsetFamily) string { return f.suffix })
+	return r.list(func(f ipsetFamily) string { return f.suffix }, r.deadlines)
 }
 
-func (r *IPSet) list(suffix func(ipsetFamily) string) (map[netip.Prefix]IPSetTimeout, error) {
+// list rounds known timeouts up. The kernel rounds them down.
+func (r *IPSet) list(suffix func(ipsetFamily) string, deadlines map[netip.Prefix]time.Time) (map[netip.Prefix]IPSetTimeout, error) {
 	addresses := make(map[netip.Prefix]IPSetTimeout)
 	for _, family := range r.families {
 		list, err := ipsetList(r.ipsetName + suffix(family))
@@ -209,11 +211,14 @@ func (r *IPSet) list(suffix func(ipsetFamily) string) (map[netip.Prefix]IPSetTim
 				bits = addr.BitLen() // CIDR 0 has always denoted a host entry.
 			}
 			prefix := netip.PrefixFrom(addr, bits)
-			if entry.Timeout != nil && *entry.Timeout == 0 {
-				addresses[prefix] = nil
-			} else {
-				addresses[prefix] = entry.Timeout
+			timeout := entry.Timeout
+			if timeout != nil && *timeout == 0 {
+				timeout = nil
+			} else if deadline, found := deadlines[prefix]; found && timeout != nil {
+				left := time.Until(deadline) + time.Second - 1
+				timeout = new(uint32(max(left/time.Second, 1)))
 			}
+			addresses[prefix] = timeout
 		}
 	}
 
@@ -345,7 +350,7 @@ func (r *IPSet) swap(spare int, families []ipsetFamily) (undone bool, err error)
 func (r *IPSet) ListFormer(former *FormerIPSet) (map[netip.Prefix]IPSetTimeout, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	return r.list(func(f ipsetFamily) string { return f.spare(former.spare) })
+	return r.list(func(f ipsetFamily) string { return f.spare(former.spare) }, former.deadlines)
 }
 
 // AddFormer adds an entry to a former content.

@@ -23,7 +23,7 @@ type routingGap struct {
 	missing addresses
 }
 
-type addresses = map[netip.Prefix]netfilterTools.IPSetTimeout
+type addresses map[netip.Prefix]netfilterTools.IPSetTimeout
 
 // waiting is the error of a set that depends on the gap.
 func (gap routingGap) waiting(g *RuleSet) error {
@@ -35,17 +35,23 @@ func (gap routingGap) waiting(g *RuleSet) error {
 		g.IDValue(), gap.set.DisplayName(), gap.set.IDValue(), cause)
 }
 
-// lasts reports whether an entry stays at least as long as another one, up to
-// the rounding of their timeouts. Without a timeout it stays forever.
-func lasts(timeout, other netfilterTools.IPSetTimeout) bool {
-	const rounding = 2
-	return timeout == nil || other != nil && uint64(*timeout)+rounding >= uint64(*other)
+// Timeouts are rounded up to seconds: when an address gets into an ipset, when a
+// larger content takes it over and when the ipset is listed. The ipset therefore
+// keeps it a little longer than the DNS cache does, but never shorter: nothing has
+// to be tolerated if the ipset is listed before the wanted addresses are.
+const rounding = 3
+
+// keeps reports whether an address stays for at least the given time, up to
+// tolerance seconds less. Without a timeout it stays forever.
+func (a addresses) keeps(p netip.Prefix, wanted netfilterTools.IPSetTimeout, tolerance uint64) bool {
+	timeout, found := a[p]
+	return found && (timeout == nil || wanted != nil && uint64(*timeout)+tolerance >= uint64(*wanted))
 }
 
 // includes reports whether all has every entry of some, for as long.
-func includes(all, some addresses) bool {
+func includes(all, some addresses, tolerance uint64) bool {
 	for p, timeout := range some {
-		if present, found := all[p]; !found || !lasts(present, timeout) {
+		if !all.keeps(p, timeout, tolerance) {
 			return false
 		}
 	}
@@ -79,15 +85,12 @@ func (g *RuleSet) missing(committed bool) addresses {
 	if active && g.has(g.Model()) {
 		return nil
 	}
-	missing := g.entries(g.model.Load())
+	var present addresses
 	if active {
-		if present, err := g.ipset.List(); err == nil {
-			maps.DeleteFunc(missing, func(p netip.Prefix, wanted netfilterTools.IPSetTimeout) bool {
-				timeout, found := present[p]
-				return found && lasts(timeout, wanted)
-			})
-		}
+		present, _ = g.ipset.List()
 	}
+	missing := g.entries(g.model.Load())
+	maps.DeleteFunc(missing, func(p netip.Prefix, wanted netfilterTools.IPSetTimeout) bool { return present.keeps(p, wanted, 0) })
 	return missing
 }
 
@@ -125,11 +128,9 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, changes []ruleSetChange, ord
 	if c.model.Enable {
 		wanted = c.set.entries(newRuleSetModel(c.model))
 	}
-	for p, timeout := range wanted {
-		if lasts(timeout, lost[p]) {
-			delete(lost, p)
-		}
-	}
+	maps.DeleteFunc(lost, func(p netip.Prefix, present netfilterTools.IPSetTimeout) bool {
+		return wanted.keeps(p, present, rounding)
+	})
 	for _, gap := range gaps {
 		if gap.set == c.set {
 			continue
@@ -314,7 +315,6 @@ func (a *App) suspendBlackhole(g *RuleSet, addr netip.Addr, refused error) {
 	defer a.stateMu.Unlock()
 	g.locker.Lock()
 	if healthy() {
-		g.content = nil
 		g.recordRestoreFailure(refused, time.Now())
 	}
 	g.locker.Unlock()

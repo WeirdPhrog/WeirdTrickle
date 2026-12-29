@@ -793,8 +793,10 @@ func subnetGroup(id byte, iface string, addrs ...string) *models.Group {
 // prepares reports whether an ipset operation adds an address to a new content of
 // a group's set, before that is published.
 func prepares(g *models.Group, name string, added net.IP) bool {
-	return added != nil && strings.Contains(name, g.ID.String()) && regexp.MustCompile("_[tuv]4$").MatchString(name)
+	return added != nil && strings.Contains(name, g.ID.String()) && isSpare(name)
 }
+
+func isSpare(set string) bool { return regexp.MustCompile("_[t-x][46]$").MatchString(set) }
 
 // A set that keeps addresses of a rejected edit must not route them, whatever
 // the other sets do with them: neither through its VPN nor past all of them.
@@ -1380,7 +1382,7 @@ func TestRealRuleSetSyncDNSOfLackingGroup(t *testing.T) {
 	if err := a.routeDNSAddress([]string{"held.example"}, known, 1000); err == nil {
 		t.Fatal("an address without a route has passed")
 	}
-	if present, err := a.userRuleSets[0].contents(); err != nil || !lasts(present[held], new(uint32(1000))) {
+	if present, err := a.userRuleSets[0].contents(); err != nil || !present.keeps(held, new(uint32(1000)), 0) {
 		t.Fatalf("a DNS answer did not extend the time of an address that has to be held: %v %v", present, err)
 	}
 	if err := errors.Join(ask(other, free), ask(shared, free)); err != nil {
