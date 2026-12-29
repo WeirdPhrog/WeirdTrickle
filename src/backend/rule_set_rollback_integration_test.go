@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -889,6 +890,295 @@ func TestRealRuleSetSyncGroupWaitsForLaterOne(t *testing.T) {
 		t.Fatalf("the address goes to %s after the recovery", route)
 	}
 	if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While a group cannot get its addresses back, an edit of another one must not
+// send them to WAN or to a wrong VPN: neither by taking them away from where they
+// are held nor by releasing them.
+func TestRealRuleSetSyncEditsAroundMissingAddresses(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	const addr, other = "198.51.100.1", "198.51.100.9"
+	low, high := subnetGroup(1, "mt-vpn2", addr, "198.51.100.2"), subnetGroup(2, "mt-vpn1", addr)
+	exempt := subnetGroup(2, netfilterTools.Direct, addr)
+	third := subnetGroup(3, netfilterTools.Direct, "198.51.100.3")
+	edited := func(g *models.Group, edit func(*models.Group)) *models.Group {
+		next := *g
+		next.Rules = slices.Clone(g.Rules)
+		edit(&next)
+		return &next
+	}
+	disable := func(g *models.Group) { g.Enable = false }
+	rename := func(g *models.Group) { g.Name = "renamed" }
+	for _, test := range []struct {
+		name     string
+		groups   []*models.Group
+		rejected bool
+		want     string // the route of the address after the edit
+	}{
+		{"nothing", []*models.Group{low, high, third}, false, "nowhere"},
+		{"rename", []*models.Group{edited(low, rename), high, third}, true, "nowhere"},
+		{"add a rule", []*models.Group{subnetGroup(1, "mt-vpn2", addr, "198.51.100.2", other), high, third}, true, "nowhere"},
+		{"remove", []*models.Group{high, third}, true, "nowhere"},
+		{"disable", []*models.Group{edited(low, disable), high, third}, true, "nowhere"},
+		{"remove the common rule", []*models.Group{edited(low, func(g *models.Group) { g.Rules = g.Rules[1:] }), high, third}, true, "nowhere"},
+		{"change the interface", []*models.Group{edited(low, func(g *models.Group) { g.Interface = "mt-vpn3" }), high, third}, true, "nowhere"},
+		{"add before", []*models.Group{low, subnetGroup(4, "mt-vpn2", addr), high, third}, true, "nowhere"},
+		// These say who decides about the address instead, or do not touch it.
+		{"add after", []*models.Group{low, high, subnetGroup(4, "mt-vpn2", addr), third}, false, "mt-vpn2"},
+		{"no VPN", []*models.Group{edited(low, func(g *models.Group) { g.Interface = netfilterTools.Direct }), high, third}, false, "wan"},
+		{"swap", []*models.Group{high, low, third}, false, "mt-vpn2"},
+		{"remove the other", []*models.Group{low, third}, false, "mt-vpn2"},
+		{"remove both", []*models.Group{third}, false, "wan"},
+		{"block", []*models.Group{edited(low, func(g *models.Group) { g.Interface = netfilterTools.Blackhole }), high, third}, false, "nowhere"},
+		{"unrelated", []*models.Group{low, subnetGroup(4, "mt-vpn1", other), high}, false, "nowhere"},
+		// Without VPN the address may go to WAN, but still not to the VPN of the other group.
+		{"rename beside no VPN", []*models.Group{edited(low, rename), exempt, third}, true, "nowhere"},
+		{"remove beside no VPN", []*models.Group{exempt, third}, false, "wan"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			netfilterTools.FakeIPSetErrors(nil)
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+			before := []*models.Group{low, high, third}
+			if slices.Contains(test.groups, exempt) {
+				before[1] = exempt
+			}
+			if err := a.ReplaceGroups(before); err != nil {
+				t.Fatal(err)
+			}
+			// Both groups are gone when the third one cannot drop its old
+			// address, and the second one cannot be filled again.
+			added := 0
+			netfilterTools.FakeIPSetErrors(func(set string, _ net.IP) error {
+				last := strings.HasSuffix(set, "_d_t4") && strings.Contains(set, third.ID.String())
+				if last {
+					added++
+				}
+				if last && added == 3 || added >= 3 && strings.Contains(set, high.ID.String()) {
+					return errors.New("injected failure")
+				}
+				return nil
+			})
+			if a.ReplaceGroups([]*models.Group{subnetGroup(3, netfilterTools.Direct, "198.51.100.4")}) == nil || added < 3 {
+				t.Fatal("test setup: the edit did not fail")
+			}
+			if route := firewalls[0].route(t, addr); route != "nowhere" {
+				t.Fatalf("test setup: the address goes to %s", route)
+			}
+			err := a.ReplaceGroups(test.groups)
+			if route := firewalls[0].route(t, addr); route != test.want || (err != nil) != test.rejected {
+				t.Fatalf("the address goes to %s, want %s; rejected: %t, want %t: %v", route, test.want, err != nil, test.rejected, err)
+			}
+			netfilterTools.FakeIPSetErrors(nil)
+			if err := errors.Join(a.ReplaceGroups(test.groups), checkLeftovers(a)); err != nil || len(a.RoutingStatus()) != 0 {
+				t.Fatalf("the edit does not work after the recovery: %v %+v", err, a.RoutingStatus())
+			}
+			if route, want := firewalls[0].route(t, addr), wantedRoute(test.groups, addr); route != want && (route != "nowhere" || want != "blackhole") {
+				t.Fatalf("the address goes to %s after the recovery, want %s", route, want)
+			}
+			if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A group may have its addresses back, but not its rules in the kernel yet.
+func TestRealRuleSetSyncEditsWithoutFirewall(t *testing.T) {
+	addVPNs(t)
+	const addr = "198.51.100.1"
+	low, high, last := subnetGroup(1, "mt-vpn2", addr), subnetGroup(2, "mt-vpn1", addr), subnetGroup(3, "mt-vpn1", "198.51.100.3")
+	broken := false
+	a, firewalls := newStrictApp(t, func() (bool, bool) { return broken, false })
+	if err := a.ReplaceGroups([]*models.Group{low, high, last}); err != nil {
+		t.Fatal(err)
+	}
+	g := a.userRuleSets[0]
+	g.forget()
+	if err := g.suspend(errors.New("injected failure"), time.Now()); err == nil || firewalls[0].route(t, addr) != "mt-vpn1" {
+		t.Fatal("test setup: the first group is not suspended")
+	}
+	// The firewall stops working after the removal of the second group.
+	for _, f := range firewalls {
+		f.fail = func() (bool, bool) {
+			broken = broken || !slices.ContainsFunc(f.GetRules("mangle", "RB_GROUPS"), func(rule []string) bool {
+				return strings.Contains(strings.Join(rule, " "), high.ID.String())
+			})
+			return broken, false
+		}
+	}
+	if a.ReplaceGroups([]*models.Group{low}) == nil || !broken {
+		t.Fatal("test setup: the edit did not fail")
+	}
+	renamed := *low
+	renamed.Name = "renamed"
+	for _, groups := range [][]*models.Group{{low, high, last}, {&renamed, high, last}, {high, last}} {
+		err := a.ReplaceGroups(groups)
+		if route := firewalls[0].route(t, addr); route != "nowhere" || err == nil {
+			t.Fatalf("the address goes to %s, want nowhere: %v", route, err)
+		}
+	}
+	for _, f := range firewalls {
+		f.fail = func() (bool, bool) { return false, false }
+	}
+	if err := errors.Join(a.ReplaceGroups([]*models.Group{&renamed, high, last}), checkLeftovers(a)); err != nil || len(a.RoutingStatus()) != 0 {
+		t.Fatalf("the edit does not work after the recovery: %v %+v", err, a.RoutingStatus())
+	}
+	if route := firewalls[0].route(t, addr); route != "mt-vpn1" {
+		t.Fatalf("the address goes to %s after the recovery", route)
+	}
+	if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A subscription and a group may have the same address, so one of them must not
+// release or lose it as long as the other one lacks it.
+func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	const addr = "198.51.100.1"
+	injected := errors.New("injected failure")
+	set := func(a *App, subscriptions bool, sets ...*models.Group) error {
+		if !subscriptions {
+			return a.ReplaceGroups(sets)
+		}
+		var list []*models.Subscription
+		for _, g := range sets {
+			sub := &models.Subscription{ID: g.ID, Interface: g.Interface, Enable: g.Enable}
+			for _, rule := range g.Rules {
+				sub.Rules = append(sub.Rules, &models.SubscriptionRule{ID: rule.ID, Type: rule.Type, Rule: rule.Rule, Enable: rule.Enable})
+			}
+			list = append(list, sub)
+		}
+		return a.ReplaceSubscriptions(list)
+	}
+	for _, test := range []struct {
+		name          string
+		subscriptions bool // which of the lists has the set that lacks the address
+		addrs         []string
+	}{
+		{"subscription must not release it", false, []string{addr, "198.51.100.2"}},
+		{"group must not lose it", true, []string{"198.51.100.2"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			netfilterTools.FakeIPSetErrors(nil)
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+			check := func(want string, waiting int, err error) {
+				t.Helper()
+				if route := firewalls[0].route(t, addr); route != want || len(a.RoutingStatus()) != waiting || err != nil {
+					t.Fatalf("the address goes to %s, want %s: %v %+v", route, want, err, a.RoutingStatus())
+				}
+			}
+			lacking, other := subnetGroup(1, "mt-vpn1", addr), subnetGroup(2, "mt-vpn1", "198.51.100.3", "198.51.100.4")
+			holding := subnetGroup(5, "mt-vpn2", test.addrs...)
+			check("mt-vpn1", 0, errors.Join(set(a, test.subscriptions, lacking, other), set(a, !test.subscriptions, holding)))
+			// One set holds its traffic and has the address, needed or not.
+			g := a.userRuleSets[0]
+			if !test.subscriptions {
+				g = a.subscriptionRuleSets[0]
+			}
+			g.forget()
+			if err := g.addSubnet(netip.MustParsePrefix(addr+"/32"), nil); err != nil {
+				t.Fatal(err)
+			}
+			_ = g.suspend(injected, time.Now())
+			a.routingRestoresPending.Store(true)
+			// The other one loses it in an edit that fails afterwards.
+			added := 0
+			netfilterTools.FakeIPSetErrors(func(name string, _ net.IP) error {
+				last := strings.HasSuffix(name, other.ID.String()+"_t4")
+				if last {
+					added++
+				}
+				if last && added == 3 || added >= 3 && strings.Contains(name, lacking.ID.String()) {
+					return injected
+				}
+				return nil
+			})
+			if set(a, test.subscriptions, subnetGroup(2, "mt-vpn1", "198.51.100.3")) == nil || added < 3 {
+				t.Fatal("test setup: the edit did not fail")
+			}
+			check("nowhere", 2, nil)
+			if a.retryRoutingRestores(time.Now().Add(time.Hour)) == nil {
+				t.Fatal("test setup: the retry did not fail")
+			}
+			check("nowhere", 2, nil)
+			renamed := *holding
+			renamed.Interface = "mt-vpn1"
+			for _, next := range [][]*models.Group{nil, {&renamed}} {
+				if set(a, !test.subscriptions, next...) == nil {
+					t.Fatal("an edit of the set that holds the address was not rejected")
+				}
+				check("nowhere", 2, nil)
+			}
+			// One retry is enough for both, whichever has to be first.
+			netfilterTools.FakeIPSetErrors(nil)
+			check("mt-vpn1", 0, a.retryRoutingRestores(time.Now().Add(24*time.Hour)))
+			if err := errors.Join(set(a, true), set(a, false), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A failed reload returns the subscriptions to their settings, but one of them may
+// have to hold an address until the group that lost it has it back.
+func TestRealRuleSetSyncReloadReturnsSubscriptions(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	const addr = "198.51.100.1"
+	a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+	a.ready.Store(true)
+	group, other := subnetGroup(1, "mt-vpn1", addr), subnetGroup(2, "mt-vpn1", "198.51.100.3", "198.51.100.4")
+	sub := &models.Subscription{ID: intID.ID{5}, Interface: "mt-vpn2", Enable: true, Rules: []*models.SubscriptionRule{
+		{ID: intID.ID{6}, Type: models.RuleTypeSubnet, Rule: "198.51.100.2/32", Enable: true},
+	}}
+	if err := errors.Join(a.ReplaceGroups([]*models.Group{group, other}), a.AddSubscription(sub)); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(filename, []byte(`configVersion: 0.7.0
+subscriptions:
+  - {id: '05000000', interface: mt-vpn2, enable: true, rules: [{id: '06000000', type: subnet, rule: 198.51.100.1/32, enable: true}]}
+groups:
+  - {id: '02000000', interface: mt-vpn1, enable: true, rules: [{id: '02000000', type: subnet, rule: 198.51.100.3/32, enable: true}]}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The first group is gone when the other one cannot drop its old address.
+	added := 0
+	netfilterTools.FakeIPSetErrors(func(name string, _ net.IP) error {
+		last := strings.HasSuffix(name, "_"+other.ID.String()+"_t4")
+		if last {
+			added++
+		}
+		if last && added == 3 || added >= 3 && strings.Contains(name, "_"+group.ID.String()+"_") {
+			return errors.New("injected failure")
+		}
+		return nil
+	})
+	if a.loadConfig(filename) == nil || added < 3 {
+		t.Fatal("test setup: the reload did not fail")
+	}
+	if route := firewalls[0].route(t, addr); route != "nowhere" || len(a.RoutingStatus()) != 2 {
+		t.Fatalf("the address goes to %s, want nowhere: %+v", route, a.RoutingStatus())
+	}
+	if rules := a.subscriptionRuleSets[0].RuleModels(); a.subscriptions[0] != sub || len(rules) != 1 || rules[0].Rule != sub.Rules[0].Rule {
+		t.Fatalf("the subscription did not get its settings back: %+v", rules)
+	}
+	netfilterTools.FakeIPSetErrors(nil)
+	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 {
+		t.Fatalf("not everything was restored: %v %+v", err, a.RoutingStatus())
+	}
+	for addr, want := range map[string]string{addr: "mt-vpn1", "198.51.100.2": "mt-vpn2", "198.51.100.4": "mt-vpn1"} {
+		if route := firewalls[0].route(t, addr); route != want {
+			t.Fatalf("%s goes to %s after the recovery, want %s", addr, route, want)
+		}
+	}
+	if err := errors.Join(a.loadConfig(filename), a.ReplaceGroups(nil), a.ReplaceSubscriptions(nil), checkLeftovers(a)); err != nil {
 		t.Fatal(err)
 	}
 }

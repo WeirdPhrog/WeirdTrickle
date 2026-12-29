@@ -85,6 +85,10 @@ type ruleSetModel struct {
 	domains models.DomainIndex
 }
 
+func newRuleSetModel(group *models.Group) *ruleSetModel {
+	return &ruleSetModel{group: group, domains: models.IndexDomains(group)}
+}
+
 func (g *RuleSet) Enabled() bool {
 	return g.enabled.Load()
 }
@@ -108,7 +112,7 @@ func (g *RuleSet) storeModel(group *models.Group) {
 	if g.has(group) {
 		g.content = group // Do not keep a second copy of equal rules.
 	}
-	g.model.Store(&ruleSetModel{group: group, domains: models.IndexDomains(group)})
+	g.model.Store(newRuleSetModel(group))
 }
 
 func (g *RuleSet) IDValue() intID.ID          { return g.Model().ID }
@@ -227,10 +231,9 @@ func (g *RuleSet) Disable() error {
 	return g.disable()
 }
 
-// entries returns what the rules ask for: their subnets and the known addresses
-// of their domains.
-func (g *RuleSet) entries() map[netip.Prefix]netfilterTools.IPSetTimeout {
-	model := g.model.Load()
+// entries returns what the rules of a model ask for: their subnets and the known
+// addresses of their domains.
+func (g *RuleSet) entries(model *ruleSetModel) addresses {
 	rules, domains := model.group.Rules, model.domains
 	now := time.Now()
 	next := make(map[netip.Prefix]netfilterTools.IPSetTimeout)
@@ -275,7 +278,7 @@ func (g *RuleSet) entries() map[netip.Prefix]netfilterTools.IPSetTimeout {
 // sync fills the ipset with what the rules ask for, and with keepOld also with
 // everything that it already has.
 func (g *RuleSet) sync(keepOld bool) error {
-	next := g.entries()
+	next := g.entries(g.model.Load())
 	if keepOld {
 		old, err := g.ipset.List()
 		if err != nil {
@@ -296,7 +299,7 @@ func (g *RuleSet) sync(keepOld bool) error {
 // addMissing completes a set that cannot be replaced now. The next replacement
 // removes the other addresses.
 func (g *RuleSet) addMissing() error {
-	next := g.entries()
+	next := g.entries(g.model.Load())
 	g.content = nil // A failure may leave some of the additions.
 	for prefix, ttl := range next {
 		if err := g.addSubnet(prefix, ttl); err != nil {
@@ -418,17 +421,9 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 	return errors.Join(errs...)
 }
 
-// prepared reports whether the set has everything that its model needs. A VPN
-// set may still hold its traffic.
-func (g *RuleSet) prepared() bool {
-	g.locker.Lock()
-	defer g.locker.Unlock()
-	return g.linked() && g.has(g.Model()) && (!g.ipsetToLink.Direct() || g.ipsetToLink.Interface() == netfilterTools.Direct)
-}
-
 // mustWait reports whether finish would take addresses from VPN routes of the
-// set, or the set is not even prepared. If it is exposed, because a set after it
-// lacks addresses, finish must not release its traffic either.
+// set, or the set is not even prepared. If it has addresses that another set
+// lacks, finish must not release its traffic either.
 func (g *RuleSet) mustWait(exposed bool) bool {
 	g.locker.Lock()
 	defer g.locker.Unlock()

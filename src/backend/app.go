@@ -223,9 +223,9 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 func (a *App) setSubscriptionsLocked(next []*models.Subscription) (string, error) {
 	previous := a.subscriptions
 	a.subscriptions = next
-	if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
+	if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 		a.subscriptions = previous
-		if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
+		if rollbackErr := a.syncSubscriptionRuleSetsLocked(true); rollbackErr != nil {
 			return "", errors.Join(err, fmt.Errorf("failed to rollback subscriptions: %w", rollbackErr))
 		}
 		return "", err

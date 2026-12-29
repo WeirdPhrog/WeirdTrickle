@@ -243,14 +243,14 @@ func (a *App) loadConfig(filename string) (err error) {
 	}
 	restoreSubscriptions := func(cause error) error {
 		a.subscriptions = previousSubscriptions
-		if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
+		if rollbackErr := a.syncSubscriptionRuleSetsLocked(true); rollbackErr != nil {
 			return errors.Join(cause, fmt.Errorf("failed to restore subscriptions after config reload: %w", rollbackErr))
 		}
 		return cause
 	}
 	// Prepare broad subscriptions before groups can be removed. Group priority
 	// remains enforced by the existing routing tiers during the transaction.
-	if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
+	if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 		return restoreSubscriptions(err)
 	}
 	if cfg.Groups != nil {
