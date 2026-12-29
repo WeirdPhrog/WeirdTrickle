@@ -128,7 +128,7 @@ func TestReplacedURLIsRefreshedAtNextTick(t *testing.T) {
 	if err := loaded.loadConfig(filename); err != nil {
 		t.Fatal(err)
 	}
-	if got := loaded.subscriptions[0]; got.URL != "https://new.test" || got.LastUpdate == 0 || a.subscriptionSavePending.Load() {
+	if got := loaded.subscriptions[0]; got.URL != "https://new.test" || got.LastUpdate == 0 || a.configSavePending.Load() {
 		t.Fatalf("saved subscription: %+v", got)
 	}
 }
@@ -234,10 +234,43 @@ func TestStoppedSyncIsNotAFailure(t *testing.T) {
 					t.Errorf("a cancelled update changed the subscription: %+v", sub)
 				}
 			}
-			if a.subscriptionSavePending.Load() || len(a.subscriptionRetries) != 0 {
-				t.Errorf("a cancelled update left work: save=%t, %v", a.subscriptionSavePending.Load(), a.subscriptionRetries)
+			if a.configSavePending.Load() || len(a.subscriptionRetries) != 0 {
+				t.Errorf("a cancelled update left work: save=%t, %v", a.configSavePending.Load(), a.subscriptionRetries)
 			}
 		})
+	}
+}
+
+func TestReloadDropsRetriesOnlyForDeletedOrReplacedFeeds(t *testing.T) {
+	list := func(urls ...string) (subs []*models.Subscription) {
+		for i, url := range urls {
+			if url != "" {
+				subs = append(subs, &models.Subscription{ID: intID.ID{byte(i + 1)}, URL: url})
+			}
+		}
+		return subs
+	}
+	a := &App{config: constant.DefaultAppConfig, subscriptions: list("https://one.test", "https://two.test", "https://three.test")}
+	for _, sub := range a.subscriptions {
+		a.subscriptionFailed(sub.ID, sub.URL, time.Now())
+	}
+	reload := func(subs []*models.Subscription) error {
+		filename := filepath.Join(t.TempDir(), "config.yaml")
+		if err := (&App{config: constant.DefaultAppConfig, subscriptions: subs}).saveConfig(filename); err != nil {
+			t.Fatal(err)
+		}
+		return a.loadConfig(filename)
+	}
+	// A refused configuration removes nothing.
+	invalid := []*models.Subscription{{ID: intID.ID{9}, Rules: []*models.SubscriptionRule{{Type: "unknown", Enable: true}}}}
+	if err := reload(invalid); err == nil || len(a.subscriptionRetries) != 3 {
+		t.Fatalf("a failed reload: %v, retries %v", err, a.subscriptionRetries)
+	}
+	if err := reload(list("", "https://two.test", "https://new.test")); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.subscriptionRetries) != 1 || a.subscriptionRetries[intID.ID{2}].url != "https://two.test" {
+		t.Fatalf("retries after the reload: %v", a.subscriptionRetries)
 	}
 }
 
@@ -319,8 +352,8 @@ func TestFailedFirstRefreshDoesNotSaveConfig(t *testing.T) {
 	if _, err := a.syncDueSubscriptionsTo(t.Context(), now, filename); err == nil {
 		t.Fatal("expected an apply failure")
 	}
-	if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) || a.subscriptionSavePending.Load() {
-		t.Fatalf("a rolled back update was saved: %v, pending=%t", err, a.subscriptionSavePending.Load())
+	if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) || a.configSavePending.Load() {
+		t.Fatalf("a rolled back update was saved: %v, pending=%t", err, a.configSavePending.Load())
 	}
 	// The next attempt succeeds and must be saved.
 	a.subscriptions = a.subscriptions[:1]

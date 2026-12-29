@@ -30,6 +30,10 @@ type Helper struct {
 
 	StartIdx uint32
 
+	// Starting lets a rule set start without a route to its interface. Set only
+	// before anything else can edit rule sets.
+	Starting bool
+
 	mu         sync.Mutex             // protects the fields below
 	directSets map[string]directState // ipset base names of enabled direct rule sets
 	guard      egressGuard

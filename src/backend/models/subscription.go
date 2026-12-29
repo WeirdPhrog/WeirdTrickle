@@ -19,5 +19,6 @@ type Subscription struct {
 	LastUpdate    uint32              `yaml:"last_update"`
 	LastCheck     uint32              `yaml:"-"`
 	RulesRevision string              `yaml:"-"` // last automatic change, scoped to this process
+	Generation    string              `yaml:"-"` // new after creation and every successful sync; a list requested before that is outdated
 	Rules         []*SubscriptionRule `yaml:"rules"`
 }

@@ -40,7 +40,7 @@ type App struct {
 	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
 	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
 	routingRestoresPending              atomic.Bool
-	subscriptionSavePending             atomic.Bool
+	configSavePending                   atomic.Bool // the file lacks changes that should be in it
 	stateMu                             sync.RWMutex
 	groupRevision, subscriptionRevision string // protected by stateMu
 	configFileMu                        sync.Mutex
@@ -191,8 +191,10 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 		}
 		live := current[s.ID]
 		if live == nil {
+			s.Generation = rand.Text()
 			continue
 		}
+		s.Generation = live.Generation
 		if s.URL == live.URL {
 			s.LastCheck = live.LastCheck
 		}
@@ -255,6 +257,7 @@ func (a *App) AddSubscriptionIfCurrent(subscription *models.Subscription, expect
 			return "", app.ErrSubscriptionConflict
 		}
 	}
+	subscription.Generation = rand.Text()
 	return a.setSubscriptionsLocked(append(slices.Clip(a.subscriptions), subscription))
 }
 

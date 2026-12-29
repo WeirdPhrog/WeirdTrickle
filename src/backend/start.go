@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"magitrickle/api"
@@ -139,6 +140,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 	}
 
+	// Nothing restarts the service after a failed start, so one group without a
+	// reachable gateway must not stop all others. Later edits report the error.
+	a.nfHelper.Starting = true
 	for _, group := range a.ruleSetSnapshot() {
 		if newCtx.Err() != nil {
 			return newCtx.Err()
@@ -147,6 +151,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
+	a.nfHelper.Starting = false
 	if err := newCtx.Err(); err != nil {
 		return err
 	}
@@ -171,8 +176,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 	a.firewallDirty.Store(true)
 	a.requestNetworkRepair()
 	a.ready.Store(true)
-	autoDone := make(chan struct{})
-	go func() { defer close(autoDone); a.StartSubscriptionAutoUpdate(newCtx) }()
+	var background sync.WaitGroup
+	background.Go(func() { a.StartSubscriptionAutoUpdate(newCtx) })
+	background.Go(func() { a.retryConfigSaves(newCtx) })
 	defer func() {
 		a.ready.Store(false)
 		cancel()
@@ -182,7 +188,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			_ = httpServer.Shutdown(shutdownCtx)
 		}
 		_ = unixServer.Shutdown(shutdownCtx)
-		<-autoDone
+		background.Wait()
 	}()
 
 	restoreTicker := time.NewTicker(time.Minute)
