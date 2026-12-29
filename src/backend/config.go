@@ -21,7 +21,6 @@ import (
 	"magitrickle/subscriptions"
 
 	"github.com/rs/zerolog/log"
-	"go.yaml.in/yaml/v2"
 )
 
 const cfgFolderLocation = constant.AppStateDir
@@ -62,11 +61,12 @@ func CheckConfig(filename string) error {
 }
 
 func readConfig(filename string, cfg *config.Config) error {
-	cfgFile, err := os.ReadFile(filename)
+	cfgFile, err := os.Open(filename)
 	if err != nil {
 		return fmt.Errorf("failed to read config file: %w", err)
 	}
-	if err := yaml.Unmarshal(cfgFile, cfg); err != nil {
+	defer cfgFile.Close()
+	if err := cfg.ReadYAML(cfgFile); err != nil {
 		return fmt.Errorf("failed to unmarshal config file: %w", err)
 	}
 
