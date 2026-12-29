@@ -325,6 +325,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	run("iptables", "-t", "mangle", "-A", "BUSY_DIRECT", "-m", "set", "--match-set", busy, "dst", "-j", "RETURN")
 	extended := *direct
 	extended.Rules = append(append([]*models.Rule(nil), direct.Rules...), &models.Rule{ID: intID.ID{29}, Type: models.RuleTypeSubnet, Rule: "203.0.113.2/32", Enable: true})
+	directSet.forget()
 	if err := a.UpdateGroup(&extended); err == nil {
 		t.Fatal("a blocked direct replacement unexpectedly succeeded")
 	}
@@ -366,7 +367,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertEgress("mtother")
 	// A bad replacement must preserve both old address families.
-	if err := g.ipset.Replace(map[netip.Prefix]netfilterTools.IPSetTimeout{
+	if _, err := g.ipset.Replace(map[netip.Prefix]netfilterTools.IPSetTimeout{
 		netip.MustParsePrefix("198.18.0.1/32"):         nil,
 		netip.PrefixFrom(netip.IPv6Unspecified(), 255): nil,
 	}); err == nil {
@@ -422,8 +423,9 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertEgress("mtother")
 	// A referenced temporary set makes replacement fail in the kernel while
-	// leaving the live sets intact. A failed rollback must retry, rather than
-	// release an unverified set or remain suspended after the fault clears.
+	// leaving the live sets intact, so the group keeps working. If their contents
+	// are uncertain, the rollback fails too. It must retry, rather than release an
+	// unverified set or remain suspended after the fault clears.
 	tmp4 := "up_" + g.RuntimeKey() + "_t4"
 	run("ipset", "create", tmp4, "hash:net", "family", "inet")
 	run("iptables", "-t", "mangle", "-N", "BUSY_SET")
@@ -431,8 +433,19 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	defer exec.Command("iptables", "-t", "mangle", "-X", "BUSY_SET").Run()
 	defer exec.Command("iptables", "-t", "mangle", "-F", "BUSY_SET").Run()
 	run("iptables", "-t", "mangle", "-A", "BUSY_SET", "-m", "set", "--match-set", tmp4, "dst", "-j", "RETURN")
-	if err := a.UpdateGroup(&combined); err == nil {
-		t.Fatal("a blocked replacement unexpectedly succeeded")
+	for _, uncertain := range []bool{false, true} {
+		if uncertain {
+			g.forget()
+		}
+		if err := a.UpdateGroup(&combined); err == nil {
+			t.Fatal("a blocked replacement unexpectedly succeeded")
+		}
+		if !uncertain {
+			if status := a.RoutingStatus(); len(status) != 0 {
+				t.Fatalf("an intact set was suspended: %+v", status)
+			}
+			assertEgress("mtother")
+		}
 	}
 	assertBlocked()
 	status := a.RoutingStatus()
@@ -460,7 +473,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertBlocked()
 	run("iptables", "-t", "mangle", "-F", "BUSY_SET")
-	check(a.retryRoutingRestores(time.Now().Add(time.Hour)))
+	check(a.retryRoutingRestores(time.Now().Add(2 * time.Hour)))
 	if len(a.RoutingStatus()) != 0 || a.routingRestoresPending.Load() {
 		t.Fatal("recovery left a stale suspended status")
 	}

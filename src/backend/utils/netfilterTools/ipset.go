@@ -213,17 +213,19 @@ func (r *IPSet) Flush() error {
 
 // Replace prepares all families before publishing any. An invalid entry or
 // a full set must leave the live routing set intact, not partially emptied.
-// A set that no rule refers to yet is filled directly.
-func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
+// The first result tells whether an error did so. A set that no rule refers to
+// yet is filled directly.
+func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) (intact bool, err error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 	if !r.enabled.Load() {
-		return fmt.Errorf("ipset is disabled")
+		return false, fmt.Errorf("ipset is disabled")
 	}
+	intact = true
 	counts := make(map[uint8]int, len(r.families))
 	for prefix := range entries {
 		if !prefix.IsValid() {
-			return fmt.Errorf("invalid routing prefix %s", prefix)
+			return intact, fmt.Errorf("invalid routing prefix %s", prefix)
 		}
 		if f := r.familyOf(prefix); f != nil {
 			counts[f.family]++
@@ -236,9 +238,11 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 		if r.linked.Load() || !r.destroyLive(name) {
 			name = r.ipsetName + f.tempSuffix
 			if err := r.nh.destroyIPSet(name); err != nil {
-				return err
+				return intact, err
 			}
 			defer r.nh.destroyIPSet(name)
+		} else {
+			intact = false
 		}
 		// maxelem is a limit, not an up-front allocation. Leave room for DNS
 		// hosts and allow subscriptions larger than ipset's 65536 default.
@@ -247,7 +251,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 			Timeout: &timeout, Family: f.family,
 			MaxElements: uint32(max(65536, count+count/4)),
 		}); err != nil {
-			return err
+			return intact, err
 		}
 		prepared[f.family] = name
 	}
@@ -261,7 +265,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 			ttl = zeroTimeout
 		}
 		if err := ipsetAdd(prepared[f.family], ipsetEntry(prefix, ttl)); err != nil {
-			return fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
+			return intact, fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
 		}
 	}
 	var published []ipsetFamily
@@ -270,11 +274,12 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 			continue
 		}
 		if err := netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix); err != nil {
-			errs := []error{err}
 			for _, f := range published {
-				errs = append(errs, netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix))
+				if undo := netlink.IpsetSwap(r.ipsetName+f.tempSuffix, r.ipsetName+f.suffix); undo != nil {
+					intact, err = false, errors.Join(err, undo)
+				}
 			}
-			return errors.Join(errs...)
+			return intact, err
 		}
 		published = append(published, f)
 	}
@@ -284,7 +289,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 			r.deadlines[prefix] = preparedAt.Add(time.Duration(*ttl) * time.Second)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // destroyLive makes room for a larger set as long as no rule refers to the

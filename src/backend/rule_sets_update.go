@@ -18,20 +18,30 @@ import (
 
 // Only failed rollbacks are retried. Healthy sets and routing choices are not
 // rebuilt, and a suspended route is released only after both families restore.
-// All sets that wait are tried together: one may still hold the addresses that
-// another one has to get back first.
+// All sets of a tier that wait are tried together: one may still hold the
+// addresses that another one has to get back first. The tiers do not depend on
+// each other.
 func (a *App) retryRoutingRestores(now time.Time) error {
 	if !a.routingRestoresPending.Load() {
 		return nil
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	for _, g := range append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...) {
-		if state := g.restoreState.Load(); state != nil && !now.Before(state.next) {
-			return a.restoreRuleSetsLocked(now, true)
+	var errs []error
+	for _, subscription := range []bool{false, true} {
+		sets := a.userRuleSets
+		if subscription {
+			sets = a.subscriptionRuleSets
+		}
+		if slices.ContainsFunc(slices.Concat(sets, a.droppedRuleSets), func(g *RuleSet) bool {
+			state := g.restoreState.Load()
+			return g.subscription == subscription && state != nil && !now.Before(state.next)
+		}) {
+			errs = append(errs, a.restorePending(sets, subscription, now, true))
 		}
 	}
-	return nil
+	a.updateRestoresPending()
+	return errors.Join(errs...)
 }
 
 // restoreSuspended does not wait for the next retry. A failure does not delay it.
@@ -175,8 +185,9 @@ func (c ruleSetChange) toDirect() bool { return c.model.Enable && isDirect(c.mod
 //
 // An edit stops at the first error. While it is undone, every set is restored as
 // far as possible, but nothing is taken from VPN sets before all sets have back
-// what the edit took and the firewall knows it. The result has the errors of each
-// set and that of the commit between the steps.
+// what the edit took and the firewall knows it. A VPN set that must keep other
+// addresses holds its traffic from then on, before the next one changes. The
+// result has the errors of each set and that of the commit between the steps.
 func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscription, reordered, restoring bool) (failed map[*RuleSet]error, uncommitted error) {
 	failed = make(map[*RuleSet]error)
 	run := func(c ruleSetChange, step func() error) {
@@ -188,8 +199,9 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 		}
 	}
 	keepOld := restoring || reordered || len(changes) > 1
+	exposed := make(map[*RuleSet]bool) // sets before one that could not be prepared
 	prepare := func(c ruleSetChange) {
-		run(c, func() error { return c.set.prepare(c.model, keepOld, reordered) })
+		run(c, func() error { return c.set.prepare(c.model, keepOld, reordered || exposed[c.set], restoring) })
 	}
 	if !reordered {
 		a.nfHelper.PlanRoutingOrder(tierKeys(order), subscription)
@@ -199,9 +211,12 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 			prepare(c)
 		}
 	}
+	incomplete := false
 	for _, c := range slices.Backward(changes) {
 		if !c.toDirect() {
+			exposed[c.set] = incomplete
 			prepare(c)
+			incomplete = incomplete || failed[c.set] != nil
 		}
 	}
 	if len(failed) != 0 && !restoring {
@@ -221,11 +236,16 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 	unprepared := failed // finish checks and repeats whatever has failed before.
 	failed = make(map[*RuleSet]error)
 	for _, c := range changes {
-		if !ready && (uncommitted != nil || c.set.holdsForOthers()) {
+		if !ready && (uncommitted != nil || c.set.mustWait(exposed[c.set])) {
 			failed[c.set] = errors.Join(unprepared[c.set], errWaiting)
-			continue
+		} else {
+			run(c, func() error { return c.set.finish(false, restoring) })
 		}
-		run(c, func() error { return c.set.finish(false, restoring) })
+		if restoring && failed[c.set] != nil {
+			held, err := c.set.hold(false)
+			failed[c.set] = errors.Join(failed[c.set], err)
+			ready = ready && held
+		}
 	}
 	for _, c := range changes {
 		run(c, func() error { return c.set.finish(true, restoring) })
@@ -250,7 +270,7 @@ func (a *App) restore(changes []ruleSetChange, order []*RuleSet, subscription, r
 			c.set.restoreState.Store(nil)
 			continue
 		}
-		err = c.set.suspend(err, now, backoff)
+		err = c.set.suspend(err, now)
 		errs = append(errs, fmt.Errorf("restore routing for %s: %w", c.set.RuntimeKey(), err))
 	}
 	err := errors.Join(errs...)

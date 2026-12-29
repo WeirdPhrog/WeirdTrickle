@@ -201,7 +201,7 @@ func (g *RuleSet) Enable() error {
 	if g.Enabled() {
 		return nil
 	}
-	err := g.prepare(g.Model(), false, false)
+	err := g.prepare(g.Model(), false, false, false)
 	if err != nil {
 		_ = g.Disable()
 	}
@@ -283,8 +283,10 @@ func (g *RuleSet) sync(keepOld bool) error {
 		}
 		retainSubnets(next, old)
 	}
-	g.content = nil // A failure may leave the families different.
-	if err := g.ipset.Replace(next); err != nil {
+	if intact, err := g.ipset.Replace(next); err != nil {
+		if !intact {
+			g.content = nil
+		}
 		return fmt.Errorf("failed to replace routing set: %w", err)
 	}
 	g.published(next, keepOld)
@@ -343,8 +345,9 @@ func retainSubnets(next, old map[netip.Prefix]netfilterTools.IPSetTimeout) {
 // that may still be in use, neither addresses nor a route of the other mode:
 // finish does that after all sets are prepared. Both work from any state that a
 // failed attempt has left. keepOld tells that other sets change too, block that
-// the traffic of a set with other rules must be held until finish.
-func (g *RuleSet) prepare(model *models.Group, keepOld, block bool) (err error) {
+// the traffic of a set with other rules must be held until finish. While an edit
+// is undone, a failure does not end the preparation.
+func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (err error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	defer func() { g.suspendAfter(err) }()
@@ -398,8 +401,8 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block bool) (err error) 
 	if !g.has(model) && (keepOld || !used) {
 		if err := g.sync(used); err != nil {
 			errs = append(errs, err)
-			if direct && !used {
-				return errors.Join(errs...)
+			if !restoring || direct && !used {
+				return errors.Join(errs...) // The set still has what it had.
 			}
 			if err := g.addMissing(); err != nil {
 				errs = append(errs, err)
@@ -423,13 +426,15 @@ func (g *RuleSet) prepared() bool {
 	return g.linked() && g.has(g.Model()) && (!g.ipsetToLink.Direct() || g.ipsetToLink.Interface() == netfilterTools.Direct)
 }
 
-// holdsForOthers reports whether finish would take addresses from VPN routes of
-// the set, or the set is not even prepared.
-func (g *RuleSet) holdsForOthers() bool {
+// mustWait reports whether finish would take addresses from VPN routes of the
+// set, or the set is not even prepared. If it is exposed, because a set after it
+// lacks addresses, finish must not release its traffic either.
+func (g *RuleSet) mustWait(exposed bool) bool {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	vpn := func(r *setRoute) bool { return r.ipset != nil && !r.ipsetToLink.Direct() }
-	return vpn(&g.stale) || vpn(&g.setRoute) && (!g.ConfiguredEnabled() || g.extra || !g.linked() || !g.has(g.Model()))
+	return vpn(&g.stale) || vpn(&g.setRoute) && (!g.ConfiguredEnabled() || g.extra || !g.linked() || !g.has(g.Model()) ||
+		exposed && g.ipsetToLink.Interface() != g.RouteInterface())
 }
 
 // finish takes away what the model does not need from the routes of one mode.
@@ -484,31 +489,62 @@ func (g *RuleSet) keepRouting(model *models.Group) {
 	g.storeModel(model)
 }
 
-// suspend records that the set could not be restored. Until it is, a VPN set
-// never uses another interface than its own, but it may have more addresses. A
-// direct set would exempt those from VPN, so it loses its exemption. The result
-// joins err with what has failed here.
-func (g *RuleSet) suspend(err error, now time.Time, backoff bool) error {
+// hold stops the routes of one mode from serving more than the model asks for
+// while the set cannot be restored: another set may have to route those
+// addresses. A VPN route becomes a blackhole. An exemption is withdrawn, so that
+// other sets decide. The first result tells whether nothing is served any more.
+func (g *RuleSet) hold(direct bool) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	if g.linked() {
-		unsafe := g.ipsetToLink.Interface() != g.RouteInterface()
-		if g.ipsetToLink.Direct() {
-			unsafe = g.extra || !g.has(g.Model())
+	return g.holdLocked(direct)
+}
+
+func (g *RuleSet) holdLocked(direct bool) (held bool, err error) {
+	model := g.Model()
+	held = true
+	for _, r := range []*setRoute{&g.setRoute, &g.stale} {
+		link := r.ipsetToLink
+		if link == nil || link.Direct() != direct || !link.Enabled() {
+			continue
 		}
-		if unsafe {
-			failure := g.ipsetToLink.SetInterface(netfilterTools.Blackhole)
-			if failure != nil && g.ipsetToLink.Direct() {
-				g.content = nil // The exemption stays, so nothing may match it.
-				failure = errors.Join(failure, g.ipset.Flush())
+		own := r == &g.setRoute && model.Enable
+		if own && !r.extra && r.has(model) && link.Interface() == model.Interface {
+			continue
+		}
+		if link.Linked() {
+			err = errors.Join(err, link.SetInterface(netfilterTools.Blackhole))
+			if link.Interface() == netfilterTools.Blackhole {
+				continue
+			}
+		}
+		// The rules stay, so nothing may match them. The addresses of a VPN set
+		// that is needed must not go to WAN instead.
+		if direct || !own && !link.Linked() {
+			r.content = nil
+			failure := r.ipset.Flush()
+			if failure == nil {
+				continue
 			}
 			err = errors.Join(err, failure)
 		}
+		held = false
 	}
-	err = errors.Join(err, g.stale.block())
+	return held, err
+}
+
+// suspend records that the set could not be restored, and holds what it must not
+// serve. An attempt before the time of the next retry does not delay it. The
+// result joins err with what has failed here.
+func (g *RuleSet) suspend(err error, now time.Time) error {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	for _, direct := range []bool{false, true} {
+		_, failure := g.holdLocked(direct)
+		err = errors.Join(err, failure)
+	}
 	previous := g.restoreState.Load()
 	g.recordRestoreFailure(err, now)
-	if !backoff && previous != nil && previous.delay != 0 {
+	if previous != nil && previous.delay != 0 && now.Before(previous.next) {
 		state := *g.restoreState.Load()
 		state.delay, state.next = previous.delay, previous.next
 		g.restoreState.Store(&state)
