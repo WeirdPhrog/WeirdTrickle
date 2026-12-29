@@ -1,5 +1,8 @@
 #!/bin/sh
 
+# opkg passes "remove" for a reinstallation too, but install.sh sets MAGITRICKLE_UPDATE.
+[ -z "${MAGITRICKLE_UPDATE:-}" ] || exit 0
+
 case "${1:-}" in
     remove|purge) rm -f /opt/etc/opkg/magitrickle-fork.conf ;;
 esac

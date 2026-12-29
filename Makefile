@@ -211,12 +211,11 @@ define _copy_files
 endef
 
 prepare_files: build
-	rm -rf "$(ROOT_DIR)"
+	rm -rf "$(ROOT_DIR)" "$(IPK_CONTROL_DIR)"
 	mkdir -p "$(BIN_DIR)"
 	cp "$(COMPILE_DIR)/magitrickled" "$(BIN_DIR)/magitrickled"
 	mkdir -p "$(USRSHARE_DIR)/magitrickle/skins/default"
 	cp -r ./src/frontend/dist/* "$(USRSHARE_DIR)/magitrickle/skins/default"
-	$(call _copy_files,./files/common)
 	$(if $(filter entware,$(PLATFORM)), $(call _copy_files,./files/entware))
 	$(if $(filter entware,$(PLATFORM)), $(if $(filter %_kn,$(TARGET)), $(call _copy_files,./files/entware_kn)))
 	$(if $(filter openwrt,$(PLATFORM)), $(call _copy_files,./files/openwrt))
@@ -256,19 +255,26 @@ package_ipk: prepare_files
 	echo 'Section: net' >> $(IPK_CONTROL_DIR)/control
 	echo 'Priority: optional' >> $(IPK_CONTROL_DIR)/control
 	echo 'Conflicts: mt-c' >> $(IPK_CONTROL_DIR)/control
+	# opkg ignores a full disk while unpacking. With the size in bytes, it refuses to start instead.
+	echo "Installed-Size: $$(du -sb "$(ROOT_DIR)" | cut -f1)" >> $(IPK_CONTROL_DIR)/control
 ifeq ($(PLATFORM),entware)
 	@DEPS="libc, iptables, ca-bundle"; \
 	if echo "$(TARGET)" | grep -q '_kn$$'; then \
 		DEPS="$$DEPS, socat"; \
 	fi; \
 	echo "Depends: $$DEPS" >> $(IPK_CONTROL_DIR)/control
+	sed -i "s/@TEMPLATE_SIZE@/$$(wc -c < "$(USRSHARE_DIR)/magitrickle/config.yaml")/" "$(IPK_CONTROL_DIR)/postinst"
 endif
 ifeq ($(PLATFORM),openwrt)
 	echo "Depends: libc, ca-bundle, iptables-nft, iptables-mod-conntrack-extra, kmod-ipt-nat, kmod-ipt-ipset, ip6tables-nft" >> $(IPK_CONTROL_DIR)/control
 endif
 
 	tar -C "$(IPK_CONTROL_DIR)" -czvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
-	tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 .
+	# opkg unpacks in this order. install.sh relies on the daemon being the last file.
+	{ \
+		find "$(ROOT_DIR)" ! -name magitrickled -printf './%P\n'; \
+		find "$(ROOT_DIR)" -name magitrickled -printf './%P\n'; \
+	} | tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 --no-recursion -T -
 	tar -C "$(IPK_DIR)" -czvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
 
 package_apk: prepare_files $(BUILD_KEY_APK_SEC)

@@ -1,8 +1,31 @@
 #!/bin/sh
 
+config=/opt/var/lib/magitrickle/config.yaml
+template=/opt/usr/share/magitrickle/config.yaml
+# preinst has made sure that this copy is a new one.
+saved=$config-opkg.backup
+if [ -e "$config" ]; then
+    if [ ! -s "$saved" ] || cmp -s "$saved" "$config"; then
+        rm -f "$saved"
+    else
+        # The service has saved newer settings since.
+        mv "$saved" "$config-opkg.old"
+    fi
+else
+    mkdir -p "${config%/*}" || exit 1
+    if [ -s "$saved" ]; then
+        mv "$saved" "$config" || exit 1
+    elif [ "$(wc -c < "$template")" = @TEMPLATE_SIZE@ ]; then
+        cp "$template" "$config.new" && mv "$config.new" "$config" || exit 1
+    else
+        # opkg does not notice a full disk. Makefile fills in the size.
+        echo "$template was not written completely; /opt may be full. Free some space and install the package again." >&2
+        exit 1
+    fi
+fi
+
 # The updater (including 2.5.3) restarts after restoring the user's config.
 [ -d /tmp/magitrickle-update.lock ] && exit 0
 
+# The last command: opkg must report it if the service does not start.
 /opt/etc/init.d/S99magitrickle restart
-
-exit 0

@@ -141,7 +141,7 @@ Runtime config is YAML; platform-specific default paths are in `constant/path_*.
 
 `constant.ConfigVersion` is the YAML schema version (`0.7.0`), separate from the release version. Keep compatibility with original `0.x` configs and calendar-version configs from early WeirdTrickle releases. Do not set `configVersion` to the number in `VERSION`.
 
-On Entware, settings are in `/opt/var/lib/magitrickle/config.yaml`. The installer backs up existing settings/state under `/opt/var/backups/magitrickle/` before replacing the package. Updates use `weirdtrickle-update`; `magitrickle-update` is a compatibility alias. Calendar releases require one invocation of the current installer to migrate to three-part versions.
+On Entware, settings are in `/opt/var/lib/magitrickle/config.yaml`. The package must not contain this file: opkg swaps packaged config files during an upgrade, which loses settings when interrupted. It ships a template in `usr/share/magitrickle/`, which `postinst` copies only if there are no settings yet. Packages up to 2.6.2 contained the file: `preinst` stops opkg from deleting it as obsolete, and `install.sh` and `postinst` handle the copy `config.yaml-opkg.backup`, which opkg makes of it. The installer backs up existing settings/state under `/opt/var/backups/magitrickle/` before replacing the package. Updates use `weirdtrickle-update`; `magitrickle-update` is a compatibility alias. Calendar releases require one invocation of the current installer to migrate to three-part versions.
 
 ## CI
 

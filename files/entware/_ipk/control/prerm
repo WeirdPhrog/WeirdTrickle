@@ -1,0 +1,14 @@
+#!/bin/sh
+
+# An update restarts the service itself. For a reinstallation, opkg passes
+# "remove" here too, but install.sh sets MAGITRICKLE_UPDATE.
+[ "${1:-}" = remove ] && [ -z "${MAGITRICKLE_UPDATE:-}" ] || exit 0
+
+PATH=/opt/bin:/opt/sbin:$PATH
+/opt/etc/init.d/S99magitrickle stop
+if [ -n "$(pidof magitrickled)" ]; then
+    echo 'WeirdTrickle is still running, so the package is not removed. Try again in a minute or after a reboot.' >&2
+    exit 1
+fi
+
+exit 0
