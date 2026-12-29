@@ -63,10 +63,14 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 	// Добавляем reverse alias
 	r.reverseAliases[alias] = append(r.reverseAliases[alias], domainName)
 	if ttl > 0 {
-		// The target may have been cached before its CNAME arrived.
-		for _, addr := range r.addressesLocked(alias) {
-			r.rememberAddressLocked(domainName, addr.Address, addr.Deadline)
-		}
+		r.rememberTargetLocked(domainName, alias)
+	}
+}
+
+// The target may have been cached before the record that leads to it.
+func (r *Records) rememberTargetLocked(owner, target string) {
+	for _, addr := range r.addressesLocked(target) {
+		r.rememberAddressLocked(owner, addr.Address, addr.Deadline)
 	}
 }
 
@@ -119,14 +123,15 @@ func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct boo
 	r.rememberAddressLocked(name, addr, time.Now().Add(time.Duration(ttl)*time.Second))
 }
 
-// Retain each issued IP with its own deadline. Once a CNAME expires or
-// changes, its former target must neither add new IPs nor extend old ones.
+// Retain each issued IP with its own deadline for every name that leads to it
+// now. Once a CNAME or an HTTPS/SVCB target expires or changes, it must neither
+// add new IPs nor extend old ones, but the client still uses those it has got.
 func (r *Records) rememberAddressLocked(name string, addr net.IP, deadline time.Time) {
 	r.addAddressLocked(name, addr, deadline)
-	if len(r.reverseAliases[name]) == 0 {
+	if len(r.reverseAliases[name]) == 0 && len(r.reverseBindings[name]) == 0 {
 		return
 	}
-	for _, owner := range r.aliasesLocked(name, false)[1:] {
+	for _, owner := range r.aliasesLocked(name)[1:] {
 		r.addAddressLocked(owner, addr, deadline)
 	}
 }
@@ -162,13 +167,18 @@ func (r *Records) AddBinding(owner, target string, ttl uint32) {
 	if r.bindings[owner] == nil {
 		r.bindings[owner] = make(map[string]time.Time)
 	}
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
-	if deadline.After(r.bindings[owner][target]) {
+	now := time.Now()
+	deadline := now.Add(time.Duration(ttl) * time.Second)
+	if previous := r.bindings[owner][target]; deadline.After(previous) {
 		r.bindings[owner][target] = deadline
 		if r.reverseBindings[target] == nil {
 			r.reverseBindings[target] = make(map[string]time.Time)
 		}
 		r.reverseBindings[target][owner] = deadline
+		// While the binding was alive, the owner has got every address anyway.
+		if ttl > 0 && !now.Before(previous) {
+			r.rememberTargetLocked(owner, target)
+		}
 	}
 }
 
@@ -178,10 +188,10 @@ func (r *Records) GetAliases(domainName string) []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
-	return r.aliasesLocked(domainName, true)
+	return r.aliasesLocked(domainName)
 }
 
-func (r *Records) aliasesLocked(domainName string, includeBindings bool) []string {
+func (r *Records) aliasesLocked(domainName string) []string {
 	result := []string{domainName}
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
@@ -199,9 +209,6 @@ func (r *Records) aliasesLocked(domainName string, includeBindings bool) []strin
 			}
 			seen[pointing] = struct{}{}
 			result = append(result, pointing)
-		}
-		if !includeBindings {
-			continue
 		}
 		for owner, deadline := range r.reverseBindings[current] {
 			if !now.Before(deadline) {

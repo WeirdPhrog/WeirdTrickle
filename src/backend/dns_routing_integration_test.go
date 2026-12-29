@@ -3,6 +3,7 @@
 package magitrickle
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -126,5 +127,73 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 	check(err)
 	if response == nil || response.Rcode != dns.RcodeServerFailure || len(response.Answer) != 0 {
 		t.Fatalf("unroutable address was returned to the client: %v", response)
+	}
+}
+
+// Two answers with different CNAMEs give the client two addresses. A change of
+// the group's rules rebuilds the set and must keep both.
+func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	nh, err := netfilterTools.New("DK_", "dk_", false, true, 32000)
+	check(err)
+	for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
+		check(nh.IPTables4.RegisterChainPatch(table, chain))
+	}
+	check(nh.InitRouting())
+	defer nh.CleanIPTables()
+	for i, tc := range []struct{ name, answer, extra string }{
+		{"A", "%s. 120 IN A %s", ""},
+		{"HTTPS hint", "%s. 120 IN HTTPS 1 . ipv4hint=%s", ""},
+		{"HTTPS target", "%[1]s. 120 IN HTTPS 1 svc.%[1]s.", "svc.%s. 120 IN A %s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &App{config: constant.DefaultAppConfig, nfHelper: nh, recordsCache: recordsCache.New()}
+			a.enabled.Store(true)
+			id := byte(33 + i)
+			group := func(domains ...string) *models.Group {
+				g := &models.Group{ID: intID.ID{id}, Interface: "blackhole", Enable: true}
+				for n, domain := range domains {
+					g.Rules = append(g.Rules, &models.Rule{ID: intID.ID{id, byte(n + 1)}, Type: models.RuleTypeDomain, Rule: domain, Enable: true})
+				}
+				return g
+			}
+			check(a.AddGroup(group("www.example")))
+			g := a.userRuleSets[0]
+			defer g.Disable()
+			record := func(format string, args ...any) dns.RR {
+				t.Helper()
+				rr, err := dns.NewRR(fmt.Sprintf(format, args...))
+				check(err)
+				return rr
+			}
+			for cdn, ip := range map[string]string{"one.example": "192.0.2.1", "two.example": "192.0.2.2"} {
+				msg := dns.Msg{Answer: []dns.RR{record("www.example. 120 IN CNAME %s.", cdn)}}
+				if tc.extra == "" {
+					msg.Answer = append(msg.Answer, record(tc.answer, cdn, ip))
+				} else {
+					msg.Answer = append(msg.Answer, record(tc.answer, cdn))
+					msg.Extra = []dns.RR{record(tc.extra, cdn, ip)}
+				}
+				check(a.handleMessage(msg, nil, "udp"))
+			}
+			assertBoth := func(when string) {
+				t.Helper()
+				subnets, err := g.ListSubnets()
+				check(err)
+				for _, host := range []string{"192.0.2.1/32", "192.0.2.2/32"} {
+					if subnets[netip.MustParsePrefix(host)] == nil {
+						t.Fatalf("%s: no route for %s in %v", when, host, subnets)
+					}
+				}
+			}
+			assertBoth("after the answers")
+			check(a.UpdateGroup(group("www.example", "other.example")))
+			assertBoth("after a rule change")
+		})
 	}
 }

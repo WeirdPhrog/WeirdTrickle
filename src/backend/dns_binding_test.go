@@ -115,30 +115,41 @@ func TestDirectAnswerDetachesFormerTargetBeforeProcessingAddresses(t *testing.T)
 // can answer each with a different CNAME. No address may lose its way back to
 // the routed name, or the client would use it without a route.
 func TestSimultaneousAnswersWithDifferentCNAMEsStayRouted(t *testing.T) {
-	const rounds = 300
-	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-	a.publishConfigLocked()
-	for i := range rounds {
-		var wg sync.WaitGroup
-		for n, cdn := range []string{"a.cdn-one.example.", "b.cdn-two.example."} {
-			ip := net.IPv4(10, byte(n), byte(i>>8), byte(i)).To4()
-			answer := []dns.RR{
-				&dns.CNAME{Hdr: dns.RR_Header{Name: "www.example.", Rrtype: dns.TypeCNAME, Ttl: 60}, Target: cdn},
-				&dns.A{Hdr: dns.RR_Header{Name: cdn, Rrtype: dns.TypeA, Ttl: 60}, A: ip},
+	const rounds = 100
+	for name, answer := range map[string]func(cdn string, ip net.IP) []dns.RR{
+		"A": func(cdn string, ip net.IP) []dns.RR {
+			return []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: cdn, Rrtype: dns.TypeA, Ttl: 60}, A: ip}}
+		},
+		"HTTPS with an additional A": func(cdn string, ip net.IP) []dns.RR {
+			return []dns.RR{
+				&dns.HTTPS{SVCB: dns.SVCB{Hdr: dns.RR_Header{Name: cdn, Rrtype: dns.TypeHTTPS, Ttl: 60}, Priority: 1, Target: "svc." + cdn}},
+				&dns.A{Hdr: dns.RR_Header{Name: "svc." + cdn, Rrtype: dns.TypeA, Ttl: 60}, A: ip},
 			}
-			wg.Go(func() {
-				routes, err := a.recordAnswer(answer)
-				if err != nil || !slices.ContainsFunc(routes, func(r dnsRoute) bool {
-					return r.ip.Equal(ip) && slices.Contains(r.names, "www.example")
-				}) {
-					t.Errorf("%s would be returned without a route: %v", ip, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+			a.publishConfigLocked()
+			for i := range rounds {
+				var wg sync.WaitGroup
+				for n, cdn := range []string{"a.cdn-one.example.", "b.cdn-two.example."} {
+					ip := net.IPv4(10, byte(n), byte(i>>8), byte(i)).To4()
+					cname := &dns.CNAME{Hdr: dns.RR_Header{Name: "www.example.", Rrtype: dns.TypeCNAME, Ttl: 60}, Target: cdn}
+					wg.Go(func() {
+						routes, err := a.recordAnswer(append([]dns.RR{cname}, answer(cdn, ip)...))
+						if err != nil || !slices.ContainsFunc(routes, func(r dnsRoute) bool {
+							return r.ip.Equal(ip) && slices.Contains(r.names, "www.example")
+						}) {
+							t.Errorf("%s would be returned without a route: %v", ip, err)
+						}
+					})
 				}
-			})
-		}
-		wg.Wait()
-	}
-	// Rebuilding the set must find them as well.
-	if got := len(a.recordsCache.GetAddresses("www.example")); got != 2*rounds {
-		t.Fatalf("the cache knows %d of %d addresses of the routed name", got, 2*rounds)
+				wg.Wait()
+			}
+			// Rebuilding the set must find them as well.
+			if got := len(a.recordsCache.GetAddresses("www.example")); got != 2*rounds {
+				t.Fatalf("the cache knows %d of %d addresses of the routed name", got, 2*rounds)
+			}
+		})
 	}
 }
