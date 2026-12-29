@@ -241,6 +241,39 @@ func TestStoppedSyncIsNotAFailure(t *testing.T) {
 	}
 }
 
+func TestReloadDropsRetriesOnlyForDeletedOrReplacedFeeds(t *testing.T) {
+	list := func(urls ...string) (subs []*models.Subscription) {
+		for i, url := range urls {
+			if url != "" {
+				subs = append(subs, &models.Subscription{ID: intID.ID{byte(i + 1)}, URL: url})
+			}
+		}
+		return subs
+	}
+	a := &App{config: constant.DefaultAppConfig, subscriptions: list("https://one.test", "https://two.test", "https://three.test")}
+	for _, sub := range a.subscriptions {
+		a.subscriptionFailed(sub.ID, sub.URL, time.Now())
+	}
+	reload := func(subs []*models.Subscription) error {
+		filename := filepath.Join(t.TempDir(), "config.yaml")
+		if err := (&App{config: constant.DefaultAppConfig, subscriptions: subs}).saveConfig(filename); err != nil {
+			t.Fatal(err)
+		}
+		return a.loadConfig(filename)
+	}
+	// A refused configuration removes nothing.
+	invalid := []*models.Subscription{{ID: intID.ID{9}, Rules: []*models.SubscriptionRule{{Type: "unknown", Enable: true}}}}
+	if err := reload(invalid); err == nil || len(a.subscriptionRetries) != 3 {
+		t.Fatalf("a failed reload: %v, retries %v", err, a.subscriptionRetries)
+	}
+	if err := reload(list("", "https://two.test", "https://new.test")); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.subscriptionRetries) != 1 || a.subscriptionRetries[intID.ID{2}].url != "https://two.test" {
+		t.Fatalf("retries after the reload: %v", a.subscriptionRetries)
+	}
+}
+
 func TestSubscriptionBackoffIsBoundedAndDoesNotDelayChangedURL(t *testing.T) {
 	a := &App{}
 	id := intID.ID{1}

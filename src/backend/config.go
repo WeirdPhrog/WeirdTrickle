@@ -259,6 +259,11 @@ func (a *App) loadConfig(filename string) (err error) {
 		}
 	}
 	a.subscriptionRevision = rand.Text()
+	for _, old := range previousSubscriptions {
+		if sub := findSubscriptionByID(a.subscriptions, old.ID); sub == nil || sub.URL != old.URL {
+			delete(a.subscriptionRetries, old.ID)
+		}
+	}
 	// Configuration readers see the new snapshot only after routing succeeded.
 	a.configSavePending.Store(false)
 	a.config = nextConfig
