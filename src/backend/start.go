@@ -173,8 +173,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer unixServer.Close()
 	// Hooks fired before the socket existed were lost. Check the rules once more.
-	a.firewallDirty.Store(true)
-	a.requestNetworkRepair()
+	a.repairFirewall()
 	a.ready.Store(true)
 	var background sync.WaitGroup
 	background.Go(func() { a.StartSubscriptionAutoUpdate(newCtx) })
@@ -311,6 +310,12 @@ func (a *App) requestNetworkRepair() {
 	case a.firewallRebuilt <- struct{}{}:
 	default:
 	}
+}
+
+// repairFirewall makes the event loop commit the rules again.
+func (a *App) repairFirewall() {
+	a.firewallDirty.Store(true)
+	a.requestNetworkRepair()
 }
 
 // Nothing else would notice rules that a failed hook left missing: network

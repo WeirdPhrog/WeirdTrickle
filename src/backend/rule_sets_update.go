@@ -21,15 +21,45 @@ func (a *App) retryRoutingRestores(now time.Time) error {
 	var errs []error
 	pending := false
 	for _, sets := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
+		restored := false
 		for _, g := range sets {
+			suspended := g.restoreState.Load() != nil
 			if err := g.retryRestore(now); err != nil {
 				errs = append(errs, fmt.Errorf("restore routing for %s: %w", g.RuntimeKey(), err))
 			}
-			pending = pending || g.restoreState.Load() != nil
+			if g.restoreState.Load() != nil {
+				pending = true
+			} else if suspended {
+				restored = true
+			}
+		}
+		if restored {
+			// A set that was linked again is the last in its tier.
+			if err := a.orderRuleSets(sets, sets[0].subscription); err != nil {
+				a.repairFirewall()
+				errs = append(errs, fmt.Errorf("restore routing order: %w", err))
+			}
 		}
 	}
 	a.routingRestoresPending.Store(pending)
 	return errors.Join(errs...)
+}
+
+// orderRuleSets sets the priorities within a tier. A set that could not be
+// restored has no chain to jump to, and a jump to it would fail every commit.
+func (a *App) orderRuleSets(sets []*RuleSet, subscription bool) error {
+	if !a.enabled.Load() {
+		return nil
+	}
+	var keys []string
+	for _, g := range sets {
+		g.locker.Lock()
+		if g.ConfiguredEnabled() && g.linked() {
+			keys = append(keys, g.RuntimeKey())
+		}
+		g.locker.Unlock()
+	}
+	return a.nfHelper.SetRoutingOrder(keys, subscription)
 }
 
 // Caller holds stateMu. Reuse live sets by ID, prepare additions first and
@@ -54,18 +84,6 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		}
 		next = append(next, g)
 	}
-	order := func(sets []*RuleSet) error {
-		if !a.enabled.Load() {
-			return nil
-		}
-		var keys []string
-		for _, g := range sets {
-			if g.ConfiguredEnabled() {
-				keys = append(keys, g.RuntimeKey())
-			}
-		}
-		return a.nfHelper.SetRoutingOrder(keys, subscription)
-	}
 	rollback := func(cause error) ([]*RuleSet, error) {
 		errs := []error{cause}
 		for _, g := range next {
@@ -74,12 +92,11 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 			}
 		}
 		for _, g := range previous {
-			errs = append(errs, g.restoreModel(oldModels[g]))
-			if a.enabled.Load() {
-				errs = append(errs, g.Enable())
-			}
+			errs = append(errs, g.restoreModel(oldModels[g], a.enabled.Load()))
 		}
-		errs = append(errs, order(previous))
+		errs = append(errs, a.orderRuleSets(previous, subscription))
+		// Some of these commits may have failed too.
+		a.repairFirewall()
 		return nil, errors.Join(errs...)
 	}
 	// New targets must exist before a previous set can stop matching. When
@@ -124,7 +141,7 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 			}
 		}
 	}
-	if err := order(next); err != nil {
+	if err := a.orderRuleSets(next, subscription); err != nil {
 		return rollback(err)
 	}
 	return next, nil

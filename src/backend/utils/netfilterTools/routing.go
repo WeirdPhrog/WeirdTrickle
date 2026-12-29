@@ -15,10 +15,7 @@ func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
 	if subscription {
 		chain = nh.ChainPrefix + "SUBS"
 	}
-	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
-		if ipt == nil {
-			continue
-		}
+	return nh.apply(func(ipt *iptables.IPTables) error {
 		if err := ipt.RegisterChainOverride("mangle", chain); err != nil {
 			return err
 		}
@@ -31,11 +28,8 @@ func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
 				return err
 			}
 		}
-		if err := ipt.Commit(); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // InitRouting installs fixed routing tiers. MARK is not terminal: groups run
@@ -102,9 +96,10 @@ const (
 )
 
 // setDirect records a direct set's state and rewrites ROUTE atomically per
-// family. A failed rewrite restores the previous state. ROUTE is rewritten
-// even when the state is unchanged: after a partial failure one family may
-// still differ, and an unchanged commit is a no-op.
+// family. A failed rewrite restores the previous state, but a failed removal
+// stays staged like that of any other link. ROUTE is rewritten even when the
+// state is unchanged: after a partial failure one family may still differ, and
+// an unchanged commit is a no-op.
 func (nh *Helper) setDirect(ipsetName string, state directState) error {
 	nh.mu.Lock()
 	defer nh.mu.Unlock()
@@ -121,27 +116,21 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 	}
 	apply := func() error {
 		direct := nh.directSetNamesLocked()
-		for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
-			if ipt == nil {
-				continue
-			}
+		return nh.apply(func(ipt *iptables.IPTables) error {
 			if err := ipt.RegisterChainOverride("mangle", nh.ChainPrefix+"ROUTE"); err != nil {
 				return err
 			}
 			if err := nh.appendRouteRules(ipt, direct); err != nil {
 				return err
 			}
-			if err := nh.stageGuardLocked(ipt); err != nil {
-				return err
-			}
-			if err := ipt.Commit(); err != nil {
-				return err
-			}
-		}
-		return nil
+			return nh.stageGuardLocked(ipt)
+		})
 	}
 	setFlag(state)
 	if err := apply(); err != nil {
+		if state == directAbsent {
+			return err
+		}
 		setFlag(previous)
 		if restoreErr := apply(); restoreErr != nil {
 			return fmt.Errorf("%w (restoring routing exemptions: %v)", err, restoreErr)

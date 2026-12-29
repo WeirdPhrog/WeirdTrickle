@@ -27,6 +27,10 @@ type IPSetToLink struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
+	// The rules are staged for removal, but it has not finished. The link is
+	// neither usable nor gone: Disable continues, SetInterface restores it.
+	removing bool
+
 	direct       bool // fixed at creation; changing mode recreates the link
 	chainName    string
 	routingChain string
@@ -49,154 +53,76 @@ func (r *IPSetToLink) ipsetName(ipt *iptables.IPTables) string {
 	return r.ipset.ipsetName + "_6"
 }
 
-func (r *IPSetToLink) insertIPTablesRules(ipt *iptables.IPTables) error {
-	if ipt == nil {
-		return nil
+// stageRules adds everything the link owns to the desired firewall state.
+func (r *IPSetToLink) stageRules(ipt *iptables.IPTables) error {
+	if err := r.stageInterface(ipt); err != nil {
+		return err
+	}
+	if err := ipt.Append("filter", "FORWARD", "-j", r.chainName); err != nil {
+		return fmt.Errorf("failed to link the filter chain: %w", err)
 	}
 
-	ipsetName := r.ipsetName(ipt)
-
-	/*
-		Filter Forward
-	*/
-
-	err := ipt.RegisterChainOverride("filter", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
+	if err := ipt.RegisterChainOverride("mangle", r.chainName); err != nil {
+		return fmt.Errorf("failed to create the mangle chain: %w", err)
 	}
-
-	if r.ifaceName != Blackhole {
-		err = ipt.Append("filter", r.chainName, "-o", r.ifaceName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "ACCEPT")
-		if err != nil {
-			return fmt.Errorf("failed to fix protect for IPv4: %w", err)
-		}
-	}
-
-	err = ipt.Append("filter", "FORWARD", "-j", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to append rule to PREROUTING: %w", err)
-	}
-
-	/*
-		Mangle Prerouting
-	*/
-
-	err = ipt.RegisterChainOverride("mangle", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
-	}
-
-	markStr := strconv.Itoa(int(r.mark))
 	// The tier checks membership before entering this chain, so MARK and
 	// CONNMARK share one lookup. Fall through to preserve last-match priority.
-	for _, iptablesArgs := range [][]string{
-		{"-j", "MARK", "--set-mark", markStr},
+	for _, rule := range [][]string{
+		{"-j", "MARK", "--set-mark", strconv.Itoa(int(r.mark))},
 		{"-j", "CONNMARK", "--save-mark"}, // Required for Keenetic routing; keep saving on every match.
 	} {
-		err = ipt.Append("mangle", r.chainName, iptablesArgs...)
-		if err != nil {
-			return fmt.Errorf("failed to append rule: %w", err)
+		if err := ipt.Append("mangle", r.chainName, rule...); err != nil {
+			return fmt.Errorf("failed to append a mark rule: %w", err)
 		}
 	}
-
-	err = ipt.Append("mangle", r.routingChain, "-m", "set", "--match-set", ipsetName, "dst", "-j", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to append rule to PREROUTING: %w", err)
+	// Last in its tier. SetRoutingOrder restores the configured position.
+	jump := []string{"-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", r.chainName}
+	if err := errors.Join(ipt.Delete("mangle", r.routingChain, jump...), ipt.Append("mangle", r.routingChain, jump...)); err != nil {
+		return fmt.Errorf("failed to link the mangle chain: %w", err)
 	}
 
-	/*
-		NAT Postrouting
-	*/
-
-	err = ipt.RegisterChainOverride("nat", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to create chain: %w", err)
+	if err := ipt.RegisterChainOverride("nat", r.chainName); err != nil {
+		return fmt.Errorf("failed to create the nat chain: %w", err)
 	}
-
-	err = ipt.Append("nat", r.chainName, "-m", "set", "--match-set", ipsetName, "dst", "-j", "MASQUERADE")
-	if err != nil {
-		return fmt.Errorf("failed to create rule: %w", err)
+	if err := ipt.Append("nat", r.chainName, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", "MASQUERADE"); err != nil {
+		return fmt.Errorf("failed to append the NAT rule: %w", err)
 	}
-
-	err = ipt.Append("nat", "POSTROUTING", "-j", r.chainName)
-	if err != nil {
-		return fmt.Errorf("failed to append rule to POSTROUTING: %w", err)
-	}
-
-	err = r.nh.guardLink(ipt, r.ipset.ipsetName, guardedLink{r.ifaceName, r.mark})
-	if err != nil {
-		return fmt.Errorf("failed to guard egress: %w", err)
-	}
-
-	err = ipt.Commit()
-	if err != nil {
-		return fmt.Errorf("failed to commit iptables rules: %w", err)
+	if err := ipt.Append("nat", "POSTROUTING", "-j", r.chainName); err != nil {
+		return fmt.Errorf("failed to link the nat chain: %w", err)
 	}
 	return nil
 }
 
-func (r *IPSetToLink) deleteIPTablesRules(ipt *iptables.IPTables) error {
-	if ipt == nil {
-		return nil
+// stageInterface stages only the rules that depend on the interface.
+func (r *IPSetToLink) stageInterface(ipt *iptables.IPTables) error {
+	if err := ipt.RegisterChainOverride("filter", r.chainName); err != nil {
+		return fmt.Errorf("failed to create the filter chain: %w", err)
 	}
-	var errs []error
-
-	/*
-		Filter Forward
-	*/
-
-	err := ipt.RegisterChainDelete("filter", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to clear chain: %w", err))
+	if r.ifaceName != Blackhole {
+		if err := ipt.Append("filter", r.chainName, "-o", r.ifaceName, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", "ACCEPT"); err != nil {
+			return fmt.Errorf("failed to allow forwarding: %w", err)
+		}
 	}
-
-	err = ipt.Delete("filter", "FORWARD", "-j", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
+	if err := r.nh.guardLink(ipt, r.ipset.ipsetName, guardedLink{r.ifaceName, r.mark}); err != nil {
+		return fmt.Errorf("failed to guard egress: %w", err)
 	}
+	return nil
+}
 
-	/*
-		Mangle Prerouting
-	*/
-
-	err = ipt.RegisterChainDelete("mangle", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to delete chain: %w", err))
-	}
-
-	err = ipt.Delete("mangle", r.routingChain, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
-	}
-
-	/*
-		NAT Postrouting
-	*/
-
-	err = ipt.RegisterChainDelete("nat", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to delete chain: %w", err))
-	}
-
-	err = ipt.Delete("nat", "POSTROUTING", "-j", r.chainName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to unlinking chain: %w", err))
-	}
-
-	err = r.nh.unguardLink(ipt, r.ipset.ipsetName)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to release egress guard: %w", err))
-	}
-
-	err = ipt.Commit()
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
-	}
-	return errors.Join(errs...)
+func (r *IPSetToLink) stageRemoval(ipt *iptables.IPTables) error {
+	return errors.Join(
+		ipt.RegisterChainDelete("filter", r.chainName),
+		ipt.Delete("filter", "FORWARD", "-j", r.chainName),
+		ipt.RegisterChainDelete("mangle", r.chainName),
+		ipt.Delete("mangle", r.routingChain, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", r.chainName),
+		ipt.RegisterChainDelete("nat", r.chainName),
+		ipt.Delete("nat", "POSTROUTING", "-j", r.chainName),
+		r.nh.unguardLink(ipt, r.ipset.ipsetName),
+	)
 }
 
 func (r *IPSetToLink) insertIPRule() error {
-	if r.nh.IPTables4 != nil {
+	if r.nh.IPTables4 != nil && r.ip4Rule == nil {
 		rule := netlink.NewRule()
 		rule.Mark = r.mark
 		rule.Table = r.table
@@ -209,7 +135,7 @@ func (r *IPSetToLink) insertIPRule() error {
 		r.ip4Rule = rule
 	}
 
-	if r.nh.IPTables6 != nil {
+	if r.nh.IPTables6 != nil && r.ip6Rule == nil {
 		rule := netlink.NewRule()
 		rule.Mark = r.mark
 		rule.Table = r.table
@@ -455,19 +381,20 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 }
 
 func (r *IPSetToLink) enable() error {
-	if !r.enabled.CompareAndSwap(false, true) {
+	if r.enabled.Load() {
 		return nil
 	}
 	if r.direct {
+		r.enabled.Store(true)
 		return r.nh.setDirect(r.ipset.ipsetName, directActive)
 	}
 
-	var err error
 	idx, err := r.getUnusedMarkAndTable()
 	if err != nil {
 		return err
 	}
 	r.mark, r.table = idx, int(idx)
+	r.enabled.Store(true)
 
 	// Install the terminal blackhole route before making this table reachable.
 	err = r.insertIPRoute()
@@ -480,17 +407,7 @@ func (r *IPSetToLink) enable() error {
 		return err
 	}
 
-	err = r.insertIPTablesRules(r.nh.IPTables4)
-	if err != nil {
-		return err
-	}
-
-	err = r.insertIPTablesRules(r.nh.IPTables6)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return r.nh.apply(r.stageRules)
 }
 
 func (r *IPSetToLink) Enable() error {
@@ -514,16 +431,18 @@ func (r *IPSetToLink) disable() error {
 	if !r.enabled.Load() {
 		return nil
 	}
+	r.removing = true
 	if r.direct {
 		if err := r.nh.setDirect(r.ipset.ipsetName, directAbsent); err != nil {
 			return err
 		}
 		r.enabled.Store(false)
+		r.removing = false
 		return nil
 	}
 	// Keep policy routes (including blackholes) while packets can still be
 	// marked. If unlinking fails, retain them and allow a later cleanup retry.
-	if err := errors.Join(r.deleteIPTablesRules(r.nh.IPTables4), r.deleteIPTablesRules(r.nh.IPTables6)); err != nil {
+	if err := r.nh.apply(r.stageRemoval); err != nil {
 		return err
 	}
 	if err := r.deleteIPRule(); err != nil {
@@ -533,15 +452,28 @@ func (r *IPSetToLink) disable() error {
 		return err
 	}
 	r.enabled.Store(false)
+	r.removing = false
 	return nil
 }
 
+// Linked reports whether the rules of the link belong to the desired firewall
+// state. A tier may refer only to linked sets.
+func (r *IPSetToLink) Linked() bool {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	return r.enabled.Load() && !r.removing
+}
+
+// Direct reports the mode of the link, which is fixed at creation.
+func (r *IPSetToLink) Direct() bool { return r.direct }
+
 // SetInterface keeps the mark, table and live ipset. During the transition the
 // blackhole default remains installed, so there is no fall-through to WAN.
+// After a failed removal it restores the whole link.
 func (r *IPSetToLink) SetInterface(name string) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	if r.ifaceName == name {
+	if r.ifaceName == name && !r.removing {
 		return nil
 	}
 	if r.direct {
@@ -559,6 +491,7 @@ func (r *IPSetToLink) SetInterface(name string) error {
 			if err := r.nh.setDirect(r.ipset.ipsetName, state); err != nil {
 				return err
 			}
+			r.removing = false
 		}
 		r.ifaceName = name
 		return nil
@@ -582,26 +515,17 @@ func (r *IPSetToLink) SetInterface(name string) error {
 		if err := r.insertIPRoute(); err != nil {
 			return err
 		}
-		for _, ipt := range []*iptables.IPTables{r.nh.IPTables4, r.nh.IPTables6} {
-			if ipt == nil {
-				continue
-			}
-			if err := ipt.RegisterChainOverride("filter", r.chainName); err != nil {
-				return err
-			}
-			if name != Blackhole {
-				if err := ipt.Append("filter", r.chainName, "-o", name, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", "ACCEPT"); err != nil {
-					return err
-				}
-			}
-			if err := r.nh.guardLink(ipt, r.ipset.ipsetName, guardedLink{name, r.mark}); err != nil {
-				return err
-			}
-			if err := ipt.Commit(); err != nil {
-				return err
-			}
+		if !r.removing {
+			return r.nh.apply(r.stageInterface)
 		}
-		return nil
+		if err := r.insertIPRule(); err != nil {
+			return err
+		}
+		if err := r.nh.stage(r.stageRules); err != nil {
+			return err
+		}
+		r.removing = false // From here on every commit restores the rules.
+		return r.nh.commit()
 	}
 	if err := apply(name); err != nil {
 		return errors.Join(err, apply(previous))
@@ -627,8 +551,7 @@ func (r *IPSetToLink) ClearIfDisabled() error {
 	var errs []error
 	errs = append(errs, r.deleteIPRoute())
 	errs = append(errs, r.deleteIPRule())
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables4))
-	errs = append(errs, r.deleteIPTablesRules(r.nh.IPTables6))
+	errs = append(errs, r.nh.apply(r.stageRemoval))
 	return errors.Join(errs...)
 }
 

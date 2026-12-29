@@ -67,6 +67,38 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 	}, nil
 }
 
+// stage changes the desired rules of every family. Commit only afterwards: if
+// a commit fails, the desired state must be complete, because every later
+// commit applies all of it.
+func (nh *Helper) stage(change func(*iptables.IPTables) error) error {
+	var errs []error
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		if ipt != nil {
+			errs = append(errs, change(ipt))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (nh *Helper) commit() error {
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		if ipt == nil {
+			continue
+		}
+		if err := ipt.Commit(); err != nil {
+			return fmt.Errorf("failed to commit iptables rules: %w", err)
+		}
+	}
+	return nil
+}
+
+func (nh *Helper) apply(change func(*iptables.IPTables) error) error {
+	if err := nh.stage(change); err != nil {
+		return err
+	}
+	return nh.commit()
+}
+
 // DropUnavailableIPv6 continues with IPv4 alone when the router has no
 // ip6tables or lacks a table: old kernels have no IPv6 NAT, and firmware may
 // omit the whole component. Any other failure must stop the startup, because

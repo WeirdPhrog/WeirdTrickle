@@ -343,11 +343,12 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	if !g.Enabled() || !g.ConfiguredEnabled() {
+	// A set that could not be restored may be stopped, but still owns its domains.
+	if !g.ConfiguredEnabled() || !g.Enabled() && g.restoreState.Load() == nil {
 		return false, nil
 	}
 	if g.model.Load().domains.Matches(names) {
-		if g.ipset == nil || g.ipsetToLink == nil {
+		if !g.linked() {
 			return true, fmt.Errorf("routing is not ready")
 		}
 		addr, ok := netip.AddrFromSlice(ip)

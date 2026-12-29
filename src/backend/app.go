@@ -137,6 +137,7 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 	if a.enabled.Load() {
 		if err := grp.Enable(); err != nil {
 			removeAdded()
+			a.repairFirewall()
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
@@ -148,18 +149,19 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 func (a *App) RemoveGroupByID(id intID.ID) (bool, error) {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	defer a.publishDNSRulesLocked(nil)
-	for idx, group := range a.userRuleSets {
-		if group.IDValue() == id {
-			if err := group.Disable(); err != nil {
-				return false, err
-			}
-			a.userRuleSets = append(a.userRuleSets[:idx], a.userRuleSets[idx+1:]...)
-			a.groupRevision = rand.Text()
-			return true, nil
+	remaining := make([]*models.Group, 0, len(a.userRuleSets))
+	for _, group := range a.userRuleSets {
+		if group.IDValue() != id {
+			remaining = append(remaining, group.Model())
 		}
 	}
-	return false, nil
+	if len(remaining) == len(a.userRuleSets) {
+		return false, nil
+	}
+	if err := a.replaceGroupsLocked(remaining); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // WithSubscriptions invokes fn while holding the state read lock so the slice

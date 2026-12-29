@@ -66,12 +66,13 @@ func (g *RuleSet) RouteInterface() string     { return g.Model().Interface }
 func (g *RuleSet) RuleModels() []*models.Rule { return g.Model().Rules }
 func (g *RuleSet) ConfiguredEnabled() bool    { return g.Model().Enable }
 
+// After an error the set may be in any state until restoreModel is called.
 func (g *RuleSet) updateModel(model *models.Group) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	previous := g.Model()
 	running := g.Enabled()
-	if running && previous.Enable && (g.ipset == nil || g.ipsetToLink == nil) {
+	if running && previous.Enable && !g.linked() {
 		if err := g.disable(); err != nil {
 			return err
 		}
@@ -115,21 +116,10 @@ func (g *RuleSet) updateModel(model *models.Group) error {
 		}
 	}
 	g.storeModel(model)
-	apply := func() error {
-		if !running {
-			return nil
-		}
-		if err := g.enable(); err != nil {
-			return err
-		}
+	if !running {
 		return nil
 	}
-	if err := apply(); err != nil {
-		cleanupErr := g.disable()
-		g.storeModel(previous)
-		return errors.Join(err, cleanupErr, apply())
-	}
-	return nil
+	return g.enable()
 }
 
 // A direct exclusion must never gain new members while changing to VPN.
@@ -210,6 +200,7 @@ func (g *RuleSet) enable() error {
 	if !g.enabled.CompareAndSwap(false, true) {
 		return nil
 	}
+	g.restoreState.Store(nil) // Only restoreModel records a failure.
 
 	if !g.ConfiguredEnabled() {
 		return nil
@@ -236,6 +227,12 @@ func (g *RuleSet) enable() error {
 	}
 
 	return nil
+}
+
+// linked reports whether the firewall state includes the rules of the set.
+// Caller holds g.locker.
+func (g *RuleSet) linked() bool {
+	return g.ipsetToLink != nil && g.ipsetToLink.Linked()
 }
 
 func (g *RuleSet) Enable() error {
@@ -369,8 +366,8 @@ func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) error {
 	if !g.Enabled() || !g.ConfiguredEnabled() || !model.Enable {
 		return nil
 	}
-	if g.ipset == nil || g.ipsetToLink == nil {
-		return fmt.Errorf("routing is not ready")
+	if !g.linked() {
+		return nil // Nothing to preserve. updateModel starts the set again.
 	}
 	if isDirect(g.RouteInterface()) && !isDirect(model.Interface) {
 		// In a multi-list move even the preparation can add new addresses.
@@ -388,26 +385,52 @@ func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) error {
 	return nil
 }
 
-func (g *RuleSet) restoreModel(model *models.Group) error {
-	if !g.Enabled() || !g.ConfiguredEnabled() || !model.Enable || g.ipset == nil || g.ipsetToLink == nil ||
-		isDirect(g.RouteInterface()) != isDirect(model.Interface) {
-		return g.updateModel(model)
-	}
+// restoreModel returns the set to its model before a failed edit, whatever the
+// edit has done to it. A set that cannot be restored now keeps that model, is
+// reported as suspended and retried later.
+func (g *RuleSet) restoreModel(model *models.Group, running bool) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	return g.restoreRuntimeLocked(model)
+	if !running {
+		g.storeModel(model)
+		return nil
+	}
+	return g.restoreLocked(model)
 }
 
-func (g *RuleSet) restoreRuntimeLocked(model *models.Group) (err error) {
+func (g *RuleSet) restoreLocked(model *models.Group) error {
+	pending := g.restoreState.Load()
+	err := g.restoreRuntimeLocked(model)
+	g.storeModel(model)
+	g.restoreState.Store(pending) // Disabling clears it, but the next delay depends on it.
+	if err != nil && model.Enable {
+		g.recordRestoreFailure(err, time.Now())
+	} else {
+		g.restoreState.Store(nil)
+	}
+	return err
+}
+
+func (g *RuleSet) restoreRuntimeLocked(model *models.Group) error {
+	sameMode := g.ipsetToLink != nil && g.ipsetToLink.Direct() == isDirect(model.Interface)
+	if !sameMode && g.linked() && model.Enable {
+		if err := g.switchModeLocked(g.Model(), model); err == nil {
+			return g.sync()
+		}
+	}
+	if !sameMode || !g.Enabled() || !model.Enable || g.ipset == nil {
+		// There is no link that this model could keep.
+		if err := g.disable(); err != nil {
+			return err
+		}
+		g.storeModel(model)
+		if err := g.enable(); err != nil {
+			return errors.Join(err, g.disable())
+		}
+		return nil
+	}
 	// Restore contents before releasing a suspended interface, and remove
 	// additions retained during preparation even if the model never changed.
-	defer func() {
-		if err != nil {
-			g.recordRestoreFailure(err, time.Now())
-		} else {
-			g.restoreState.Store(nil)
-		}
-	}()
 	g.storeModel(model)
 	if err := g.ipsetToLink.SetInterface(netfilterTools.Blackhole); err != nil {
 		return err
@@ -432,11 +455,11 @@ func (g *RuleSet) retryRestore(now time.Time) error {
 	if state == nil || now.Before(state.next) {
 		return nil
 	}
-	if !g.Enabled() || !g.ConfiguredEnabled() {
+	if !g.app.enabled.Load() || !g.ConfiguredEnabled() {
 		g.restoreState.Store(nil)
 		return nil
 	}
-	return g.restoreRuntimeLocked(g.Model())
+	return g.restoreLocked(g.Model())
 }
 
 func (g *RuleSet) refreshRoutes(iface netlink.Link, snapshot *netfilterTools.RouteSnapshot) error {
