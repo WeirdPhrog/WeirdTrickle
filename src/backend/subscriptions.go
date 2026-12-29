@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"magitrickle/app"
@@ -141,7 +142,11 @@ func (a *App) subscriptionToSync(id intID.ID, urlOverride string, expected app.S
 func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now time.Time, urlOverride string, expected app.SubscriptionRevision) (app.SubscriptionSyncResult, bool, error) {
 	started := time.Now()
 	a.stateMu.RLock()
-	_, fetchURL, err := a.subscriptionToSync(id, urlOverride, expected)
+	sub, fetchURL, err := a.subscriptionToSync(id, urlOverride, expected)
+	var rulesRevision string
+	if sub != nil {
+		rulesRevision = sub.RulesRevision
+	}
 	a.stateMu.RUnlock()
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, err
@@ -160,7 +165,8 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	if err != nil {
 		return app.SubscriptionSyncResult{}, false, err
 	}
-	if currentURL != fetchURL {
+	// A sync that started later may have finished first. Its rules are fresher.
+	if currentURL != fetchURL || current.RulesRevision != rulesRevision {
 		return app.SubscriptionSyncResult{}, false, app.ErrListChanged
 	}
 	if fetchErr != nil {
@@ -203,6 +209,9 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	}
 	delete(a.subscriptionRetries, id)
 
+	if rulesChanged {
+		current.RulesRevision = rand.Text()
+	}
 	if urlChanged || rulesChanged {
 		a.subscriptionRevision = rand.Text()
 	}
@@ -220,55 +229,98 @@ func (a *App) syncDueSubscriptions(ctx context.Context, now time.Time) (bool, er
 }
 
 type subscriptionDownload struct {
-	id   intID.ID
-	url  string
-	list string
-	err  error
+	id       intID.ID
+	url      string
+	err      error
+	previous []*models.SubscriptionRule // the rules the list was compared with
+	rules    []*models.SubscriptionRule // nil if the list has not changed them
 }
 
 func (a *App) syncDueSubscriptionsTo(ctx context.Context, now time.Time, filename string) (bool, error) {
 	started := time.Now()
-	due := a.dueSubscriptions(now)
-	if len(due) == 0 {
-		return false, nil
-	}
-
-	// Hold no locks: servers that do not answer must not block edits.
-	for i := range due {
+	var downloads []subscriptionDownload
+	requested := make(map[intID.ID]bool)
+	for {
+		// The previous download may have taken long. Do not request a list that
+		// has been removed, disabled, edited or synced since.
+		item := a.nextDownload(now, requested)
+		if item == nil {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		item := &due[i]
-		item.list, item.err = a.FetchSubscriptionList(ctx, item.url)
-		if item.err != nil {
-			if ctx.Err() != nil && errors.Is(item.err, context.Canceled) {
+		requested[item.id] = true
+		// Hold no locks: servers that do not answer must not block edits.
+		list, err := a.FetchSubscriptionList(ctx, item.url)
+		if err != nil {
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 				return false, ctx.Err()
 			}
-			log.Error().Err(item.err).Str("subscription", item.id.String()).Msg("failed to fetch subscription")
+			log.Error().Err(err).Str("subscription", item.id.String()).Msg("failed to fetch subscription")
+			item.err = err
+		} else if !a.planDownload(item, list, now) {
+			continue
 		}
+		downloads = append(downloads, *item)
+	}
+	if len(requested) == 0 {
+		return false, nil
 	}
 
-	changed, err := a.applyDownloads(ctx, due, now, now.Add(time.Since(started)))
+	changed, err := a.applyDownloads(ctx, downloads, now, now.Add(time.Since(started)))
 	a.savePendingConfig(filename)
 	return changed, err
 }
 
-func (a *App) dueSubscriptions(now time.Time) []subscriptionDownload {
+func (a *App) nextDownload(now time.Time, requested map[intID.ID]bool) *subscriptionDownload {
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
-	var due []subscriptionDownload
 	for _, sub := range a.subscriptions {
-		if !subscriptions.IsDue(sub, now) {
+		if !subscriptions.IsDue(sub, now) || requested[sub.ID] {
 			continue
 		}
 		if retry := a.subscriptionRetries[sub.ID]; retry.url == sub.URL && now.Before(retry.next) {
 			continue
 		}
-		due = append(due, subscriptionDownload{id: sub.ID, url: sub.URL})
+		return &subscriptionDownload{id: sub.ID, url: sub.URL}
 	}
-	return due
+	return nil
+}
+
+// planDownload keeps only the difference, so the text of the list can be freed
+// before the next download. It reports whether the subscription still needs it.
+func (a *App) planDownload(item *subscriptionDownload, list string, now time.Time) bool {
+	a.stateMu.RLock()
+	sub := a.downloadTarget(item, now)
+	if sub != nil {
+		item.previous = sub.Rules
+	}
+	a.stateMu.RUnlock()
+	if sub == nil {
+		return false
+	}
+	// Rules are never changed in place, so no lock is needed.
+	rules, changed, err := subscriptions.PlanRefresh(item.previous, list)
+	if err != nil {
+		log.Error().Err(err).Str("subscription", item.id.String()).Msg("invalid subscription rules; retaining the previous list")
+		item.err = err
+	} else if changed {
+		item.rules = rules
+	}
+	return true
+}
+
+// Caller holds stateMu. The result is nil if the subscription was removed,
+// disabled, synced or given another URL since the download started.
+func (a *App) downloadTarget(item *subscriptionDownload, now time.Time) *models.Subscription {
+	sub := findSubscriptionByID(a.subscriptions, item.id)
+	if sub == nil || sub.URL != item.url || !subscriptions.IsDue(sub, now) {
+		return nil
+	}
+	return sub
 }
 
 // now is the time of the check, finished the end of the downloads.
@@ -276,42 +328,6 @@ func (a *App) applyDownloads(ctx context.Context, downloads []subscriptionDownlo
 	// Every change of the subscriptions takes this lock.
 	a.subscriptionSyncMu.Lock()
 	defer a.subscriptionSyncMu.Unlock()
-	type refreshPlan struct {
-		sub      *models.Subscription
-		previous models.Subscription
-		rules    []*models.SubscriptionRule
-		changed  bool
-	}
-	plans := make([]refreshPlan, 0, len(downloads))
-	for i := range downloads {
-		item := &downloads[i]
-		a.stateMu.RLock()
-		sub := findSubscriptionByID(a.subscriptions, item.id)
-		// It may have been removed, edited or synced during the downloads.
-		current := sub != nil && sub.URL == item.url && subscriptions.IsDue(sub, now)
-		a.stateMu.RUnlock()
-		if !current {
-			continue
-		}
-		if item.err != nil {
-			a.subscriptionFailed(item.id, item.url, finished)
-			continue
-		}
-		refreshed, changed, err := subscriptions.PlanRefresh(sub.Rules, item.list)
-		item.list = "" // Free it before parsing the next one.
-		if err != nil {
-			a.subscriptionFailed(item.id, item.url, finished)
-			log.Error().Err(err).Str("subscription", item.id.String()).Msg("invalid subscription rules; retaining the previous list")
-			continue
-		}
-		plans = append(plans, refreshPlan{sub: sub, rules: refreshed, changed: changed})
-	}
-	if len(plans) == 0 {
-		return false, nil
-	}
-
-	nowSeconds := uint32(now.Unix())
-
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	// The service may have been stopped since the last download. Its rules are
@@ -320,44 +336,65 @@ func (a *App) applyDownloads(ctx context.Context, downloads []subscriptionDownlo
 		return false, err
 	}
 
+	type refresh struct {
+		sub      *models.Subscription
+		previous models.Subscription
+		changed  bool
+	}
+	var refreshed []refresh
+	nowSeconds := uint32(now.Unix())
 	anyChanged := false
 	firstCheck := false
-	for i := range plans {
-		p := &plans[i]
-		p.previous = *p.sub
-		p.sub.LastCheck = nowSeconds
-		if p.sub.LastUpdate == 0 {
-			p.sub.LastUpdate = nowSeconds
+	for i := range downloads {
+		item := &downloads[i]
+		sub := a.downloadTarget(item, now)
+		if sub == nil {
+			continue
+		}
+		if item.err != nil {
+			a.subscriptionFailed(item.id, item.url, finished)
+			continue
+		}
+		if !slices.Equal(sub.Rules, item.previous) {
+			// The rules were edited during a later download. The subscription
+			// is still due, so the next check compares the list with them.
+			continue
+		}
+		changed := item.rules != nil
+		refreshed = append(refreshed, refresh{sub: sub, previous: *sub, changed: changed})
+		sub.LastCheck = nowSeconds
+		if sub.LastUpdate == 0 {
+			sub.LastUpdate = nowSeconds
 			firstCheck = true
 		}
-		if p.changed {
-			p.sub.Rules = p.rules
-			p.sub.LastUpdate = nowSeconds
+		if changed {
+			sub.Rules = item.rules
+			sub.LastUpdate = nowSeconds
 			anyChanged = true
 		}
 	}
 
 	if anyChanged {
 		if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
-			for _, p := range plans {
-				a.subscriptionFailed(p.sub.ID, p.sub.URL, finished)
-				*p.sub = p.previous
+			for _, r := range refreshed {
+				a.subscriptionFailed(r.sub.ID, r.sub.URL, finished)
+				*r.sub = r.previous
 			}
 			if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
 				return true, errors.Join(err, fmt.Errorf("failed to rollback subscription sync: %w", rollbackErr))
 			}
 			return true, err
 		}
-		refresh := rand.Text()
-		for _, p := range plans {
-			if p.changed {
-				p.sub.RulesRevision = refresh
+		revision := rand.Text()
+		for _, r := range refreshed {
+			if r.changed {
+				r.sub.RulesRevision = revision
 			}
 		}
-		a.subscriptionRevision = app.SubscriptionSettingsRevision(a.subscriptionRevision) + "." + refresh
+		a.subscriptionRevision = app.SubscriptionSettingsRevision(a.subscriptionRevision) + "." + revision
 	}
-	for _, p := range plans {
-		delete(a.subscriptionRetries, p.sub.ID)
+	for _, r := range refreshed {
+		delete(a.subscriptionRetries, r.sub.ID)
 	}
 	if anyChanged || firstCheck {
 		a.configSavePending.Store(true)

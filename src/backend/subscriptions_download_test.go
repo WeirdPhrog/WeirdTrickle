@@ -3,8 +3,13 @@ package magitrickle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,6 +280,182 @@ func TestManualSyncReportsEditsMadeDuringDownload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A manual sync that started first may be answered last. Its list is older
+// than the rules another sync has applied meanwhile.
+func TestLateManualSyncKeepsFresherRules(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	later := now.Add(5 * time.Second)
+	scheduled := func(a *App) error {
+		_, err := a.syncDueSubscriptionsTo(context.Background(), later, filepath.Join(t.TempDir(), "config.yaml"))
+		return err
+	}
+	scoped := app.SubscriptionRevision{Value: "v1", Scoped: true}
+	for _, tc := range []struct {
+		name     string
+		id       byte // synced by hand; only subscription 1 is due
+		revision app.SubscriptionRevision
+		refresh  func(*App) error
+		want     error
+	}{
+		{"scheduled refresh", 1, scoped, scheduled, app.ErrListChanged},
+		{"scheduled refresh, no revision", 1, app.SubscriptionRevision{}, scheduled, app.ErrListChanged},
+		{"scheduled refresh of another subscription", 2, scoped, scheduled, nil},
+		{"manual sync, no revision", 1, app.SubscriptionRevision{}, func(a *App) error {
+			_, _, err := a.SyncSubscriptionByID(intID.ID{1}, later, "")
+			return err
+		}, app.ErrListChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			started, finish := make(chan struct{}), make(chan struct{})
+			a := downloadTestApp(nil)
+			a.subscriptionFetch = func(context.Context, string, string) (string, error) {
+				if requests.Add(1) > 1 {
+					return "fresh.example", nil
+				}
+				close(started)
+				<-finish
+				return "late.example", nil
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, _, err := a.SyncSubscriptionByIDContext(context.Background(), intID.ID{tc.id}, now, "", tc.revision)
+				result <- err
+			}()
+			<-started
+			within(t, tc.name, func() error { return tc.refresh(a) })
+			close(finish)
+			if err := <-result; !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			sub := a.subscriptions[0]
+			if sub.Rules[0].Rule != "fresh.example" || sub.LastUpdate != uint32(later.Unix()) {
+				t.Fatalf("the late list replaced the fresher rules: %q, updated %d", sub.Rules[0].Rule, sub.LastUpdate)
+			}
+			if tc.want == nil && a.subscriptions[1].Rules[0].Rule != "late.example" {
+				t.Fatalf("the refresh of another subscription blocked the sync: %+v", a.subscriptions[1].Rules[0])
+			}
+		})
+	}
+}
+
+// Every request to a dead server delays the remaining lists.
+func TestScheduledSyncRequestsOnlyWhatIsStillDue(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	for _, tc := range []struct {
+		name string
+		edit func(*App) error
+		want []string
+	}{
+		{"no edits", func(*App) error { return nil }, []string{"https://one.test", "https://two.test", "https://three.test"}},
+		{"removed", func(a *App) error {
+			_, err := a.RemoveSubscriptionByID(intID.ID{2}, app.SubscriptionRevision{})
+			return err
+		}, []string{"https://one.test", "https://three.test"}},
+		{"disabled", func(a *App) error {
+			return editSubscription(a, 2, func(sub *models.Subscription) { sub.Enable = false })
+		}, []string{"https://one.test", "https://three.test"}},
+		{"new URL", func(a *App) error {
+			return editSubscription(a, 2, func(sub *models.Subscription) { sub.URL = "https://new.test" })
+		}, []string{"https://one.test", "https://new.test", "https://three.test"}},
+		{"synced by hand", func(a *App) error {
+			a.subscriptions[1].LastCheck = uint32(now.Unix()) + 5
+			return nil
+		}, []string{"https://one.test", "https://three.test"}},
+		{"failed by hand", func(a *App) error {
+			a.subscriptionFailed(intID.ID{2}, "https://two.test", now)
+			return nil
+		}, []string{"https://one.test", "https://three.test"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := downloadTestApp(nil)
+			a.subscriptions[1].Interval = 60
+			a.subscriptions = append(a.subscriptions, &models.Subscription{ID: intID.ID{3}, Enable: true, URL: "https://three.test", Interval: 60})
+			var requested []string
+			a.subscriptionFetch = func(_ context.Context, url, _ string) (string, error) {
+				requested = append(requested, url)
+				if len(requested) == 1 {
+					if err := tc.edit(a); err != nil {
+						t.Error(err)
+					}
+				}
+				return "downloaded.example", nil
+			}
+			if _, err := a.syncDueSubscriptionsTo(context.Background(), now, filepath.Join(t.TempDir(), "config.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(requested, tc.want) {
+				t.Fatalf("requested %v, want %v", requested, tc.want)
+			}
+		})
+	}
+}
+
+// Rules edited after their list was downloaded, while others still are, win
+// over that list. The subscription stays due.
+func TestRuleEditDuringLaterDownloadIsKept(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := downloadTestApp(nil)
+	a.subscriptions[1].Interval = 60
+	a.subscriptionFetch = func(_ context.Context, url, _ string) (string, error) {
+		if url == "https://two.test" {
+			if err := editSubscription(a, 1, func(sub *models.Subscription) {
+				sub.Rules = []*models.SubscriptionRule{{ID: intID.ID{14}, Rule: "downloaded.example", Type: models.RuleTypeDomain, Enable: false}}
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+		return "downloaded.example", nil
+	}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	for range 2 {
+		if _, err := a.syncDueSubscriptionsTo(context.Background(), now, filename); err != nil {
+			t.Fatal(err)
+		}
+		if rules := a.subscriptions[0].Rules; len(rules) != 1 || rules[0].ID != (intID.ID{14}) || rules[0].Enable {
+			t.Fatalf("the download switched the rule back on: %+v", rules[0])
+		}
+		if rules := a.subscriptions[1].Rules; rules[0].Rule != "downloaded.example" {
+			t.Fatalf("the other list was lost: %+v", rules[0])
+		}
+	}
+	if a.subscriptions[0].LastCheck != uint32(now.Unix()) {
+		t.Fatal("the edited subscription was not downloaded again")
+	}
+}
+
+// Downloaded text must not pile up until the last server answers, and the
+// rules taken from it must not keep it in memory.
+func TestDownloadedListsAreNotKeptInMemory(t *testing.T) {
+	const listSize, count = 4 << 20, 8
+	heap := func() uint64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return stats.HeapAlloc
+	}
+	now := time.Unix(1800000000, 0)
+	a := downloadTestApp(nil)
+	a.subscriptions = nil
+	for i := range byte(count) {
+		a.subscriptions = append(a.subscriptions, &models.Subscription{ID: intID.ID{i + 1}, Enable: true, URL: fmt.Sprintf("https://%d.test", i), Interval: 60})
+	}
+	before, most := heap(), uint64(0)
+	a.subscriptionFetch = func(_ context.Context, url, _ string) (string, error) {
+		most = max(most, heap())
+		return strings.TrimPrefix(url, "https://") + "\n#" + strings.Repeat("x", listSize), nil
+	}
+	if _, err := a.syncDueSubscriptionsTo(context.Background(), now, filepath.Join(t.TempDir(), "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if after := heap(); max(most, after) > before+listSize {
+		t.Fatalf("heap grew from %d to %d KiB during and %d KiB after %d downloads", before>>10, most>>10, after>>10, count)
+	}
+	if rules := a.subscriptions[count-1].Rules; len(rules) != 1 || rules[0].Rule != "7.test" {
+		t.Fatalf("the lists were not applied: %+v", rules)
 	}
 }
 

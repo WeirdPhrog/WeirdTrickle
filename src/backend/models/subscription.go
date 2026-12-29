@@ -18,6 +18,6 @@ type Subscription struct {
 	Interval      uint32              `yaml:"interval"`
 	LastUpdate    uint32              `yaml:"last_update"`
 	LastCheck     uint32              `yaml:"-"`
-	RulesRevision string              `yaml:"-"` // last automatic change, scoped to this process
+	RulesRevision string              `yaml:"-"` // last download that changed the rules, scoped to this process
 	Rules         []*SubscriptionRule `yaml:"rules"`
 }

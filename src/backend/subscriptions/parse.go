@@ -103,7 +103,14 @@ func RefreshRules(list string, existing []*models.SubscriptionRule) ([]*models.S
 
 	usedRuleIDs := make(map[[4]byte]struct{}, len(parsed))
 	for _, rule := range parsed {
-		if current := existingByRule[rule.Rule]; current != nil {
+		current := existingByRule[rule.Rule]
+		// A substring would keep the whole downloaded text in memory.
+		if current != nil && current.Rule == rule.Rule {
+			rule.Rule = current.Rule
+		} else {
+			rule.Rule = strings.Clone(rule.Rule)
+		}
+		if current != nil {
 			rule.ID = current.ID
 			rule.Enable = current.Enable
 			rule.Type = savedRuleType(current, rule.Type)
