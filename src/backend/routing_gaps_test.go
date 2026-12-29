@@ -60,7 +60,7 @@ func TestWantedAddresses(t *testing.T) {
 
 // Rules for a family that is switched off must not make a set look incomplete.
 func TestEntriesOfAvailableFamilies(t *testing.T) {
-	working := iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))
+	working := &iptables.IPTables{}
 	for _, test := range []struct {
 		helper *netfilterTools.Helper
 		want   []string
