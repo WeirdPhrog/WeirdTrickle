@@ -85,6 +85,9 @@ func (nh *Helper) stage(change func(*iptables.IPTables) error) error {
 	return errors.Join(errs...)
 }
 
+// ErrCommit tells a failure of the firewall from others. The rules stay staged.
+var ErrCommit = errors.New("failed to commit iptables rules")
+
 // Commit applies the desired rules. Without changes it only reads the tables.
 func (nh *Helper) Commit() error { return nh.commit() }
 
@@ -94,7 +97,7 @@ func (nh *Helper) commit() error {
 			continue
 		}
 		if err := ipt.Commit(); err != nil {
-			return fmt.Errorf("failed to commit iptables rules: %w", err)
+			return fmt.Errorf("%w: %w", ErrCommit, err)
 		}
 	}
 	return nil

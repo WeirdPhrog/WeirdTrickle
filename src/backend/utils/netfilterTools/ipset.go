@@ -15,6 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Tests replace these to make single operations fail.
+var ipsetAdd, ipsetList = netlink.IpsetAdd, netlink.IpsetList
+
 type IPSetTimeout *uint32
 
 var zeroTimeout = IPSetTimeout(new(uint32))
@@ -113,7 +116,7 @@ func (r *IPSet) Add(prefix netip.Prefix, timeout IPSetTimeout) error {
 	addedAt := time.Now()
 	entry := ipsetEntry(prefix, timeout)
 	entry.Replace = true
-	if err := netlink.IpsetAdd(r.setName(prefix), entry); err != nil {
+	if err := ipsetAdd(r.setName(prefix), entry); err != nil {
 		return fmt.Errorf("failed to add address: %w", err)
 	}
 
@@ -165,7 +168,7 @@ func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 
 	addresses := make(map[netip.Prefix]IPSetTimeout)
 	for _, family := range r.families {
-		list, err := netlink.IpsetList(r.ipsetName + family.suffix)
+		list, err := ipsetList(r.ipsetName + family.suffix)
 		if err != nil {
 			return nil, err
 		}
@@ -257,7 +260,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout) error {
 		if ttl == nil {
 			ttl = zeroTimeout
 		}
-		if err := netlink.IpsetAdd(prepared[f.family], ipsetEntry(prefix, ttl)); err != nil {
+		if err := ipsetAdd(prepared[f.family], ipsetEntry(prefix, ttl)); err != nil {
 			return fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"magitrickle/models"
 	"magitrickle/rulesets"
 	"magitrickle/utils/intID"
+	"magitrickle/utils/netfilterTools"
 
 	"github.com/rs/zerolog/log"
 )
@@ -249,13 +250,18 @@ func (a *App) restore(changes []ruleSetChange, order []*RuleSet, subscription, r
 			c.set.restoreState.Store(nil)
 			continue
 		}
-		c.set.suspend(err, now, backoff)
+		err = c.set.suspend(err, now, backoff)
 		errs = append(errs, fmt.Errorf("restore routing for %s: %w", c.set.RuntimeKey(), err))
 	}
-	if len(errs) != 0 {
-		a.repairFirewall() // Some of the commits may have failed.
+	err := errors.Join(errs...)
+	// After a failure of the firewall the event loop soon commits again and then
+	// repeats the restoration once, without backoff. If that fails too, the sets
+	// wait for their next retry, unless the kernel still lacks some rules. Other
+	// failures always wait: a retry may have to rebuild large sets.
+	if errors.Is(errors.Join(uncommitted, err), netfilterTools.ErrCommit) && (backoff || a.nfHelper.Commit() != nil) {
+		a.repairFirewall()
 	}
-	return errors.Join(errs...)
+	return err
 }
 
 // mergeOrder returns next together with the sets that only previous has, in an
@@ -358,7 +364,6 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 				a.droppedRuleSets = append(a.droppedRuleSets, g)
 			}
 		}
-		a.repairFirewall() // The failed commit may have changed one family.
 		return nil, errors.Join(cause, err)
 	}
 	order, reordered := mergeOrder(oldTier, newTier)

@@ -295,6 +295,7 @@ func (g *RuleSet) sync(keepOld bool) error {
 // removes the other addresses.
 func (g *RuleSet) addMissing() error {
 	next := g.entries()
+	g.content = nil // A failure may leave some of the additions.
 	for prefix, ttl := range next {
 		if err := g.addSubnet(prefix, ttl); err != nil {
 			return err
@@ -485,8 +486,9 @@ func (g *RuleSet) keepRouting(model *models.Group) {
 
 // suspend records that the set could not be restored. Until it is, a VPN set
 // never uses another interface than its own, but it may have more addresses. A
-// direct set would exempt those from VPN, so it loses its exemption.
-func (g *RuleSet) suspend(err error, now time.Time, backoff bool) {
+// direct set would exempt those from VPN, so it loses its exemption. The result
+// joins err with what has failed here.
+func (g *RuleSet) suspend(err error, now time.Time, backoff bool) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	if g.linked() {
@@ -495,7 +497,12 @@ func (g *RuleSet) suspend(err error, now time.Time, backoff bool) {
 			unsafe = g.extra || !g.has(g.Model())
 		}
 		if unsafe {
-			err = errors.Join(err, g.ipsetToLink.SetInterface(netfilterTools.Blackhole))
+			failure := g.ipsetToLink.SetInterface(netfilterTools.Blackhole)
+			if failure != nil && g.ipsetToLink.Direct() {
+				g.content = nil // The exemption stays, so nothing may match it.
+				failure = errors.Join(failure, g.ipset.Flush())
+			}
+			err = errors.Join(err, failure)
 		}
 	}
 	err = errors.Join(err, g.stale.block())
@@ -506,6 +513,7 @@ func (g *RuleSet) suspend(err error, now time.Time, backoff bool) {
 		state.delay, state.next = previous.delay, previous.next
 		g.restoreState.Store(&state)
 	}
+	return err
 }
 
 func (g *RuleSet) refreshRoutes(iface netlink.Link, snapshot *netfilterTools.RouteSnapshot) error {
