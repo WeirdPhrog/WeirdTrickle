@@ -286,9 +286,10 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 		}
 		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, ttl})
 	}
-	addCached := func(name string) {
-		names, now := a.recordsCache.GetAliases(name), time.Now()
-		for _, address := range a.recordsCache.GetAddresses(name) {
+	addTargets := func(name string) {
+		names, addresses := a.recordsCache.IssueTargets(name)
+		now := time.Now()
+		for _, address := range addresses {
 			if ttl := remainingTTL(address.Deadline, now); ttl != 0 {
 				routes = append(routes, dnsRoute{names, address.Address, ttl})
 			}
@@ -301,7 +302,7 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 		case *dns.AAAA:
 			add(v.Hdr, v.AAAA, net.IPv6len)
 		case *dns.CNAME:
-			addCached(trimFQDN(v.Hdr.Name))
+			addTargets(trimFQDN(v.Hdr.Name))
 		default:
 			if binding := serviceBinding(rr); binding != nil {
 				for _, value := range binding.Value {
@@ -316,7 +317,7 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 						}
 					}
 				}
-				addCached(trimFQDN(binding.Hdr.Name))
+				addTargets(trimFQDN(binding.Hdr.Name))
 			}
 		}
 	}

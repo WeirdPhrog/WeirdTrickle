@@ -179,6 +179,7 @@ func TestAliasUpdate(t *testing.T) {
 	r.AddAddress("target2", []byte{2, 2, 2, 2}, 60)
 
 	r.AddAlias("alias", "target1", 60)
+	r.IssueTargets("alias")
 	records := r.GetAddresses("alias")
 	if !bytes.Equal(records[0].Address, []byte{1, 1, 1, 1}) {
 		t.Fatal("should resolve to target1")
@@ -186,18 +187,19 @@ func TestAliasUpdate(t *testing.T) {
 
 	// Update alias to point to target2
 	r.AddAlias("alias", "target2", 60)
+	r.IssueTargets("alias")
 	records = r.GetAddresses("alias")
-	if len(records) != 2 || !bytes.Equal(records[1].Address, []byte{2, 2, 2, 2}) || !bytes.Equal(records[0].Address, []byte{1, 1, 1, 1}) {
+	if len(records) != 2 || !bytes.Equal(records[0].Address, []byte{2, 2, 2, 2}) || !bytes.Equal(records[1].Address, []byte{1, 1, 1, 1}) {
 		t.Fatal("expected current and previously issued IPs")
 	}
 	r.AddAddress("target1", []byte{3, 3, 3, 3}, 90)
 	if len(r.GetAddresses("alias")) != 2 {
 		t.Fatal("still following old target")
 	}
-	if !records[0].Deadline.Equal(r.addresses["target1"][0].Deadline) {
+	if !records[1].Deadline.Equal(r.addresses["target1"][0].Deadline) {
 		t.Fatal("retained IP lifetime changed")
 	}
-	r.addresses["alias"][0].Deadline = time.Now().Add(-time.Second)
+	r.issued["alias"][0].Deadline = time.Now().Add(-time.Second)
 	if got := r.GetAddresses("alias"); len(got) != 1 || got[0].Address[0] != 2 {
 		t.Fatal("expired address retained")
 	}
@@ -410,6 +412,7 @@ func TestExpiredCNAMEStopsLearningBeforeCleanup(t *testing.T) {
 		r.AddAddress("target", net.IP{192, 0, 2, 1}, 90)
 		r.AddAlias("app", "middle", 1)
 		r.AddAlias("middle", "target", 10)
+		r.IssueTargets("app")
 		time.Sleep(time.Second)
 		r.AddAddress("target", net.IP{192, 0, 2, 2}, 120)
 		if len(r.GetAddresses("app")) != 1 || len(r.GetAddresses("middle")) != 2 {

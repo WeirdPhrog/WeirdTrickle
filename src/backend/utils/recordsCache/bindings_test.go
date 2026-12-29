@@ -63,6 +63,7 @@ func TestIssuedTargetAddressOutlivesCNAMEAndBinding(t *testing.T) {
 					r := New()
 					start := time.Now()
 					learn(r)
+					r.IssueTargets("app")
 					detach(r)
 					r.cleanupRecords()
 					// The former target must not add or extend anything.
