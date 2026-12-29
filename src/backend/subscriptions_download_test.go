@@ -189,6 +189,30 @@ func TestScheduledDownloadDoesNotOverwriteNewerState(t *testing.T) {
 	}
 }
 
+// With an interval of a second the time of the manual sync does not tell that
+// it has finished after the scheduled one started.
+func TestLateScheduledSyncKeepsManuallySyncedRules(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := downloadTestApp(nil)
+	a.subscriptions[0].Interval = 1
+	var requests int
+	a.subscriptionFetch = func(context.Context, string, string) (string, error) {
+		if requests++; requests > 1 {
+			return "old.example", nil
+		}
+		if _, _, err := a.SyncSubscriptionByID(intID.ID{1}, now.Add(-time.Second), ""); err != nil {
+			t.Error(err)
+		}
+		return "late.example", nil
+	}
+	if _, err := a.syncDueSubscriptionsTo(context.Background(), now, filepath.Join(t.TempDir(), "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if rule := a.subscriptions[0].Rules[0].Rule; rule != "old.example" {
+		t.Fatalf("the late list replaced the synced rules: %q", rule)
+	}
+}
+
 // Rules switched off during the download stay off when the list is applied.
 func TestDownloadKeepsRuleEditsMadeMeanwhile(t *testing.T) {
 	now := time.Unix(1800000000, 0)
@@ -287,8 +311,7 @@ func TestManualSyncReportsEditsMadeDuringDownload(t *testing.T) {
 // than the rules another sync has applied meanwhile.
 func TestLateManualSyncKeepsFresherRules(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	later := now.Add(5 * time.Second)
-	scheduled := func(a *App) error {
+	scheduled := func(a *App, later time.Time) error {
 		_, err := a.syncDueSubscriptionsTo(context.Background(), later, filepath.Join(t.TempDir(), "config.yaml"))
 		return err
 	}
@@ -297,48 +320,53 @@ func TestLateManualSyncKeepsFresherRules(t *testing.T) {
 		name     string
 		id       byte // synced by hand; only subscription 1 is due
 		revision app.SubscriptionRevision
-		refresh  func(*App) error
+		refresh  func(*App, time.Time) error
 		want     error
 	}{
 		{"scheduled refresh", 1, scoped, scheduled, app.ErrListChanged},
 		{"scheduled refresh, no revision", 1, app.SubscriptionRevision{}, scheduled, app.ErrListChanged},
 		{"scheduled refresh of another subscription", 2, scoped, scheduled, nil},
-		{"manual sync, no revision", 1, app.SubscriptionRevision{}, func(a *App) error {
+		{"manual sync, no revision", 1, app.SubscriptionRevision{}, func(a *App, later time.Time) error {
 			_, _, err := a.SyncSubscriptionByID(intID.ID{1}, later, "")
 			return err
 		}, app.ErrListChanged},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int32
-			started, finish := make(chan struct{}), make(chan struct{})
-			a := downloadTestApp(nil)
-			a.subscriptionFetch = func(context.Context, string, string) (string, error) {
-				if requests.Add(1) > 1 {
-					return "fresh.example", nil
+		// The fresher list may match the stored rules, so nothing changes, and
+		// may arrive within the same second.
+		for fresh, gap := range map[string]time.Duration{"fresh.example": 5 * time.Second, "old.example": 200 * time.Millisecond} {
+			t.Run(tc.name+", "+fresh, func(t *testing.T) {
+				later := now.Add(gap)
+				var requests atomic.Int32
+				started, finish := make(chan struct{}), make(chan struct{})
+				a := downloadTestApp(nil)
+				a.subscriptionFetch = func(context.Context, string, string) (string, error) {
+					if requests.Add(1) > 1 {
+						return fresh, nil
+					}
+					close(started)
+					<-finish
+					return "late.example", nil
 				}
-				close(started)
-				<-finish
-				return "late.example", nil
-			}
-			result := make(chan error, 1)
-			go func() {
-				_, _, err := a.SyncSubscriptionByIDContext(context.Background(), intID.ID{tc.id}, now, "", tc.revision)
-				result <- err
-			}()
-			<-started
-			within(t, tc.name, func() error { return tc.refresh(a) })
-			close(finish)
-			if err := <-result; !errors.Is(err, tc.want) {
-				t.Fatalf("got %v, want %v", err, tc.want)
-			}
-			sub := a.subscriptions[0]
-			if sub.Rules[0].Rule != "fresh.example" || sub.LastUpdate != uint32(later.Unix()) {
-				t.Fatalf("the late list replaced the fresher rules: %q, updated %d", sub.Rules[0].Rule, sub.LastUpdate)
-			}
-			if tc.want == nil && a.subscriptions[1].Rules[0].Rule != "late.example" {
-				t.Fatalf("the refresh of another subscription blocked the sync: %+v", a.subscriptions[1].Rules[0])
-			}
-		})
+				result := make(chan error, 1)
+				go func() {
+					_, _, err := a.SyncSubscriptionByIDContext(context.Background(), intID.ID{tc.id}, now, "", tc.revision)
+					result <- err
+				}()
+				<-started
+				within(t, tc.name, func() error { return tc.refresh(a, later) })
+				close(finish)
+				if err := <-result; !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want %v", err, tc.want)
+				}
+				sub := a.subscriptions[0]
+				if sub.Rules[0].Rule != fresh || sub.LastUpdate != uint32(later.Unix()) {
+					t.Fatalf("the late list replaced the fresher rules: %q, updated %d", sub.Rules[0].Rule, sub.LastUpdate)
+				}
+				if tc.want == nil && a.subscriptions[1].Rules[0].Rule != "late.example" {
+					t.Fatalf("the refresh of another subscription blocked the sync: %+v", a.subscriptions[1].Rules[0])
+				}
+			})
+		}
 	}
 }
 

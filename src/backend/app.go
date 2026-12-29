@@ -48,6 +48,7 @@ type App struct {
 
 	subscriptionSyncMu  sync.Mutex
 	subscriptionRetries map[intID.ID]subscriptionRetry
+	subscriptionSyncs   map[intID.ID]uint64 // successful syncs, also those that changed nothing
 	subscriptionFetch   func(context.Context, string, string) (string, error) // immutable dependency; nil uses the protected HTTP downloader
 
 	dnsMITM              *dnsMITMProxy.DNSMITMProxy
