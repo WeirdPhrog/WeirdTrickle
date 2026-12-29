@@ -4,6 +4,7 @@ package netfilterTools
 
 import (
 	"net"
+	"os"
 	"os/exec"
 	"testing"
 
@@ -161,5 +162,12 @@ func TestRealRoutingRouteRefresh(t *testing.T) {
 				t.Fatalf("%s: policy rules after losing %v: %v", name, missing, got)
 			}
 		}
+	}
+
+	// The kernel refuses IPv6 routes when IPv6 is off on the interface. That is
+	// like an interface without IPv6, not a failure.
+	check(os.WriteFile("/proc/sys/net/ipv6/conf/mt-refresh/disable_ipv6", []byte("1"), 0))
+	if route, err := routing.updateIfaceRoute(iface, nl.FAMILY_V6, nil, nil); err != nil || route != nil {
+		t.Fatalf("interface with IPv6 switched off: %v, %v", route, err)
 	}
 }

@@ -139,6 +139,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 		}
 	}
 
+	// Nothing restarts the service after a failed start, so one group without a
+	// reachable gateway must not stop all others. Later edits report the error.
+	a.nfHelper.Starting = true
 	for _, group := range a.ruleSetSnapshot() {
 		if newCtx.Err() != nil {
 			return newCtx.Err()
@@ -147,6 +150,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return fmt.Errorf("failed to enable group: %w", err)
 		}
 	}
+	a.nfHelper.Starting = false
 	if err := newCtx.Err(); err != nil {
 		return err
 	}

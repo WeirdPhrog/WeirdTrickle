@@ -297,6 +297,12 @@ func (r *IPSetToLink) ensureRoutes(iface netlink.Link, snapshot *RouteSnapshot) 
 		}
 		var err error
 		f.routes[1], err = r.updateIfaceRoute(iface, f.family, f.routes[1], snapshot)
+		if err != nil && r.nh.Starting {
+			// The gateway may be unreachable for now. The blackhole route holds
+			// this traffic, and the network checks add the route later.
+			log.Warn().Str("iface", r.ifaceName).Err(err).Int("family", f.family).Msg("starting without a route to the interface")
+			err = nil
+		}
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -340,7 +346,8 @@ func (r *IPSetToLink) updateIfaceRoute(iface netlink.Link, family int, current *
 	// An unchanged gateway does not imply the route still exists: link/address
 	// changes can remove it, and a recreated interface gets a new index.
 	if err := netlink.RouteReplace(route); err != nil {
-		if errors.Is(err, unix.ENODEV) {
+		// EACCES: IPv6 is disabled on this interface (Linux 4.17 and newer).
+		if errors.Is(err, unix.ENODEV) || family == nl.FAMILY_V6 && errors.Is(err, unix.EACCES) {
 			log.Warn().Str("iface", r.ifaceName).Int("family", family).Msg("interface not ready for this IP family, skipping route")
 			return current, nil
 		}

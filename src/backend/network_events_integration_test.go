@@ -92,6 +92,17 @@ func TestRealRuleSetSyncDNSRemapAddresses(t *testing.T) {
 		}
 		return string(out)
 	}
+	// A bridge that no longer exists must not stop the others at startup.
+	a.config.Link = []string{"mtgone", "mtdns"}
+	a.publishConfigLocked()
+	quiet := &networkSubscription[netlink.LinkUpdate]{name: "links"}
+	found, err := a.startupLANAddresses(t.Context(), quiet, time.Now())
+	if err != nil || len(found) != len(addresses) {
+		t.Fatalf("one missing LAN interface: %v, %v", found, err)
+	}
+	a.config.Link = []string{"mtdns"}
+	a.publishConfigLocked()
+
 	add("192.0.2.11/24")
 	add("2001:db8:5353::2/64")
 	check(a.refreshDNSRemap())

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"magitrickle/utils/netfilterTools"
@@ -95,6 +96,13 @@ func (a *App) lanAddresses(allowMissing bool) ([]netlink.Addr, error) {
 	return addresses, nil
 }
 
+func (a *App) anyLANInterface() bool {
+	return slices.ContainsFunc(a.Config().Link, func(name string) bool {
+		_, err := netlink.LinkByName(name)
+		return err == nil
+	})
+}
+
 // Subscribe before the first lookup so creating the bridge between the
 // lookup and select cannot be missed. Never extend the deadline on events.
 func (a *App) startupLANAddresses(ctx context.Context, links *networkSubscription[netlink.LinkUpdate], deadline time.Time) ([]netlink.Addr, error) {
@@ -112,7 +120,14 @@ func (a *App) startupLANAddresses(ctx context.Context, links *networkSubscriptio
 			return nil, ctx.Err()
 		case <-timeout.C:
 			// A subscription may have been unavailable for the entire wait.
-			return a.lanAddresses(false)
+			addresses, err = a.lanAddresses(false)
+			if errors.As(err, &missing) && a.anyLANInterface() {
+				// Do not leave the other networks without DNS and routing. If the
+				// interface appears later, its address event adds it.
+				log.Warn().Err(err).Msg("starting without the missing LAN interfaces")
+				return a.lanAddresses(true)
+			}
+			return addresses, err
 		case _, ok := <-links.updates:
 			if !ok {
 				links.lost()
