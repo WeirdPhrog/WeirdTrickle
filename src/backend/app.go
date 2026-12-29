@@ -53,6 +53,7 @@ type App struct {
 	dnsMITM              *dnsMITMProxy.DNSMITMProxy
 	nfHelper             *netfilterTools.Helper
 	recordsCache         *recordsCache.Records
+	dnsAnswerMu          sync.Mutex // held while one answer is recorded in recordsCache
 	userRuleSets         []*RuleSet
 	subscriptionRuleSets []*RuleSet
 	dnsOverrider         *netfilterTools.PortRemap

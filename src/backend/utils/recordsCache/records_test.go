@@ -25,7 +25,7 @@ func TestCName(t *testing.T) {
 	r := New()
 	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60)
 	r.AddAlias("gateway.example.com", "example.com", 60)
-	records := r.GetAddresses("gateway.example.com")
+	_, records := r.IssueTargets("gateway.example.com")
 	if records == nil {
 		t.Fatal("no records")
 	}
@@ -179,6 +179,7 @@ func TestAliasUpdate(t *testing.T) {
 	r.AddAddress("target2", []byte{2, 2, 2, 2}, 60)
 
 	r.AddAlias("alias", "target1", 60)
+	r.IssueTargets("alias")
 	records := r.GetAddresses("alias")
 	if !bytes.Equal(records[0].Address, []byte{1, 1, 1, 1}) {
 		t.Fatal("should resolve to target1")
@@ -186,6 +187,7 @@ func TestAliasUpdate(t *testing.T) {
 
 	// Update alias to point to target2
 	r.AddAlias("alias", "target2", 60)
+	r.IssueTargets("alias")
 	records = r.GetAddresses("alias")
 	if len(records) != 2 || !bytes.Equal(records[1].Address, []byte{2, 2, 2, 2}) || !bytes.Equal(records[0].Address, []byte{1, 1, 1, 1}) {
 		t.Fatal("expected current and previously issued IPs")
@@ -197,7 +199,7 @@ func TestAliasUpdate(t *testing.T) {
 	if !records[0].Deadline.Equal(r.addresses["target1"][0].Deadline) {
 		t.Fatal("retained IP lifetime changed")
 	}
-	r.addresses["alias"][0].Deadline = time.Now().Add(-time.Second)
+	r.issued["alias"][0].Deadline = time.Now().Add(-time.Second)
 	if got := r.GetAddresses("alias"); len(got) != 1 || got[0].Address[0] != 2 {
 		t.Fatal("expired address retained")
 	}
@@ -254,7 +256,7 @@ func TestDeepCNameChain(t *testing.T) {
 	r.AddAlias("level2", "level3", 60)
 	r.AddAlias("level1", "level2", 60)
 
-	records := r.GetAddresses("level1")
+	_, records := r.IssueTargets("level1")
 	if records == nil {
 		t.Fatal("should resolve deep chain")
 	}
@@ -269,6 +271,8 @@ func TestListKnownDomains(t *testing.T) {
 	r.AddAddress("domain2.com", []byte{2, 2, 2, 2}, 60)
 	r.AddAlias("alias1.com", "domain1.com", 60)
 	r.AddAlias("alias2.com", "domain2.com", 60)
+	r.IssueTargets("alias1.com")
+	r.IssueTargets("alias2.com")
 
 	domains := r.ListKnownDomains()
 	if len(domains) != 4 {
@@ -328,16 +332,13 @@ func TestCleanup(t *testing.T) {
 	if slices.Contains(domains, "expired.com") {
 		t.Fatal("expired address should be cleaned up")
 	}
-	if slices.Contains(domains, "expired-alias.com") {
+	if r.aliases["expired-alias.com"] != nil {
 		t.Fatal("expired alias should be cleaned up")
 	}
 	if !slices.Contains(domains, "valid.com") {
 		t.Fatal("valid address should remain")
 	}
-	if !slices.Contains(domains, "valid-alias.com") {
-		t.Fatal("valid alias should remain")
-	}
-	if !slices.Contains(domains, "valid-expired-alias.com") {
+	if r.aliases["valid-alias.com"] == nil || r.aliases["valid-expired-alias.com"] == nil {
 		t.Fatal("valid alias should remain")
 	}
 }
@@ -410,6 +411,8 @@ func TestExpiredCNAMEStopsLearningBeforeCleanup(t *testing.T) {
 		r.AddAddress("target", net.IP{192, 0, 2, 1}, 90)
 		r.AddAlias("app", "middle", 1)
 		r.AddAlias("middle", "target", 10)
+		r.IssueTargets("app")
+		r.IssueTargets("middle")
 		time.Sleep(time.Second)
 		r.AddAddress("target", net.IP{192, 0, 2, 2}, 120)
 		if len(r.GetAddresses("app")) != 1 || len(r.GetAddresses("middle")) != 2 {

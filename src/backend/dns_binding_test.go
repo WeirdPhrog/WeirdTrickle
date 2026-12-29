@@ -1,8 +1,16 @@
 package magitrickle
 
 import (
+	"context"
+	"fmt"
+	"math/rand/v2"
 	"net"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"magitrickle/constant"
 	"magitrickle/utils/recordsCache"
@@ -106,5 +114,212 @@ func TestDirectAnswerDetachesFormerTargetBeforeProcessingAddresses(t *testing.T)
 	got := a.recordsCache.GetAddresses("app.example")
 	if len(got) != 1 || !got[0].Address.Equal(net.ParseIP("192.0.2.2")) {
 		t.Fatal("former target learned before direct answer")
+	}
+}
+
+// A browser asks for A, AAAA and HTTPS at once, and a site with several CDNs
+// can answer each with a different CNAME. No address may lose its way back to
+// the routed name, or the client would use it without a route.
+func TestSimultaneousAnswersWithDifferentCNAMEsStayRouted(t *testing.T) {
+	const rounds = 100
+	for name, answer := range map[string]func(cdn string, ip net.IP) []dns.RR{
+		"A": func(cdn string, ip net.IP) []dns.RR {
+			return []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: cdn, Rrtype: dns.TypeA, Ttl: 60}, A: ip}}
+		},
+		"HTTPS with an additional A": func(cdn string, ip net.IP) []dns.RR {
+			return []dns.RR{
+				&dns.HTTPS{SVCB: dns.SVCB{Hdr: dns.RR_Header{Name: cdn, Rrtype: dns.TypeHTTPS, Ttl: 60}, Priority: 1, Target: "svc." + cdn}},
+				&dns.A{Hdr: dns.RR_Header{Name: "svc." + cdn, Rrtype: dns.TypeA, Ttl: 60}, A: ip},
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+			a.publishConfigLocked()
+			for i := range rounds {
+				var wg sync.WaitGroup
+				for n, cdn := range []string{"a.cdn-one.example.", "b.cdn-two.example."} {
+					ip := net.IPv4(10, byte(n), byte(i>>8), byte(i)).To4()
+					cname := &dns.CNAME{Hdr: dns.RR_Header{Name: "www.example.", Rrtype: dns.TypeCNAME, Ttl: 60}, Target: cdn}
+					wg.Go(func() {
+						routes, err := a.recordAnswer(append([]dns.RR{cname}, answer(cdn, ip)...))
+						if err != nil || !slices.ContainsFunc(routes, func(r dnsRoute) bool {
+							return r.ip.Equal(ip) && slices.Contains(r.names, "www.example")
+						}) {
+							t.Errorf("%s would be returned without a route: %v", ip, err)
+						}
+					})
+				}
+				wg.Wait()
+			}
+			// Rebuilding the set must find them as well.
+			if got := len(a.recordsCache.GetAddresses("www.example")); got != 2*rounds {
+				t.Fatalf("the cache knows %d of %d addresses of the routed name", got, 2*rounds)
+			}
+		})
+	}
+}
+
+// The rebuilt set of a new name must not get what the shared target resolved to
+// for others. In a "direct" group such an address would bypass the VPN.
+func TestNewCNAMEDoesNotInheritFormerAddresses(t *testing.T) {
+	for name, former := range map[string][]string{
+		"expired HTTPS": {"cdn.example. 1 IN HTTPS 1 old.example.", "old.example. 60 IN A 192.0.2.1"},
+		"expired SVCB":  {"cdn.example. 1 IN SVCB 1 old.example.", "old.example. 60 IN A 192.0.2.1"},
+		"expired CNAME": {"cdn.example. 1 IN CNAME old.example.", "old.example. 60 IN A 192.0.2.1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+				a.config.Netfilter.IPSet.AdditionalTTL = 0
+				a.publishConfigLocked()
+				answer := func(records ...string) {
+					t.Helper()
+					var msg dns.Msg
+					for _, text := range records {
+						rr, err := dns.NewRR(text)
+						if err != nil {
+							t.Fatal(err)
+						}
+						msg.Answer = append(msg.Answer, rr)
+					}
+					if err := a.handleMessage(msg, nil, "udp"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				answer(former...)
+				time.Sleep(2 * time.Second)
+				answer("www.example. 60 IN CNAME cdn.example.", "cdn.example. 60 IN A 192.0.2.2")
+				for owner, want := range map[string]int{"www.example": 1, "cdn.example": 2} {
+					if got := a.recordsCache.GetAddresses(owner); len(got) != want {
+						t.Errorf("%s has %d addresses, want %d", owner, len(got), want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Rebuilding a group must give exactly the addresses that the answers gave it:
+// a lost one leaves a client without a route, a foreign one takes another route
+// than it should. Random answers are compared with a plain model that goes
+// through all links again after every answer.
+func TestRebuildMatchesRoutedAddresses(t *testing.T) {
+	names := []string{"www.example", "app.example", "one.example", "two.example", "svc.example"}
+	type lifetimes map[string]time.Time
+	extend := func(all map[string]lifetimes, name, key string, deadline time.Time) {
+		if all[name] == nil {
+			all[name] = make(lifetimes)
+		}
+		if deadline.After(all[name][key]) {
+			all[name][key] = deadline
+		}
+	}
+	live := func(entries lifetimes) string {
+		var list []string
+		for key, deadline := range entries {
+			if time.Now().Before(deadline) {
+				list = append(list, fmt.Sprintf("%s until %s", key, deadline.Format("05.000")))
+			}
+		}
+		slices.Sort(list)
+		return strings.Join(list, ", ")
+	}
+	for seed := range uint64(300) {
+		synctest.Test(t, func(t *testing.T) {
+			random := rand.New(rand.NewPCG(seed, 0))
+			a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+			a.config.Netfilter.IPSet.AdditionalTTL = 0
+			a.publishConfigLocked()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a.recordsCache.StartCleanup(ctx, 7*time.Second)
+			addresses, bindings, aliases := map[string]lifetimes{}, map[string]lifetimes{}, map[string]lifetimes{}
+			given, routed := map[string]lifetimes{}, map[string]lifetimes{}
+			var log []string
+			for range 25 {
+				time.Sleep(time.Duration(random.IntN(6)) * time.Second)
+				now := time.Now()
+				var answer []dns.RR
+				add := func(format string, args ...any) time.Time {
+					ttl := 1 + random.IntN(20)
+					text := fmt.Sprintf(format, append([]any{ttl}, args...)...)
+					rr, err := dns.NewRR(text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					log = append(log, now.Format("05 ")+rr.String())
+					answer = append(answer, rr)
+					return now.Add(time.Duration(ttl) * time.Second)
+				}
+				address := func(name string) {
+					ip := fmt.Sprintf("192.0.2.%d", random.IntN(8))
+					extend(addresses, name, ip, add("%[2]s. %[1]d IN A %[3]s", name, ip))
+					delete(aliases, name)
+				}
+				// A chain of up to two CNAMEs, then addresses, a service or nothing.
+				chain := random.Perm(len(names))
+				name := names[chain[0]]
+				for _, i := range chain[1 : 1+random.IntN(3)] {
+					deadline := add("%[2]s. %[1]d IN CNAME %[3]s.", name, names[i])
+					if !now.Before(aliases[name][names[i]]) {
+						delete(aliases, name)
+					}
+					extend(aliases, name, names[i], deadline)
+					name = names[i]
+				}
+				switch target := names[chain[3]]; random.IntN(5) {
+				case 0, 1:
+					address(name)
+				case 2:
+					extend(bindings, name, target, add("%[2]s. %[1]d IN HTTPS 1 %[3]s.", name, target))
+					if random.IntN(3) != 0 {
+						address(target)
+					}
+				case 3:
+					ip := fmt.Sprintf("192.0.2.%d", random.IntN(8))
+					extend(addresses, name, ip, add("%[2]s. %[1]d IN HTTPS 1 . ipv4hint=%[3]s", name, ip))
+				}
+				random.Shuffle(len(answer), func(i, j int) { answer[i], answer[j] = answer[j], answer[i] })
+				routes, err := a.recordAnswer(answer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, route := range routes {
+					for _, name := range route.names {
+						extend(routed, name, route.ip.String(), now.Add(time.Duration(route.ttl)*time.Second))
+					}
+				}
+				for _, owner := range names {
+					for queue, seen := []string{owner}, map[string]bool{owner: true}; len(queue) > 0; queue = queue[1:] {
+						for ip, deadline := range addresses[queue[0]] {
+							if now.Before(deadline) {
+								extend(given, owner, ip, deadline)
+							}
+						}
+						for _, links := range []map[string]lifetimes{aliases, bindings} {
+							for target, deadline := range links[queue[0]] {
+								if now.Before(deadline) && !seen[target] {
+									seen[target] = true
+									queue = append(queue, target)
+								}
+							}
+						}
+					}
+				}
+				for _, name := range names {
+					rebuilt := lifetimes{}
+					if slices.Contains(a.recordsCache.ListKnownDomains(), name) {
+						for _, address := range a.recordsCache.GetAddresses(name) {
+							rebuilt[address.Address.String()] = address.Deadline
+						}
+					}
+					if want := live(given[name]); live(rebuilt) != want || live(routed[name]) != want {
+						t.Fatalf("seed %d, %s\n  rebuilt: %s\n  routed:  %s\n  want:    %s\nanswers:\n%s",
+							seed, name, live(rebuilt), live(routed[name]), want, strings.Join(log, "\n"))
+					}
+				}
+			}
+		})
 	}
 }

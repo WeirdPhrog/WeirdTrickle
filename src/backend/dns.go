@@ -224,7 +224,36 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 			client = clientAddr.String()
 		}
 	}
-	records := append(append([]dns.RR(nil), msg.Answer...), msg.Extra...)
+	routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...))
+	errs := []error{err}
+	for _, route := range routes {
+		if event := log.Debug(); event.Enabled() {
+			event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
+				Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
+		}
+		errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.ttl))
+	}
+	return errors.Join(errs...)
+}
+
+// dnsRoute is an address with all names that lead to it, its own name first.
+type dnsRoute struct {
+	names []string
+	ip    net.IP
+	ttl   uint32
+}
+
+// recordAnswer remembers an answer and returns the addresses to route.
+//
+// Simultaneous answers can give one name different CNAMEs, and the cache keeps
+// only the latest. An answer is therefore recorded as a whole: if another one
+// replaced the CNAME halfway, the client would get an address that no longer
+// leads to the routed name and has no route. Routing can wait for an update of
+// the rules, so it must stay outside the lock.
+func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
+	additional := a.Config().Netfilter.IPSet.AdditionalTTL
+	a.dnsAnswerMu.Lock()
+	defer a.dnsAnswerMu.Unlock()
 	// Learn the whole alias graph before any addresses, regardless of RR order.
 	for _, rr := range records {
 		switch v := rr.(type) {
@@ -234,83 +263,65 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 				a.recordsCache.DetachAlias(trimFQDN(rr.Header().Name))
 			}
 		case *dns.CNAME:
-			a.recordsCache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL))
+			a.recordsCache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, additional))
 		default:
 			if binding := serviceBinding(rr); binding != nil {
-				a.recordsCache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL))
+				a.recordsCache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, additional))
 			}
 		}
 	}
+	var routes []dnsRoute
 	var errs []error
+	add := func(header dns.RR_Header, ip net.IP, size int) {
+		name := trimFQDN(header.Name)
+		if len(ip) != size {
+			errs = append(errs, fmt.Errorf("invalid address for %s", name))
+			return
+		}
+		ttl := routingTTL(header.Ttl, additional)
+		if header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB {
+			a.recordsCache.AddHint(name, ip, ttl)
+		} else {
+			a.recordsCache.AddAddress(name, ip, ttl)
+		}
+		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, ttl})
+	}
+	addTargets := func(name string) {
+		names, addresses := a.recordsCache.IssueTargets(name)
+		now := time.Now()
+		for _, address := range addresses {
+			if ttl := remainingTTL(address.Deadline, now); ttl != 0 {
+				routes = append(routes, dnsRoute{names, address.Address, ttl})
+			}
+		}
+	}
 	for _, rr := range records {
 		switch v := rr.(type) {
 		case *dns.A:
-			errs = append(errs, a.processARecord(*v, idStr, client, network))
+			add(v.Hdr, v.A.To4(), net.IPv4len)
 		case *dns.AAAA:
-			errs = append(errs, a.processAAAARecord(*v, idStr, client, network))
+			add(v.Hdr, v.AAAA, net.IPv6len)
 		case *dns.CNAME:
-			errs = append(errs, a.routeCachedAddresses(trimFQDN(v.Hdr.Name)))
+			addTargets(trimFQDN(v.Hdr.Name))
 		default:
 			if binding := serviceBinding(rr); binding != nil {
 				for _, value := range binding.Value {
 					switch hints := value.(type) {
 					case *dns.SVCBIPv4Hint:
 						for _, ip := range hints.Hint {
-							errs = append(errs, a.processARecord(dns.A{Hdr: binding.Hdr, A: ip.To4()}, idStr, client, network))
+							add(binding.Hdr, ip.To4(), net.IPv4len)
 						}
 					case *dns.SVCBIPv6Hint:
 						for _, ip := range hints.Hint {
-							errs = append(errs, a.processAAAARecord(dns.AAAA{Hdr: binding.Hdr, AAAA: ip.To16()}, idStr, client, network))
+							add(binding.Hdr, ip.To16(), net.IPv6len)
 						}
 					}
 				}
-				errs = append(errs, a.routeCachedAddresses(trimFQDN(binding.Hdr.Name)))
+				addTargets(trimFQDN(binding.Hdr.Name))
 			}
 		}
 	}
-	return errors.Join(errs...)
-}
-
-func (a *App) processARecord(record dns.A, idStr, client, network string) error {
-	ip := record.A.To4()
-	if ip == nil {
-		return fmt.Errorf("invalid A address for %s", record.Hdr.Name)
-	}
-	return a.processDNSAddress(record.Hdr, ip, idStr, client, network)
-}
-
-func (a *App) processAAAARecord(record dns.AAAA, idStr, client, network string) error {
-	if len(record.AAAA) != net.IPv6len {
-		return fmt.Errorf("invalid AAAA address for %s", record.Hdr.Name)
-	}
-	return a.processDNSAddress(record.Hdr, record.AAAA, idStr, client, network)
-}
-
-func (a *App) processDNSAddress(header dns.RR_Header, ip net.IP, idStr, client, network string) error {
-	name := trimFQDN(header.Name)
-	ttl := routingTTL(header.Ttl, a.Config().Netfilter.IPSet.AdditionalTTL)
-	if header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB {
-		a.recordsCache.AddHint(name, ip, ttl)
-	} else {
-		a.recordsCache.AddAddress(name, ip, ttl)
-	}
-	if event := log.Debug(); event.Enabled() {
-		event.Str("id", idStr).Str("name", name).Str("address", ip.String()).
-			Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
-	}
-	return a.routeDNSAddress(a.recordsCache.GetAliases(name), ip, ttl)
-}
-
-func (a *App) routeCachedAddresses(name string) error {
-	names := a.recordsCache.GetAliases(name)
-	var errs []error
-	now := time.Now()
-	for _, address := range a.recordsCache.GetAddresses(name) {
-		if ttl := remainingTTL(address.Deadline, now); ttl != 0 {
-			errs = append(errs, a.routeDNSAddress(names, address.Address, ttl))
-		}
-	}
-	return errors.Join(errs...)
+	return routes, errors.Join(errs...)
 }
 
 func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {

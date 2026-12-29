@@ -24,7 +24,11 @@ type Records struct {
 
 	// Раздельные map'ы вместо map[string]interface{}
 	addresses map[string][]*Address
-	aliases   map[string]*Alias
+	// Addresses that clients got for a name through a CNAME or an HTTPS/SVCB
+	// target. They stay with this name until their own deadline, but a name that
+	// starts to lead to it later must not inherit them.
+	issued  map[string][]*Address
+	aliases map[string]*Alias
 	// HTTPS/SVCB may advertise several targets for the same owner.
 	bindings        map[string]map[string]time.Time
 	reverseBindings map[string]map[string]time.Time
@@ -62,12 +66,23 @@ func (r *Records) AddAlias(domainName, alias string, ttl uint32) {
 
 	// Добавляем reverse alias
 	r.reverseAliases[alias] = append(r.reverseAliases[alias], domainName)
-	if ttl > 0 {
-		// The target may have been cached before its CNAME arrived.
-		for _, addr := range r.addressesLocked(alias) {
-			r.rememberAddressLocked(domainName, addr.Address, addr.Deadline)
+}
+
+// IssueTargets returns the addresses that name leads to now and all names that
+// lead to it, and remembers the addresses for these names. Call it for the owner
+// of a CNAME or HTTPS/SVCB record after learning all links of the answer: the
+// target may have been cached before.
+func (r *Records) IssueTargets(name string) ([]string, []*Address) {
+	name = strings.ToLower(name)
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	names, addresses := r.aliasesLocked(name), r.targetsLocked(name)
+	for _, owner := range names {
+		for _, addr := range addresses {
+			remember(r.issued, owner, addr.Address, addr.Deadline)
 		}
 	}
+	return names, addresses
 }
 
 func (r *Records) removeReverseAlias(alias, domainName string) {
@@ -116,23 +131,20 @@ func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct boo
 	if direct {
 		r.detachAliasLocked(name)
 	}
-	r.rememberAddressLocked(name, addr, time.Now().Add(time.Duration(ttl)*time.Second))
-}
-
-// Retain each issued IP with its own deadline. Once a CNAME expires or
-// changes, its former target must neither add new IPs nor extend old ones.
-func (r *Records) rememberAddressLocked(name string, addr net.IP, deadline time.Time) {
-	r.addAddressLocked(name, addr, deadline)
-	if len(r.reverseAliases[name]) == 0 {
+	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
+	remember(r.addresses, name, addr, deadline)
+	if len(r.reverseAliases[name]) == 0 && len(r.reverseBindings[name]) == 0 {
 		return
 	}
-	for _, owner := range r.aliasesLocked(name, false)[1:] {
-		r.addAddressLocked(owner, addr, deadline)
+	// Once a CNAME or an HTTPS/SVCB target expires or changes, it must neither
+	// add new IPs nor extend old ones, but the client still uses those it has got.
+	for _, owner := range r.aliasesLocked(name)[1:] {
+		remember(r.issued, owner, addr, deadline)
 	}
 }
 
-func (r *Records) addAddressLocked(domainName string, addr net.IP, deadline time.Time) {
-	addresses := r.addresses[domainName]
+func remember(all map[string][]*Address, domainName string, addr net.IP, deadline time.Time) {
+	addresses := all[domainName]
 	for _, aRecord := range addresses {
 		// Compare bytes, not net.IP.Equal: a 4-byte A address and a 16-byte
 		// IPv4-mapped AAAA address are routed through different ipsets.
@@ -146,7 +158,7 @@ func (r *Records) addAddressLocked(domainName string, addr net.IP, deadline time
 		}
 	}
 
-	r.addresses[domainName] = append(addresses, &Address{
+	all[domainName] = append(addresses, &Address{
 		Address:  bytes.Clone(addr),
 		Deadline: deadline,
 	})
@@ -178,10 +190,10 @@ func (r *Records) GetAliases(domainName string) []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
-	return r.aliasesLocked(domainName, true)
+	return r.aliasesLocked(domainName)
 }
 
-func (r *Records) aliasesLocked(domainName string, includeBindings bool) []string {
+func (r *Records) aliasesLocked(domainName string) []string {
 	result := []string{domainName}
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
@@ -200,9 +212,6 @@ func (r *Records) aliasesLocked(domainName string, includeBindings bool) []strin
 			seen[pointing] = struct{}{}
 			result = append(result, pointing)
 		}
-		if !includeBindings {
-			continue
-		}
 		for owner, deadline := range r.reverseBindings[current] {
 			if !now.Before(deadline) {
 				continue
@@ -217,21 +226,24 @@ func (r *Records) aliasesLocked(domainName string, includeBindings bool) []strin
 	return result
 }
 
+// GetAddresses returns every address that clients may still use for the name.
+// It must not follow the links: a group can be rebuilt while an answer is being
+// learned, when a new link still leads to a former target.
 func (r *Records) GetAddresses(domainName string) []*Address {
 	domainName = strings.ToLower(domainName)
 	r.locker.RLock()
 	defer r.locker.RUnlock()
-	return r.addressesLocked(domainName)
+	return liveAddresses(r.addresses[domainName], r.issued[domainName])
 }
 
-func (r *Records) addressesLocked(domainName string) []*Address {
+// targetsLocked returns the addresses that the name leads to now.
+func (r *Records) targetsLocked(domainName string) []*Address {
 	now := time.Now()
 	seen := make(map[string]struct{})
 	seen[domainName] = struct{}{}
 
 	queue := []string{domainName}
-	var result []*Address
-	byIP := make(map[string]*Address)
+	var found [][]*Address
 	for len(queue) > 0 {
 		domainName, queue = queue[0], queue[1:]
 		for target, deadline := range r.bindings[domainName] {
@@ -242,19 +254,7 @@ func (r *Records) addressesLocked(domainName string) []*Address {
 		}
 		// An owner can still have live A/AAAA or HTTPS hints when it
 		// switches to a CNAME. Walk both paths, including chained aliases.
-		for _, addr := range r.addresses[domainName] {
-			if now.Before(addr.Deadline) {
-				if prior := byIP[string(addr.Address)]; prior != nil {
-					if addr.Deadline.After(prior.Deadline) {
-						prior.Deadline = addr.Deadline
-					}
-					continue
-				}
-				copy := &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline}
-				byIP[string(addr.Address)] = copy
-				result = append(result, copy)
-			}
-		}
+		found = append(found, r.addresses[domainName])
 
 		alias, ok := r.aliases[domainName]
 		if !ok || !now.Before(alias.Deadline) {
@@ -268,24 +268,46 @@ func (r *Records) addressesLocked(domainName string) []*Address {
 		seen[alias.Alias] = struct{}{}
 		queue = append(queue, alias.Alias)
 	}
+	return liveAddresses(found...)
+}
+
+// liveAddresses copies the unexpired addresses, each IP once with its longest
+// lifetime.
+func liveAddresses(lists ...[]*Address) []*Address {
+	now := time.Now()
+	var result []*Address
+	byIP := make(map[string]*Address)
+	for _, addresses := range lists {
+		for _, addr := range addresses {
+			if !now.Before(addr.Deadline) {
+				continue
+			}
+			if prior := byIP[string(addr.Address)]; prior != nil {
+				if addr.Deadline.After(prior.Deadline) {
+					prior.Deadline = addr.Deadline
+				}
+				continue
+			}
+			copy := &Address{Address: bytes.Clone(addr.Address), Deadline: addr.Deadline}
+			byIP[string(addr.Address)] = copy
+			result = append(result, copy)
+		}
+	}
 	return result
 }
 
+// ListKnownDomains returns the names that have addresses.
 func (r *Records) ListKnownDomains() []string {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 
 	// Собираем уникальные домены из обоих map'ов
-	domains := make(map[string]struct{}, len(r.addresses)+len(r.aliases))
+	domains := make(map[string]struct{}, len(r.addresses)+len(r.issued))
 
 	for name := range r.addresses {
 		domains[name] = struct{}{}
 	}
-
-	for name := range r.aliases {
-		domains[name] = struct{}{}
-	}
-	for name := range r.bindings {
+	for name := range r.issued {
 		domains[name] = struct{}{}
 	}
 
@@ -304,19 +326,21 @@ func (r *Records) cleanupRecords() {
 	now := time.Now()
 
 	// Очистка адресов
-	for name, addresses := range r.addresses {
-		idx := 0
-		for _, addr := range addresses {
-			if now.Before(addr.Deadline) {
-				addresses[idx] = addr
-				idx++
+	for _, all := range []map[string][]*Address{r.addresses, r.issued} {
+		for name, addresses := range all {
+			idx := 0
+			for _, addr := range addresses {
+				if now.Before(addr.Deadline) {
+					addresses[idx] = addr
+					idx++
+				}
 			}
-		}
-		if idx == 0 {
-			delete(r.addresses, name)
-		} else {
-			clear(addresses[idx:])
-			r.addresses[name] = addresses[:idx]
+			if idx == 0 {
+				delete(all, name)
+			} else {
+				clear(addresses[idx:])
+				all[name] = addresses[:idx]
+			}
 		}
 	}
 
@@ -363,6 +387,7 @@ func (r *Records) StartCleanup(ctx context.Context, interval time.Duration) {
 func New() *Records {
 	return &Records{
 		addresses:       make(map[string][]*Address),
+		issued:          make(map[string][]*Address),
 		aliases:         make(map[string]*Alias),
 		bindings:        make(map[string]map[string]time.Time),
 		reverseBindings: make(map[string]map[string]time.Time),
