@@ -164,7 +164,8 @@ func (g *RuleSet) addSubnet(prefix netip.Prefix, ttl netfilterTools.IPSetTimeout
 }
 
 // covers reports whether the set routes an address, whichever name led to it. A
-// set that waits for recovery may also do so with what is left of it.
+// set that waits for recovery may also do so with what is left of it, and its
+// rules decide about the addresses that it lacks.
 func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
@@ -178,10 +179,16 @@ func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 			}
 		}
 	}
-	if !g.ConfiguredEnabled() || g.has(g.Model()) {
+	if !g.ConfiguredEnabled() {
 		return false, nil
 	}
-	// The ipset could not be filled, so its rules have to tell.
+	if domains := g.model.Load().domains; g.restoreState.Load() != nil && !domains.Empty() &&
+		domains.Matches(g.app.recordsCache.GetNames(addr.AsSlice())) {
+		return true, nil
+	}
+	if g.has(g.Model()) {
+		return false, nil
+	}
 	for _, rule := range g.RuleModels() {
 		if !rule.IsEnabled() || rule.Type != models.RuleTypeSubnet && rule.Type != models.RuleTypeSubnet6 {
 			continue
@@ -193,6 +200,16 @@ func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// contains looks into the kernel, whatever state the set is in.
+func (g *RuleSet) contains(addr netip.Addr) (bool, error) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if g.ipset == nil {
+		return false, nil
+	}
+	return g.ipset.Contains(addr)
 }
 
 // linked reports whether the firewall state includes the rules of the set.
@@ -401,7 +418,9 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 			}
 		}
 	}
-	if !g.has(model) && (keepOld || !used) {
+	// A route that is not in use may lose addresses at once, and must do so
+	// before it is linked: an exemption would let them pass.
+	if !g.has(model) && keepOld || !used && (g.extra || !g.has(model)) {
 		if err := g.sync(used); err != nil {
 			errs = append(errs, err)
 			if !restoring || direct && !used {

@@ -209,16 +209,20 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 		}
 	}
 	keepOld := restoring || reordered || len(changes) > 1
-	var gaps []routingGap // An edit does not even start if it depends on one.
+	var gaps []routingGap     // An edit does not even start if it depends on one.
+	var unlinked []routingGap // The kernel may lack the rules until the next commit.
 	if restoring {
 		gaps = a.gaps(changes, true)
 	}
 	prepare := func(c ruleSetChange) {
-		block := reordered || c.checkGaps(gaps, order) != nil
+		block := reordered || c.checkGaps(slices.Concat(gaps, unlinked), changes, order) != nil
 		run(c, func() error { return c.set.prepare(c.model, keepOld, block, restoring) })
 		if restoring {
 			if missing := c.set.missing(true); len(missing) != 0 {
 				gaps = append(gaps, routingGap{c.set, missing})
+			}
+			if errors.Is(failed[c.set], netfilterTools.ErrCommit) {
+				unlinked = append(unlinked, routingGap{c.set, c.set.missing(false)})
 			}
 		}
 	}
@@ -251,7 +255,7 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 	unprepared := failed // finish checks and repeats whatever has failed before.
 	failed = make(map[*RuleSet]error)
 	for _, c := range changes {
-		gap := c.checkGaps(gaps, order)
+		gap := c.checkGaps(gaps, changes, order)
 		if waitAll || (!ready || gap != nil) && c.set.mustWait(gap != nil) {
 			failed[c.set] = errors.Join(unprepared[c.set], cmp.Or(gap, errWaiting))
 		} else {
@@ -289,7 +293,7 @@ func (a *App) restore(changes []ruleSetChange, order []*RuleSet, subscription, r
 		err = c.set.suspend(err, now)
 		errs = append(errs, fmt.Errorf("restore routing for %s: %w", c.set.RuntimeKey(), err))
 	}
-	err := errors.Join(errs...)
+	err := errors.Join(append(errs, a.holdBehindGaps(now))...)
 	// After a failure of the firewall the event loop soon commits again and then
 	// repeats the restoration once, without backoff. If that fails too, the sets
 	// wait for their next retry, unless the kernel still lacks some rules. Other
@@ -415,7 +419,7 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		}
 		return next, nil
 	}
-	if err := a.checkEdit(edited, order); err != nil {
+	if err := a.checkEdit(edited, oldTier, order, reordered); err != nil {
 		return nil, err
 	}
 	failed, err := a.applyChanges(edited, order, subscription, reordered, false)

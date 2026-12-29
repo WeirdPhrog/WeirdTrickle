@@ -834,6 +834,19 @@ func TestRealRuleSetSyncForeignAddresses(t *testing.T) {
 			if route := firewalls[0].route(t, addr); route != test.want {
 				t.Fatalf("the address goes to %s, want %s", route, test.want)
 			}
+			// A retry that fails must not route it either, not even for a moment.
+			netfilterTools.FakeIPSetErrors(func(set string, _ net.IP) error {
+				if route := firewalls[0].route(t, addr); route != test.want && route != "nowhere" {
+					t.Errorf("the address goes to %s during a retry", route)
+				}
+				if set == to {
+					return errors.New("injected failure")
+				}
+				return nil
+			})
+			if a.retryRoutingRestores(time.Now().Add(time.Hour)) == nil {
+				t.Fatal("test setup: the retry did not fail")
+			}
 			broken = false
 			netfilterTools.FakeIPSetErrors(nil)
 			if err := a.ReplaceGroups(before); err != nil || len(a.RoutingStatus()) != 0 {
@@ -1034,6 +1047,341 @@ func TestRealRuleSetSyncEditsWithoutFirewall(t *testing.T) {
 	}
 }
 
+// While a failed edit is undone, commits may still fail. A group must not get its
+// address back before the rules of the group that decides about it are in the
+// kernel again.
+func TestRealRuleSetSyncUndoWithoutCommits(t *testing.T) {
+	addVPNs(t)
+	const addr = "198.51.100.1"
+	low, high, last := subnetGroup(1, "mt-vpn1", addr), subnetGroup(2, "mt-vpn2", addr), subnetGroup(3, "mt-vpn1", "198.51.100.3")
+	before := []*models.Group{low, high, last}
+	after := []*models.Group{subnetGroup(1, "mt-vpn1", "198.51.100.2"), subnetGroup(4, "mt-vpn1", "198.51.100.4")}
+	for from := 1; ; from++ {
+		commits := 0
+		for _, count := range []int{1, 2, 3, 4, 6, 1000} {
+			var firewalls []*strictFirewall
+			var a *App
+			commits = -1 << 30
+			check := func() {
+				t.Helper()
+				if route := firewalls[0].route(t, addr); route != "mt-vpn2" && route != "wan" && route != "nowhere" {
+					t.Fatalf("commits %d to %d fail: the address goes to %s at commit %d", from, from+count-1, route, commits)
+				}
+			}
+			a, firewalls = newStrictApp(t, func() (bool, bool) {
+				if commits++; commits > 0 {
+					check()
+				}
+				return commits >= from && commits < from+count, false
+			})
+			if err := a.ReplaceGroups(before); err != nil {
+				t.Fatal(err)
+			}
+			commits = 0
+			err := a.ReplaceGroups(after)
+			check()
+			if (err != nil) != (commits >= from) {
+				t.Fatalf("commits %d to %d fail: %v", from, from+count-1, err)
+			}
+			made := commits
+			commits = -1 << 30
+			if err := errors.Join(a.reapplyFirewall(), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+			commits = made
+		}
+		if commits < from {
+			return // No commit has failed.
+		}
+	}
+}
+
+// replaceSets replaces the groups, or the subscriptions with the same rules.
+func replaceSets(a *App, subscriptions bool, sets ...*models.Group) error {
+	if !subscriptions {
+		return a.ReplaceGroups(sets)
+	}
+	var list []*models.Subscription
+	for _, g := range sets {
+		sub := &models.Subscription{ID: g.ID, Interface: g.Interface, Enable: g.Enable}
+		for _, rule := range g.Rules {
+			sub.Rules = append(sub.Rules, &models.SubscriptionRule{ID: rule.ID, Type: rule.Type, Rule: rule.Rule, Enable: rule.Enable})
+		}
+		list = append(list, sub)
+	}
+	return a.ReplaceSubscriptions(list)
+}
+
+// lose takes all addresses from a set, which waits for recovery from then on. It
+// cannot be filled again before FakeIPSetErrors(nil). It has kept ones, but only
+// for a short time.
+func (g *RuleSet) lose(t *testing.T, kept ...string) {
+	t.Helper()
+	err := errors.New("injected failure")
+	if err := g.ipset.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range kept {
+		if err := g.ipset.Add(netip.MustParsePrefix(addr+"/32"), new(uint32(100))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.forget()
+	netfilterTools.FakeIPSetErrors(func(name string, ip net.IP) error {
+		if strings.Contains(name, "_"+g.RuntimeKey()+"_") && (len(kept) == 0 || ip != nil) {
+			return err
+		}
+		return nil
+	})
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	_ = g.suspend(err, time.Now())
+	g.app.routingRestoresPending.Store(true)
+}
+
+// nameGroup has a domain rule for each name.
+func nameGroup(id byte, iface string, names ...string) *models.Group {
+	g := &models.Group{ID: intID.ID{id}, Interface: iface, Enable: true}
+	for i, name := range names {
+		g.Rules = append(g.Rules, &models.Rule{ID: intID.ID{id, 100, byte(i)}, Type: models.RuleTypeDomain, Rule: name, Enable: true})
+	}
+	return g
+}
+
+// Other groups hold the address of a group that has lost it. No edit may end that
+// sooner, neither with rules for a shorter time nor with another order.
+func TestRealRuleSetSyncEditsKeepHolding(t *testing.T) {
+	addVPNs(t)
+	const addr, other = "198.51.100.1", "198.51.100.2"
+	const short, long = "short.example", "long.example"
+	type groups = []*models.Group
+	lacking, exempt := subnetGroup(9, "mt-vpn1", addr), subnetGroup(9, netfilterTools.Direct, addr)
+	block, second, third := subnetGroup(1, netfilterTools.Blackhole, addr), subnetGroup(2, "mt-vpn2", addr), subnetGroup(3, "mt-vpn2", addr)
+	first := subnetGroup(4, "mt-vpn1", addr)
+	blockNames := func(names ...string) *models.Group { return nameGroup(1, netfilterTools.Blackhole, names...) }
+	both := subnetGroup(1, netfilterTools.Blackhole, addr)
+	both.Rules = append(both.Rules, blockNames(short).Rules...)
+	renamed := blockNames(long)
+	renamed.Name = "renamed"
+	for _, test := range []struct {
+		name          string
+		before, after groups
+		rejected      bool
+		want          string // the route of the address, before the edit if that is rejected
+	}{
+		{"subnet to name", groups{block, lacking}, groups{blockNames(long), lacking}, true, "nowhere"},
+		{"to a shorter name", groups{blockNames(long), lacking}, groups{blockNames(short), lacking}, true, "nowhere"},
+		{"without the longer name", groups{blockNames(short, long), lacking}, groups{blockNames(short), lacking}, true, "nowhere"},
+		{"without the shorter name", groups{blockNames(short, long), lacking}, groups{blockNames(long), lacking}, false, "nowhere"},
+		{"without the name", groups{both, lacking}, groups{block, lacking}, false, "nowhere"},
+		{"name to subnet", groups{blockNames(short), lacking}, groups{block, lacking}, false, "nowhere"},
+		{"rename", groups{blockNames(long), lacking}, groups{renamed, lacking}, false, "nowhere"},
+		{"subnet to name after it", groups{lacking, second}, groups{lacking, nameGroup(2, "mt-vpn2", long)}, true, "mt-vpn2"},
+
+		{"nothing left but no VPN", groups{block, exempt}, groups{exempt}, false, "wan"},
+		{"VPN left beside no VPN", groups{second, block, exempt}, groups{second, exempt}, true, "nowhere"},
+		{"blackhole left beside no VPN", groups{subnetGroup(5, netfilterTools.Blackhole, addr), block, exempt}, groups{subnetGroup(5, netfilterTools.Blackhole, addr), exempt}, false, "nowhere"},
+
+		{"VPN ahead of a blackhole", groups{second, block, lacking}, groups{block, second, lacking}, true, "nowhere"},
+		{"blackhole ahead of VPN", groups{block, second, lacking}, groups{second, block, lacking}, false, "nowhere"},
+		{"ahead of another VPN", groups{second, first, lacking}, groups{first, second, lacking}, true, "mt-vpn1"},
+		{"ahead of the same VPN", groups{second, third, lacking}, groups{third, second, lacking}, false, "mt-vpn2"},
+		{"without the address", groups{subnetGroup(2, "mt-vpn2", other), block, lacking}, groups{block, subnetGroup(2, "mt-vpn2", other), lacking}, false, "nowhere"},
+		{"behind it", groups{lacking, second}, groups{second, lacking}, true, "mt-vpn2"},
+		{"blackhole behind it", groups{lacking, block}, groups{block, lacking}, false, "nowhere"},
+		{"ahead of it", groups{second, lacking}, groups{lacking, second}, false, "mt-vpn2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+			ip := net.ParseIP(addr).To4()
+			a.recordsCache.AddAddress(short, ip, 100)
+			a.recordsCache.AddAddress(long, ip, 1000)
+			if err := a.ReplaceGroups(test.before); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(test.before, func(g *models.Group) bool { return g.ID == lacking.ID })
+			a.userRuleSets[i].lose(t)
+			err := a.ReplaceGroups(test.after)
+			if route := firewalls[0].route(t, addr); route != test.want || (err != nil) != test.rejected {
+				t.Fatalf("the address goes to %s, want %s; rejected: %t, want %t: %v", route, test.want, err != nil, test.rejected, err)
+			}
+			netfilterTools.FakeIPSetErrors(nil)
+			if err := errors.Join(a.ReplaceGroups(test.after), checkLeftovers(a)); err != nil || len(a.RoutingStatus()) != 0 {
+				t.Fatalf("the edit does not work after the recovery: %v %+v", err, a.RoutingStatus())
+			}
+			if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A group may still have an address, but not for as long as its rules ask for.
+func TestRealRuleSetSyncAddressForShortTime(t *testing.T) {
+	addVPNs(t)
+	const addr = "198.51.100.1"
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	block, lacking := subnetGroup(1, netfilterTools.Blackhole, addr), subnetGroup(9, "mt-vpn1", addr)
+	if err := a.ReplaceGroups([]*models.Group{block, lacking}); err != nil {
+		t.Fatal(err)
+	}
+	a.userRuleSets[1].lose(t, addr)
+	if err := a.ReplaceGroups([]*models.Group{lacking}); err == nil {
+		t.Fatal("the address will be free when its time is over")
+	}
+	netfilterTools.FakeIPSetErrors(nil)
+	if err := errors.Join(a.ReplaceGroups([]*models.Group{lacking}), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Groups decide before subscriptions, so only the order of the latter matters to
+// a set of the other list that has lost the address.
+func TestRealRuleSetSyncOrderOfOtherList(t *testing.T) {
+	addVPNs(t)
+	const addr = "198.51.100.1"
+	lacking, low, high := subnetGroup(9, "mt-vpn1", addr), subnetGroup(1, "mt-vpn2", addr), subnetGroup(2, "mt-vpn1", addr)
+	for _, subscriptions := range []bool{true, false} {
+		a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+		if err := errors.Join(replaceSets(a, subscriptions, low, high), replaceSets(a, !subscriptions, lacking)); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range a.ruleSetSnapshotLocked() {
+			if g.IDValue() == lacking.ID {
+				g.lose(t)
+			}
+		}
+		err := replaceSets(a, subscriptions, high, low)
+		want := map[bool]string{true: "mt-vpn1", false: "mt-vpn2"}[subscriptions]
+		if route := firewalls[0].route(t, addr); route != want || (err != nil) != subscriptions {
+			t.Fatalf("subscriptions: %t, the address goes to %s, want %s: %v", subscriptions, route, want, err)
+		}
+		netfilterTools.FakeIPSetErrors(nil)
+		if err := errors.Join(replaceSets(a, subscriptions, high, low), replaceSets(a, true), replaceSets(a, false), checkLeftovers(a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What a blackhole should block must not get through the VPN of another set.
+func TestRealRuleSetSyncLackingBlackhole(t *testing.T) {
+	addVPNs(t)
+	const addr, own = "198.51.100.1", "198.51.100.2"
+	for _, test := range []struct {
+		name          string
+		iface         string // of the group that has lost the address
+		subscriptions bool   // the list of the set that has it too
+		after         bool   // the group of the VPN decides before the other one
+		waiting       int
+		want          string // the route of the address
+	}{
+		{"group", netfilterTools.Blackhole, false, false, 2, "nowhere"},
+		{"subscription", netfilterTools.Blackhole, true, false, 2, "nowhere"},
+		{"group after it", netfilterTools.Blackhole, false, true, 1, "mt-vpn2"},
+		{"other VPN", "mt-vpn1", false, false, 1, "mt-vpn2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			broken := false
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return broken, false })
+			lacking, holding, unrelated := subnetGroup(9, test.iface, addr), subnetGroup(1, "mt-vpn2", addr, own), subnetGroup(3, "mt-vpn2", "198.51.100.3")
+			groups := []*models.Group{lacking, unrelated}
+			var err error
+			switch {
+			case test.subscriptions:
+				err = replaceSets(a, true, holding)
+			case test.after:
+				groups = append(groups, holding)
+			default:
+				groups = slices.Insert(groups, 0, holding)
+			}
+			if err := errors.Join(err, a.ReplaceGroups(groups)); err != nil {
+				t.Fatal(err)
+			}
+			check := func(waiting int, routes map[string]string) {
+				t.Helper()
+				for addr, want := range routes {
+					if route := firewalls[0].route(t, addr); route != want {
+						t.Fatalf("%s goes to %s, want %s", addr, route, want)
+					}
+				}
+				if status := a.RoutingStatus(); len(status) != waiting {
+					t.Fatalf("%d sets wait, want %d: %+v", len(status), waiting, status)
+				}
+			}
+			a.userRuleSets[slices.Index(groups, lacking)].lose(t)
+			for i := range 2 { // The second retry finds the traffic held.
+				broken = i == 0
+				if a.retryRoutingRestores(time.Now().Add(time.Duration(i+1)*time.Hour)) == nil {
+					t.Fatal("test setup: the retry did not fail")
+				}
+				check(test.waiting, map[string]string{addr: test.want, own: test.want, "198.51.100.3": "mt-vpn2"})
+				if held := test.waiting > 1; a.firewallDirty.Load() != held {
+					t.Fatalf("a repair of the firewall is due: %t, want %t", !held, held)
+				}
+			}
+			if err := a.reapplyFirewall(); err != nil {
+				t.Fatal(err)
+			}
+			// Without the blackhole the address is no longer blocked.
+			groups = slices.DeleteFunc(groups, func(g *models.Group) bool { return g == lacking })
+			if err := a.ReplaceGroups(groups); err != nil {
+				t.Fatal(err)
+			}
+			check(0, map[string]string{addr: "mt-vpn2", own: "mt-vpn2"})
+			netfilterTools.FakeIPSetErrors(nil)
+			if err := errors.Join(a.ReplaceGroups(nil), a.ReplaceSubscriptions(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Another name may lead to an address of a group that has lost it.
+func TestRealRuleSetSyncDNSOfLackingGroup(t *testing.T) {
+	addVPNs(t)
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	known, learned, free := net.IPv4(198, 51, 100, 1).To4(), net.IPv4(198, 51, 100, 2).To4(), net.IPv4(198, 51, 100, 3).To4()
+	ask := func(name string, ip net.IP) error {
+		a.recordsCache.AddAddress(name, ip, 100)
+		return a.routeDNSAddress([]string{name}, ip, 100)
+	}
+	const own, other, shared = "own.example", "other.example", "shared.example"
+	lacking, healthy := nameGroup(9, "mt-vpn1", own), nameGroup(1, "mt-vpn2", shared)
+	holding := nameGroup(2, netfilterTools.Blackhole, "held.example")
+	if err := errors.Join(a.ReplaceGroups([]*models.Group{holding, healthy, lacking}), ask(own, known), ask(other, known), ask("held.example", known)); err != nil {
+		t.Fatal(err)
+	}
+	a.userRuleSets[2].lose(t)
+	if ask(own, learned) == nil {
+		t.Fatal("test setup: the group answers DNS")
+	}
+	for _, ip := range []net.IP{known, learned} {
+		for _, name := range []string{other, shared} {
+			if err := ask(name, ip); err == nil {
+				t.Fatalf("%s has got %s, which has no route", name, ip)
+			}
+		}
+	}
+	if present, err := a.userRuleSets[1].contents(); err != nil || len(present) != 0 {
+		t.Fatalf("the healthy group has got addresses of the other one: %v %v", present, err)
+	}
+	// A group that has the address goes on holding it.
+	held := netip.MustParsePrefix("198.51.100.1/32")
+	if err := a.routeDNSAddress([]string{"held.example"}, known, 1000); err == nil {
+		t.Fatal("an address without a route has passed")
+	}
+	if present, err := a.userRuleSets[0].contents(); err != nil || !lasts(present[held], new(uint32(1000))) {
+		t.Fatalf("a DNS answer did not extend the time of an address that has to be held: %v %v", present, err)
+	}
+	if err := errors.Join(ask(other, free), ask(shared, free)); err != nil {
+		t.Fatalf("an unrelated address: %v", err)
+	}
+	netfilterTools.FakeIPSetErrors(nil)
+	if err := errors.Join(a.retryRoutingRestores(time.Now().Add(time.Hour)), ask(other, known), ask(shared, learned),
+		a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A subscription and a group may have the same address, so one of them must not
 // release or lose it as long as the other one lacks it.
 func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
@@ -1041,20 +1389,6 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
 	const addr = "198.51.100.1"
 	injected := errors.New("injected failure")
-	set := func(a *App, subscriptions bool, sets ...*models.Group) error {
-		if !subscriptions {
-			return a.ReplaceGroups(sets)
-		}
-		var list []*models.Subscription
-		for _, g := range sets {
-			sub := &models.Subscription{ID: g.ID, Interface: g.Interface, Enable: g.Enable}
-			for _, rule := range g.Rules {
-				sub.Rules = append(sub.Rules, &models.SubscriptionRule{ID: rule.ID, Type: rule.Type, Rule: rule.Rule, Enable: rule.Enable})
-			}
-			list = append(list, sub)
-		}
-		return a.ReplaceSubscriptions(list)
-	}
 	for _, test := range []struct {
 		name          string
 		subscriptions bool // which of the lists has the set that lacks the address
@@ -1074,7 +1408,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 			}
 			lacking, other := subnetGroup(1, "mt-vpn1", addr), subnetGroup(2, "mt-vpn1", "198.51.100.3", "198.51.100.4")
 			holding := subnetGroup(5, "mt-vpn2", test.addrs...)
-			check("mt-vpn1", 0, errors.Join(set(a, test.subscriptions, lacking, other), set(a, !test.subscriptions, holding)))
+			check("mt-vpn1", 0, errors.Join(replaceSets(a, test.subscriptions, lacking, other), replaceSets(a, !test.subscriptions, holding)))
 			// One set holds its traffic and has the address, needed or not.
 			g := a.userRuleSets[0]
 			if !test.subscriptions {
@@ -1098,7 +1432,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 				}
 				return nil
 			})
-			if set(a, test.subscriptions, subnetGroup(2, "mt-vpn1", "198.51.100.3")) == nil || added < 3 {
+			if replaceSets(a, test.subscriptions, subnetGroup(2, "mt-vpn1", "198.51.100.3")) == nil || added < 3 {
 				t.Fatal("test setup: the edit did not fail")
 			}
 			check("nowhere", 2, nil)
@@ -1109,7 +1443,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 			renamed := *holding
 			renamed.Interface = "mt-vpn1"
 			for _, next := range [][]*models.Group{nil, {&renamed}} {
-				if set(a, !test.subscriptions, next...) == nil {
+				if replaceSets(a, !test.subscriptions, next...) == nil {
 					t.Fatal("an edit of the set that holds the address was not rejected")
 				}
 				check("nowhere", 2, nil)
@@ -1117,7 +1451,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 			// One retry is enough for both, whichever has to be first.
 			netfilterTools.FakeIPSetErrors(nil)
 			check("mt-vpn1", 0, a.retryRoutingRestores(time.Now().Add(24*time.Hour)))
-			if err := errors.Join(set(a, true), set(a, false), checkLeftovers(a)); err != nil {
+			if err := errors.Join(replaceSets(a, true), replaceSets(a, false), checkLeftovers(a)); err != nil {
 				t.Fatal(err)
 			}
 		})

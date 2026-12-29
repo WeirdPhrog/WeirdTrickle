@@ -66,13 +66,3 @@ func disableRuleSets(ruleSets []*RuleSet) error {
 	}
 	return errors.Join(errs...)
 }
-
-// contains looks into the kernel, whatever state the set is in.
-func (g *RuleSet) contains(addr netip.Addr) (bool, error) {
-	g.locker.Lock()
-	defer g.locker.Unlock()
-	if g.ipset == nil {
-		return false, nil
-	}
-	return g.ipset.Contains(addr)
-}

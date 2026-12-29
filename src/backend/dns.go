@@ -325,8 +325,17 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 }
 
 func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
+	// No set may get an address that another one still lacks. Those that have it
+	// keep it as long as after any other answer.
+	rejected := a.checkRouting(ip)
+	addr, _ := netip.AddrFromSlice(ip)
 	var errs []error
 	for _, group := range a.dnsRuleSetSnapshot(names) {
+		if rejected != nil {
+			if found, err := group.contains(addr); !found || err != nil {
+				continue
+			}
+		}
 		matched, err := group.addDNSAddress(names, ip, ttl)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
@@ -335,10 +344,10 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}
 	}
-	if len(errs) == 0 {
+	if len(errs) == 0 && rejected == nil {
 		return a.checkRouting(ip)
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, rejected)...)
 }
 
 // Match and add under one lock: a concurrent group edit must not add a DNS

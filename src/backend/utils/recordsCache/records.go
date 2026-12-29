@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -234,6 +235,21 @@ func (r *Records) GetAddresses(domainName string) []*Address {
 	r.locker.RLock()
 	defer r.locker.RUnlock()
 	return liveAddresses(r.addresses[domainName], r.issued[domainName])
+}
+
+// GetNames returns the names whose addresses include ip.
+func (r *Records) GetNames(ip []byte) (names []string) {
+	r.locker.RLock()
+	defer r.locker.RUnlock()
+	now := time.Now()
+	for _, all := range []map[string][]*Address{r.addresses, r.issued} {
+		for name, addresses := range all {
+			if slices.ContainsFunc(addresses, func(a *Address) bool { return bytes.Equal(a.Address, ip) && now.Before(a.Deadline) }) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // targetsLocked returns the addresses that the name leads to now.
