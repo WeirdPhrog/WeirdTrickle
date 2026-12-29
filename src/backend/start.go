@@ -327,7 +327,15 @@ func (a *App) reapplyFirewall() error {
 	if !a.firewallDirty.Swap(false) {
 		return nil
 	}
-	return a.commitIPTables()
+	if err := a.commitIPTables(); err != nil {
+		return err
+	}
+	// The firewall works again, so whatever its failure has suspended need not
+	// wait for the timer.
+	if err := a.restoreRuleSets((*RuleSet).restoreNow); err != nil {
+		log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
+	}
+	return nil
 }
 
 func (a *App) commitIPTables() error {
@@ -346,6 +354,9 @@ func (a *App) commitIPTables() error {
 			a.firewallDirty.Store(true)
 			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
+	}
+	if len(errs) == 0 {
+		a.routingOrderPending.Store(false)
 	}
 	return errors.Join(errs...)
 }

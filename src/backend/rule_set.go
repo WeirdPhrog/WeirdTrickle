@@ -27,7 +27,7 @@ type RuleSet struct {
 	app          *App
 	ipset        *netfilterTools.IPSet
 	ipsetToLink  *netfilterTools.IPSetToLink
-	staleLink    *netfilterTools.IPSetToLink // a link of the other mode whose removal has not finished
+	staleLink    *netfilterTools.IPSetToLink // an enabled link of the other mode that must go
 	permanent    map[netip.Prefix]bool
 	restoreState atomic.Pointer[routingRestoreState]
 }
@@ -72,6 +72,9 @@ func (g *RuleSet) updateModel(model *models.Group) (err error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	defer func() { g.suspendAfter(err) }()
+	if err := g.removeStaleLink(); err != nil {
+		return err
+	}
 	previous := g.Model()
 	running := g.Enabled()
 	if running && previous.Enable && !g.linked() {
@@ -137,7 +140,7 @@ func (g *RuleSet) leaveDirectLocked(iface string) error {
 // Make before break. A direct exemption precedes both tiers, so enabling it
 // before unlinking a VPN set, or withdrawing it only after a VPN set is linked,
 // moves the traffic in one firewall commit, never through other rule sets.
-// The ipset is kept; on failure the previous link and rules stay in place.
+// The ipset is kept. After a failure restoreModel puts the previous link back.
 func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 	if err := g.removeStaleLink(); err != nil {
 		return err
@@ -145,33 +148,33 @@ func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 	current := g.ipsetToLink
 	next := g.app.nfHelper.IPSetToLink(g.RuntimeKey(), model.Interface, g.ipset, g.subscription)
 	g.storeModel(model)
-	rollback := func(err error) error {
-		g.staleLink = next
-		errs := []error{err, g.removeStaleLink()}
+	fail := func(err error) error {
+		if next.Enabled() {
+			g.staleLink = next
+		}
 		g.storeModel(previous)
-		return errors.Join(append(errs, g.sync())...)
+		return err
 	}
 	if !isDirect(model.Interface) {
 		// The current direct link owns no chains; clear leftovers of the name.
 		if err := next.ClearIfDisabled(); err != nil {
-			return rollback(err)
+			return fail(err)
 		}
 	} else if err := g.sync(); err != nil {
-		return rollback(err)
+		return fail(err)
 	}
 	if err := next.Enable(); err != nil {
-		return rollback(fmt.Errorf("failed to link ipset to interface: %w", err))
+		return fail(fmt.Errorf("failed to link ipset to interface: %w", err))
 	}
 	if err := current.Disable(); err != nil {
-		return rollback(fmt.Errorf("failed to unlink previous routing: %w", err))
+		return fail(fmt.Errorf("failed to unlink previous routing: %w", err))
 	}
 	g.ipsetToLink = next
 	g.restoreState.Store(nil)
 	return nil
 }
 
-// removeStaleLink finishes a removal that failed. The names of its rules are
-// the same as those of any other link of the set, so it must go first.
+// removeStaleLink finishes a removal that failed.
 func (g *RuleSet) removeStaleLink() error {
 	if g.staleLink == nil {
 		return nil
@@ -219,6 +222,15 @@ func (g *RuleSet) addSubnet(prefix netip.Prefix, ttl netfilterTools.IPSetTimeout
 		ttl = nil
 	}
 	return g.ipset.Add(prefix, ttl)
+}
+
+func (g *RuleSet) contains(addr netip.Addr) (bool, error) {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if g.ipset == nil {
+		return false, nil
+	}
+	return g.ipset.Contains(addr)
 }
 
 func (g *RuleSet) enable() error {
@@ -401,6 +413,9 @@ func (g *RuleSet) prepareUpdate(model *models.Group, retainOld bool) (err error)
 	if !g.linked() {
 		return nil // Nothing to preserve. updateModel starts the set again.
 	}
+	if err := g.removeStaleLink(); err != nil {
+		return err
+	}
 	if isDirect(g.RouteInterface()) && !isDirect(model.Interface) {
 		// In a multi-list move even the preparation can add new addresses.
 		if err := g.leaveDirectLocked(model.Interface); err != nil {
@@ -451,40 +466,65 @@ func (g *RuleSet) restoreLocked(model *models.Group) error {
 	return err
 }
 
+// restoreRuntimeLocked may be called in any state and repeated after a failure.
+// It never removes the link of an enabled set: until the restoration succeeds,
+// a VPN set must stay in the desired firewall state, blocked by its blackhole,
+// or its known addresses would take the system route.
 func (g *RuleSet) restoreRuntimeLocked(model *models.Group) error {
-	if err := g.removeStaleLink(); err != nil {
-		return err
-	}
-	sameMode := g.ipsetToLink != nil && g.ipsetToLink.Direct() == isDirect(model.Interface)
-	if !sameMode && g.linked() && model.Enable {
-		if err := g.switchModeLocked(g.Model(), model); err == nil {
-			return g.sync()
+	// A link that failed to start has nothing to restore.
+	for _, link := range []**netfilterTools.IPSetToLink{&g.ipsetToLink, &g.staleLink} {
+		if *link != nil && !(*link).Enabled() {
+			*link = nil
 		}
 	}
-	if !sameMode || !g.Enabled() || !model.Enable || g.ipset == nil {
-		// There is no link that this model could keep.
+	if !model.Enable || g.ipsetToLink == nil && g.staleLink == nil {
 		if err := g.disable(); err != nil {
 			return err
 		}
-		g.storeModel(model)
-		if err := g.enable(); err != nil {
-			return errors.Join(err, g.disable())
-		}
-		return nil
 	}
-	// Restore contents before releasing a suspended interface, and remove
-	// additions retained during preparation even if the model never changed.
 	g.storeModel(model)
-	if err := g.ipsetToLink.SetInterface(netfilterTools.Blackhole); err != nil {
-		return err
+	if !model.Enable {
+		return g.enable()
 	}
-	if err := g.sync(); err != nil {
+	nh := g.app.nfHelper
+	if !g.Enabled() {
+		g.enabled.Store(true)
+		g.ipset = nh.IPSet(g.RuntimeKey())
+		if err := g.ipset.Enable(); err != nil {
+			return errors.Join(fmt.Errorf("failed to initialize ipset: %w", err), g.disable())
+		}
+	}
+	direct := isDirect(model.Interface)
+	if g.ipsetToLink != nil && g.ipsetToLink.Direct() != direct || g.staleLink != nil && g.staleLink.Direct() == direct {
+		g.ipsetToLink, g.staleLink = g.staleLink, g.ipsetToLink
+	}
+
+	var err error
+	if g.ipsetToLink != nil {
+		err = g.ipsetToLink.SetInterface(netfilterTools.Blackhole)
+	} else {
+		g.ipsetToLink = nh.IPSetToLink(g.RuntimeKey(), model.Interface, g.ipset, g.subscription)
+		err = g.ipsetToLink.EnableSuspended()
+	}
+	if !direct {
+		// The exemption must be gone before the set gains members.
+		if staleErr := g.removeStaleLink(); staleErr != nil {
+			return errors.Join(err, staleErr)
+		}
+	}
+	// Fill the set even if a commit failed. The next one makes use of it. This
+	// also removes additions retained during preparation.
+	if err = errors.Join(err, g.sync()); err != nil {
 		return err
 	}
 	if err := g.ipsetToLink.SetInterface(model.Interface); err != nil {
 		return err
 	}
-	return nil
+	if err := g.removeStaleLink(); err != nil {
+		return err
+	}
+	// If nothing had to change here, an earlier commit may still be missing.
+	return nh.Commit()
 }
 
 func (g *RuleSet) retryRestore(now time.Time) error {
@@ -515,7 +555,7 @@ func (g *RuleSet) restoreNow() error {
 	}
 	err := g.restoreLocked(g.Model())
 	if err != nil {
-		g.restoreState.Store(pending)
+		g.restoreState.Store(&routingRestoreState{err: fmt.Sprintf("%.512s", err.Error()), delay: pending.delay, next: pending.next})
 	}
 	return err
 }

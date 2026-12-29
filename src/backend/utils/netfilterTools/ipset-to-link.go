@@ -27,9 +27,14 @@ type IPSetToLink struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
 
-	// The rules are staged for removal, but it has not finished. The link is
-	// neither usable nor gone: Disable continues, SetInterface restores it.
-	removing bool
+	// The link has started, but its rules are not in the desired firewall state:
+	// not yet, or not any more because a removal has not finished. It is neither
+	// usable nor gone: Disable continues the removal, SetInterface restores it.
+	unstaged bool
+
+	// The routes and rules for ifaceName are not all in place, so setting the
+	// same interface again must repeat the change.
+	incomplete bool
 
 	direct       bool // fixed at creation; changing mode recreates the link
 	chainName    string
@@ -385,8 +390,17 @@ func (r *IPSetToLink) enable() error {
 		return nil
 	}
 	if r.direct {
+		state := directActive
+		if r.ifaceName == Blackhole {
+			state = directSuspended
+		}
 		r.enabled.Store(true)
-		return r.nh.setDirect(r.ipset.ipsetName, directActive)
+		r.unstaged = true
+		if err := r.nh.setDirect(r.ipset.ipsetName, state); err != nil {
+			return err
+		}
+		r.unstaged = false
+		return nil
 	}
 
 	idx, err := r.getUnusedMarkAndTable()
@@ -395,19 +409,30 @@ func (r *IPSetToLink) enable() error {
 	}
 	r.mark, r.table = idx, int(idx)
 	r.enabled.Store(true)
+	r.unstaged = true
+	return r.install()
+}
 
+// install adds all parts of the link that are missing. Once the rules are
+// staged, every later commit restores them, even if this one fails.
+func (r *IPSetToLink) install() error {
+	r.incomplete = true
 	// Install the terminal blackhole route before making this table reachable.
-	err = r.insertIPRoute()
-	if err != nil {
+	if err := r.insertIPRoute(); err != nil {
 		return err
 	}
-
-	err = r.insertIPRule()
-	if err != nil {
+	if err := r.insertIPRule(); err != nil {
 		return err
 	}
-
-	return r.nh.apply(r.stageRules)
+	if err := r.nh.stage(r.stageRules); err != nil {
+		return err
+	}
+	r.unstaged = false
+	if err := r.nh.commit(); err != nil {
+		return err
+	}
+	r.incomplete = false
+	return nil
 }
 
 func (r *IPSetToLink) Enable() error {
@@ -427,17 +452,30 @@ func (r *IPSetToLink) Enable() error {
 	return err
 }
 
+// EnableSuspended enables the link in the state that SetInterface(Blackhole)
+// leaves. Unlike Enable, it does not undo a failed attempt: whatever is staged
+// holds the traffic as soon as a commit succeeds.
+func (r *IPSetToLink) EnableSuspended() error {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	r.ifaceName = Blackhole
+	return r.enable()
+}
+
+// Enabled reports whether the link may own anything in the kernel.
+func (r *IPSetToLink) Enabled() bool { return r.enabled.Load() }
+
 func (r *IPSetToLink) disable() error {
 	if !r.enabled.Load() {
 		return nil
 	}
-	r.removing = true
+	r.unstaged = true
 	if r.direct {
 		if err := r.nh.setDirect(r.ipset.ipsetName, directAbsent); err != nil {
 			return err
 		}
 		r.enabled.Store(false)
-		r.removing = false
+		r.unstaged = false
 		return nil
 	}
 	// Keep policy routes (including blackholes) while packets can still be
@@ -452,7 +490,7 @@ func (r *IPSetToLink) disable() error {
 		return err
 	}
 	r.enabled.Store(false)
-	r.removing = false
+	r.unstaged = false
 	return nil
 }
 
@@ -461,7 +499,7 @@ func (r *IPSetToLink) disable() error {
 func (r *IPSetToLink) Linked() bool {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	return r.enabled.Load() && !r.removing
+	return r.enabled.Load() && !r.unstaged
 }
 
 // Direct reports the mode of the link, which is fixed at creation.
@@ -469,11 +507,12 @@ func (r *IPSetToLink) Direct() bool { return r.direct }
 
 // SetInterface keeps the mark, table and live ipset. During the transition the
 // blackhole default remains installed, so there is no fall-through to WAN.
-// After a failed removal it restores the whole link.
+// After a failed removal it restores the whole link. A link that is not enabled
+// only takes the name.
 func (r *IPSetToLink) SetInterface(name string) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	if r.ifaceName == name && !r.removing {
+	if r.ifaceName == name && !r.unstaged && !r.incomplete {
 		return nil
 	}
 	if r.direct {
@@ -491,7 +530,7 @@ func (r *IPSetToLink) SetInterface(name string) error {
 			if err := r.nh.setDirect(r.ipset.ipsetName, state); err != nil {
 				return err
 			}
-			r.removing = false
+			r.unstaged = false
 		}
 		r.ifaceName = name
 		return nil
@@ -499,8 +538,13 @@ func (r *IPSetToLink) SetInterface(name string) error {
 	if name == Direct {
 		return fmt.Errorf("switching between %s and direct routing requires a new routing link", r.ifaceName)
 	}
+	if !r.enabled.Load() {
+		r.ifaceName = name
+		return nil
+	}
 	previous := r.ifaceName
 	apply := func(name string) error {
+		r.incomplete = true
 		// Remove only the active routes; the fallback must survive a missing,
 		// down or IPv4-only replacement VPN.
 		for _, routes := range []*[2]*netlink.Route{&r.ip4Route, &r.ip6Route} {
@@ -512,20 +556,17 @@ func (r *IPSetToLink) SetInterface(name string) error {
 			}
 		}
 		r.ifaceName = name
+		if r.unstaged {
+			return r.install()
+		}
 		if err := r.insertIPRoute(); err != nil {
 			return err
 		}
-		if !r.removing {
-			return r.nh.apply(r.stageInterface)
-		}
-		if err := r.insertIPRule(); err != nil {
+		if err := r.nh.apply(r.stageInterface); err != nil {
 			return err
 		}
-		if err := r.nh.stage(r.stageRules); err != nil {
-			return err
-		}
-		r.removing = false // From here on every commit restores the rules.
-		return r.nh.commit()
+		r.incomplete = false
+		return nil
 	}
 	if err := apply(name); err != nil {
 		return errors.Join(err, apply(previous))

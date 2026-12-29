@@ -326,14 +326,19 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 
 func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 	var errs []error
+	routed := false
 	for _, group := range a.dnsRuleSetSnapshot(names) {
 		matched, err := group.addDNSAddress(names, ip, ttl)
+		routed = routed || matched
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
 		} else if matched && zerolog.GlobalLevel() <= zerolog.DebugLevel {
 			log.Debug().Str("address", ip.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}
+	}
+	if routed {
+		errs = append(errs, a.checkRoutingOrder(ip))
 	}
 	return errors.Join(errs...)
 }

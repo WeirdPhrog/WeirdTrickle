@@ -40,6 +40,7 @@ type App struct {
 	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
 	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
 	routingRestoresPending              atomic.Bool
+	routingOrderPending                 atomic.Bool // the kernel may have the sets of a tier in another order
 	droppedRuleSets                     []*RuleSet  // failed additions whose removal has not finished
 	configSavePending                   atomic.Bool // the file lacks changes that should be in it
 	stateMu                             sync.RWMutex
@@ -138,8 +139,9 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 	if a.enabled.Load() {
 		if err := grp.Enable(); err != nil {
 			a.userRuleSets = a.userRuleSets[:len(a.userRuleSets)-1]
+			err = errors.Join(fmt.Errorf("failed to enable group: %w", err), a.dropRuleSet(grp), a.orderRuleSets(a.userRuleSets, false))
 			a.repairFirewall()
-			return errors.Join(fmt.Errorf("failed to enable group: %w", err), a.dropRuleSet(grp))
+			return err
 		}
 	}
 	a.groupRevision = rand.Text()

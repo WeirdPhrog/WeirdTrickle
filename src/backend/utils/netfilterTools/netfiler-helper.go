@@ -80,6 +80,9 @@ func (nh *Helper) stage(change func(*iptables.IPTables) error) error {
 	return errors.Join(errs...)
 }
 
+// Commit applies the desired rules. Without changes it only reads the tables.
+func (nh *Helper) Commit() error { return nh.commit() }
+
 func (nh *Helper) commit() error {
 	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
 		if ipt == nil {

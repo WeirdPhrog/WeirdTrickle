@@ -131,6 +131,22 @@ func (r *IPSet) Del(prefix netip.Prefix) error {
 	return nil
 }
 
+// Contains reports whether packets to the address match the set.
+func (r *IPSet) Contains(addr netip.Addr) (bool, error) {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	prefix := netip.PrefixFrom(addr, addr.BitLen())
+	if !r.enabled.Load() || r.familyOf(prefix) == nil {
+		return false, nil
+	}
+	found, err := netlink.IpsetTest(r.setName(prefix), ipsetEntry(prefix, nil))
+	if err != nil {
+		return false, fmt.Errorf("failed to look up address: %w", err)
+	}
+	return found, nil
+}
+
 // List returns the entries of all handled address families.
 func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
 	r.locker.Lock()
@@ -246,8 +262,11 @@ func (r *IPSet) ipsetCreate() error {
 func (r *IPSet) ipsetDestroy() error {
 	var errs []error
 	for _, f := range r.families {
-		if err := netlink.IpsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, err)
+		// Replace may have failed to remove its temporary set.
+		for _, suffix := range []string{f.suffix, f.tempSuffix} {
+			if err := netlink.IpsetDestroy(r.ipsetName + suffix); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
 		}
 	}
 	if errs != nil {

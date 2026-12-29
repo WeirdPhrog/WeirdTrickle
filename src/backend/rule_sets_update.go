@@ -3,6 +3,8 @@ package magitrickle
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -16,6 +18,10 @@ import (
 // Only failed rollbacks are retried. Healthy sets and routing choices are not
 // rebuilt, and a suspended route is released only after both families restore.
 func (a *App) retryRoutingRestores(now time.Time) error {
+	return a.restoreRuleSets(func(g *RuleSet) error { return g.retryRestore(now) })
+}
+
+func (a *App) restoreRuleSets(restore func(*RuleSet) error) error {
 	if !a.routingRestoresPending.Load() {
 		return nil
 	}
@@ -24,20 +30,19 @@ func (a *App) retryRoutingRestores(now time.Time) error {
 	var errs []error
 	pending := false
 	for _, sets := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
-		restored := false
+		tried := false
 		for _, g := range sets {
-			suspended := g.restoreState.Load() != nil
-			if err := g.retryRestore(now); err != nil {
+			before := g.restoreState.Load()
+			if err := restore(g); err != nil {
 				errs = append(errs, fmt.Errorf("restore routing for %s: %w", g.RuntimeKey(), err))
 			}
-			if g.restoreState.Load() != nil {
-				pending = true
-			} else if suspended {
-				restored = true
-			}
+			after := g.restoreState.Load()
+			pending = pending || after != nil
+			tried = tried || after != before
 		}
-		if restored {
-			// A set that was linked again is the last in its tier.
+		if tried {
+			// A set that was linked again is the last in its tier, even if it
+			// is still suspended.
 			if err := a.orderRuleSets(sets, sets[0].subscription); err != nil {
 				a.repairFirewall()
 				errs = append(errs, fmt.Errorf("restore routing order: %w", err))
@@ -45,7 +50,7 @@ func (a *App) retryRoutingRestores(now time.Time) error {
 		}
 	}
 	a.droppedRuleSets = slices.DeleteFunc(a.droppedRuleSets, func(g *RuleSet) bool {
-		if err := g.retryRestore(now); err != nil {
+		if err := restore(g); err != nil {
 			errs = append(errs, fmt.Errorf("remove what is left of %s: %w", g.RuntimeKey(), err))
 		}
 		return g.restoreState.Load() == nil
@@ -95,7 +100,35 @@ func (a *App) orderRuleSets(sets []*RuleSet, subscription bool) error {
 		}
 		g.locker.Unlock()
 	}
-	return a.nfHelper.SetRoutingOrder(keys, subscription)
+	err := a.nfHelper.SetRoutingOrder(keys, subscription)
+	a.routingOrderPending.Store(err != nil)
+	return err
+}
+
+// checkRoutingOrder rejects a DNS answer that depends on an order the kernel
+// may not have: the last matching set of a tier decides on the route.
+func (a *App) checkRoutingOrder(ip net.IP) error {
+	if !a.routingOrderPending.Load() {
+		return nil
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("invalid address %s", ip)
+	}
+	groups, subscriptions := 0, 0
+	for _, g := range a.ruleSetSnapshot() {
+		if found, err := g.contains(addr); err != nil {
+			return fmt.Errorf("group %s: %w", g.IDValue(), err)
+		} else if found && g.subscription {
+			subscriptions++
+		} else if found {
+			groups++
+		}
+	}
+	if groups > 1 || groups == 0 && subscriptions > 1 {
+		return errors.New("the order of routing is not restored yet")
+	}
+	return nil
 }
 
 // Caller holds stateMu. Reuse live sets by ID, prepare additions first and
@@ -128,6 +161,7 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		next = append(next, g)
 	}
 	rollback := func(cause error) ([]*RuleSet, error) {
+		a.routingOrderPending.Store(true) // until orderRuleSets below
 		errs := []error{cause}
 		for _, g := range next {
 			if oldModels[g] == nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"reflect"
@@ -30,7 +31,7 @@ import (
 )
 
 // strictFirewall rejects what the kernel would: jumps to missing chains and
-// matches on missing sets. A failed commit changes nothing, or only the first
+// matches on missing sets. A failed commit changes nothing, or only the mangle
 // table if it is partial: iptables-restore commits them one by one.
 type strictFirewall struct {
 	*iptables.FakeIPTables
@@ -39,9 +40,11 @@ type strictFirewall struct {
 
 func (f *strictFirewall) Restore(data []byte) error {
 	if fail, partial := f.fail(); fail {
-		if first, _, more := bytes.Cut(data, []byte("COMMIT\n")); partial && more {
-			if err := f.restore(append(first, "COMMIT\n"...)); err != nil {
-				return err
+		for _, table := range bytes.SplitAfter(data, []byte("COMMIT\n")) {
+			if partial && bytes.Contains(table, []byte("*mangle\n")) {
+				if err := f.restore(table); err != nil {
+					return err
+				}
 			}
 		}
 		return errors.New("injected failure")
@@ -169,6 +172,7 @@ func siteGroup(id byte, iface string, enable bool) *models.Group {
 	return &models.Group{ID: intID.ID{id}, Interface: iface, Enable: enable, Rules: []*models.Rule{
 		{ID: intID.ID{id, 1}, Type: models.RuleTypeDomain, Rule: fmt.Sprintf("site%d.example", id), Enable: true},
 		{ID: intID.ID{id, 2}, Type: models.RuleTypeSubnet, Rule: fmt.Sprintf("198.51.100.%d/32", id), Enable: true},
+		{ID: intID.ID{id, 3}, Type: models.RuleTypeDomain, Rule: "shared.example", Enable: true},
 	}}
 }
 
@@ -305,10 +309,12 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 				t.Fatal("test setup: the edit does not change the firewall")
 			}
 			for start := 1; start <= cleanCalls; start++ {
-				for i := range 12 {
-					length, saveAgain := []int{1, 4, 1000}[i/4], i%2 == 1
+				for i := range 18 {
+					// Then the firewall is repaired, the edit is repeated, or all
+					// groups are renamed.
+					length, next := []int{1, 4, 1000}[i/6], []string{"repair", "repeat", "rename"}[i%3]
 					reset()
-					calls, from, count, partial = 0, start, length, i/2%2 == 1
+					calls, from, count, partial = 0, start, length, i/3%2 == 1
 					ask = func() {
 						t.Helper()
 						for _, g := range a.userRuleSets {
@@ -367,14 +373,62 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							}
 						}
 					}
+					// This site is in all groups, so their order decides on its route.
+					checkOrder := func(when string) error {
+						t.Helper()
+						err := a.routeDNSAddress([]string{"shared.example"}, net.IPv4(203, 0, 113, 100).To4(), 60)
+						for family, rules := range state() {
+							order := func(rules []string) []string {
+								return slices.DeleteFunc(slices.Clone(rules), func(line string) bool { return !strings.Contains(line, "-A RB_GROUPS ") })
+							}
+							if err == nil && !slices.Equal(order(rules), order(wantState[family])) {
+								fatal("%s: a DNS answer passed in spite of the wrong order:\n%s", when, strings.Join(order(rules), "\n"))
+							}
+						}
+						return err
+					}
 					checkDNS("after the edit")
+					_ = checkOrder("after the edit")
 					if err := a.commitIPTables(); err != nil {
 						fatal("the next commit fails: %v", err)
 					}
 					checkDNS("after the next commit")
-					if !saveAgain {
-						if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 {
+					if err := checkOrder("after the next commit"); err != nil && len(a.RoutingStatus()) == 0 {
+						fatal("the order is right, but DNS does not answer: %v", err)
+					}
+					// Clients still have older addresses, so a suspended group must
+					// keep the rules that hold its traffic.
+					for _, g := range a.userRuleSets {
+						if !g.ConfiguredEnabled() || isDirect(g.RouteInterface()) {
+							continue
+						}
+						for _, f := range firewalls {
+							if !f.routes(g) || !strings.Contains(strings.Join(f.state(t), "\n"), "raw_out -A RB_GUARD -m set --match-set rb_"+g.RuntimeKey()) {
+								fatal("group %s is not protected:\n%s", g.IDValue(), strings.Join(f.state(t), "\n"))
+							}
+							if mark := f.GetRules("mangle", "RB_"+g.RuntimeKey())[0][3]; !markIsRouted(t, f.Proto(), mark) {
+								fatal("mark %s of group %s has no table", mark, g.IDValue())
+							}
+						}
+						// An exemption that might still be there must not get new members.
+						if !hasSubnet(g) && g.staleLink == nil {
+							fatal("the ipset of group %s lacks its subnet", g.IDValue())
+						}
+					}
+					if next == "repair" {
+						var err error
+						if start%2 == 0 {
+							err = a.retryRoutingRestores(time.Now().Add(time.Hour))
+						} else {
+							err = a.reapplyFirewall() // from the event loop
+						}
+						if err != nil || len(a.RoutingStatus()) != 0 {
 							fatal("recovery failed: %v, status %+v", err, a.RoutingStatus())
+						}
+						for _, g := range a.userRuleSets {
+							if g.ConfiguredEnabled() && !hasSubnet(g) {
+								fatal("the ipset of group %s lacks its subnet", g.IDValue())
+							}
 						}
 						checkDNS("after the recovery")
 						if err := checkLeftovers(a); err != nil {
@@ -400,6 +454,22 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							}
 						}
 					}
+					if next == "rename" {
+						current, _ := a.GroupSnapshot()
+						for i, g := range current {
+							current[i] = with(g, func(g *models.Group) { g.Name = "renamed" })
+						}
+						if err := a.ReplaceGroups(current); err != nil {
+							fatal("renaming fails: %v", err)
+						}
+						if got := state(); len(a.RoutingStatus()) != 0 || !reflect.DeepEqual(got, wantState) {
+							fatal("after renaming: status %+v, unexpected firewall:\n%s\nwant:\n%s", a.RoutingStatus(), strings.Join(got[0], "\n"), strings.Join(wantState[0], "\n"))
+						}
+						// Only the rest of a group that was not added may wait.
+						if err := errors.Join(a.retryRoutingRestores(time.Now().Add(time.Hour)), checkLeftovers(a)); err != nil {
+							fatal("after renaming: %v", err)
+						}
+					}
 					if err := a.ReplaceGroups(edit.after); err != nil {
 						fatal("the repeated edit fails: %v", err)
 					}
@@ -418,6 +488,17 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 			check(checkLeftovers(a))
 		})
 	}
+}
+
+// hasSubnet reports whether the ipset holds the subnet rule of a siteGroup.
+func hasSubnet(g *RuleSet) bool {
+	for _, rule := range g.Model().Rules {
+		if rule.Type == models.RuleTypeSubnet {
+			found, err := g.contains(netip.MustParsePrefix(rule.Rule).Addr())
+			return found && err == nil
+		}
+	}
+	return true
 }
 
 // routes reports whether the traffic of the group gets its own route.
