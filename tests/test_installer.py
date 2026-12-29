@@ -314,6 +314,14 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual((self.root / 'started_with').read_bytes(), expected)
                 self.assertEqual([path.name for path in config.parent.iterdir() if path != config], left)
 
+    def test_postinst_reports_a_service_that_does_not_start(self):
+        self.existing_config()
+        self.env['FAKE_START_FAIL'] = '1'
+        self.run_script('postinst', success=False)
+        # The updater restarts the service itself.
+        (self.root / 'magitrickle-update.lock').mkdir()
+        self.run_script('postinst')
+
     def test_postinst_does_not_use_an_incomplete_template(self):
         template = self.opt / 'usr/share/magitrickle/config.yaml'
         template.parent.mkdir(parents=True)
