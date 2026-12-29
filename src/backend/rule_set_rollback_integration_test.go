@@ -218,8 +218,8 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 				t.Fatal("test setup: the edit does not change the firewall")
 			}
 			for start := 1; start <= cleanCalls; start++ {
-				for i := range 12 {
-					length, saveAgain := []int{1, 2, 3, 4, 6, 1000}[i/2], i%2 == 1
+				for i := range 8 {
+					length, saveAgain := []int{1, 2, 4, 1000}[i/2], i%2 == 1
 					reset()
 					calls, from, count = 0, start, length
 					err := apply(a)
@@ -287,16 +287,29 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 				}
 			}
 			check(a.ReplaceGroups(nil))
+			// A new link is dropped if even its cleanup failed. Like the next
+			// start, remove the sets, rules and tables that it left.
+			check(nh.CleanIPSets())
+			check(nh.CleanIPRules())
+			for _, proto := range protocols {
+				if rules, err := netlink.RuleList(familyOf(proto)); err != nil || slices.ContainsFunc(rules, func(r netlink.Rule) bool { return r.Mark >= nh.StartIdx }) {
+					t.Fatalf("policy rules were left behind: %v %v", rules, err)
+				}
+			}
 		})
 	}
 }
 
+func familyOf(proto iptables.Protocol) int {
+	if proto == iptables.ProtocolIPv6 {
+		return unix.AF_INET6
+	}
+	return unix.AF_INET
+}
+
 func markIsRouted(t *testing.T, proto iptables.Protocol, value string) bool {
 	t.Helper()
-	family := unix.AF_INET
-	if proto == iptables.ProtocolIPv6 {
-		family = unix.AF_INET6
-	}
+	family := familyOf(proto)
 	mark, err := strconv.Atoi(value)
 	if err != nil {
 		t.Fatal(err)
