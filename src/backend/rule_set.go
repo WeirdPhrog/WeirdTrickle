@@ -87,7 +87,11 @@ func (g *RuleSet) updateModel(model *models.Group) (err error) {
 	modeChanged := isDirect(previous.Interface) != isDirect(model.Interface)
 	if g.Enabled() && previous.Enable && model.Enable && modeChanged {
 		if isDirect(model.Interface) {
-			return g.switchModeLocked(previous, model)
+			if err := g.switchModeLocked(previous, model); err != nil {
+				return err
+			}
+			g.restoreState.Store(nil)
+			return nil
 		}
 		if err := g.leaveDirectLocked(model.Interface); err != nil {
 			return err
@@ -129,7 +133,9 @@ func (g *RuleSet) updateModel(model *models.Group) (err error) {
 
 // A direct exclusion must never gain new members while changing to VPN.
 // First link the existing IPs to the VPN, then let the ordinary update
-// replace membership. The outer reconciliation also rolls back this step.
+// replace membership. A set waiting for recovery may lack some of them, so only
+// that update clears restoreState. The outer reconciliation also rolls back
+// this step.
 func (g *RuleSet) leaveDirectLocked(iface string) error {
 	previous := g.Model()
 	viaVPN := *previous
@@ -170,7 +176,6 @@ func (g *RuleSet) switchModeLocked(previous, model *models.Group) error {
 		return fail(fmt.Errorf("failed to unlink previous routing: %w", err))
 	}
 	g.ipsetToLink = next
-	g.restoreState.Store(nil)
 	return nil
 }
 

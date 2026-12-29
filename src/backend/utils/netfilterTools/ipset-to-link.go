@@ -352,7 +352,10 @@ func (r *IPSetToLink) deleteIPRoute() error {
 	return errors.Join(errs...)
 }
 
-func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
+// reserveMarkAndTable finds a free number and keeps it until the link is
+// disabled. The kernel alone does not show every number in use: a link may own
+// one without a rule or route yet, or the firmware may have removed them.
+func (r *IPSetToLink) reserveMarkAndTable() (idx uint32, err error) {
 	// Find unused mark and table
 	markMap := make(map[uint32]struct{})
 	tableMap := map[int]struct{}{0: {}, 253: {}, 254: {}, 255: {}}
@@ -374,13 +377,20 @@ func (r *IPSetToLink) getUnusedMarkAndTable() (idx uint32, err error) {
 		tableMap[route.Table] = struct{}{}
 	}
 
+	r.nh.mu.Lock()
+	defer r.nh.mu.Unlock()
 	for idx = r.startIdx; idx < 0x7ffffffe; idx++ {
 		_, tableExists := tableMap[int(idx)]
 		_, markExists := markMap[idx]
-		if !tableExists && !markExists {
+		_, reserved := r.nh.marks[idx]
+		if !tableExists && !markExists && !reserved {
 			break
 		}
 	}
+	if r.nh.marks == nil {
+		r.nh.marks = make(map[uint32]struct{})
+	}
+	r.nh.marks[idx] = struct{}{}
 
 	return idx, nil
 }
@@ -403,7 +413,7 @@ func (r *IPSetToLink) enable() error {
 		return nil
 	}
 
-	idx, err := r.getUnusedMarkAndTable()
+	idx, err := r.reserveMarkAndTable()
 	if err != nil {
 		return err
 	}
@@ -489,6 +499,9 @@ func (r *IPSetToLink) disable() error {
 	if err := r.deleteIPRoute(); err != nil {
 		return err
 	}
+	r.nh.mu.Lock()
+	delete(r.nh.marks, r.mark)
+	r.nh.mu.Unlock()
 	r.enabled.Store(false)
 	r.unstaged = false
 	return nil

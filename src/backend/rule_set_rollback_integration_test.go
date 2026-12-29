@@ -683,3 +683,71 @@ func TestRealRuleSetSyncFailedAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Two groups with one mark and table would use the VPN of the last one.
+func TestRealRuleSetSyncMarksStayReserved(t *testing.T) {
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	if err := a.AddGroup(siteGroup(1, "mt-vpn1", true)); err != nil {
+		t.Fatal(err)
+	}
+	// The firmware removes the rules and routes of the first group.
+	for _, proto := range ipProtocols() {
+		rules, err := netlink.RuleList(familyOf(proto))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range rules {
+			if rule.Mark < a.nfHelper.StartIdx {
+				continue
+			}
+			rule.Family = familyOf(proto)
+			routes, err := netlink.RouteListFiltered(rule.Family, &netlink.Route{Table: rule.Table}, netlink.RT_FILTER_TABLE)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, route := range routes {
+				if err := netlink.RouteDel(&route); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := netlink.RuleDel(&rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := a.AddGroup(siteGroup(2, "mt-vpn2", true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.applyNetworkChanges(nil), checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A set waiting for recovery may be empty. Changing its interface fills it.
+func TestRealRuleSetSyncPendingGroupChangesInterface(t *testing.T) {
+	for _, change := range [][2]string{
+		{netfilterTools.Direct, "mt-vpn1"}, {"mt-vpn1", netfilterTools.Direct}, {"mt-vpn1", "mt-vpn2"},
+	} {
+		a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+		if err := a.AddGroup(siteGroup(1, change[0], true)); err != nil {
+			t.Fatal(err)
+		}
+		g := a.userRuleSets[0]
+		runIPSet(t, "flush", "rb_"+g.RuntimeKey()+"_4")
+		g.locker.Lock()
+		g.recordRestoreFailure(errors.New("the set could not be filled"), time.Now())
+		g.locker.Unlock()
+		if hasSubnet(g) || len(a.RoutingStatus()) != 1 {
+			t.Fatal("test setup: the group is not waiting for recovery")
+		}
+		if err := a.ReplaceGroups([]*models.Group{siteGroup(1, change[1], true)}); err != nil {
+			t.Fatal(err)
+		}
+		if !hasSubnet(g) || len(a.RoutingStatus()) != 0 {
+			t.Fatalf("%v: subnet in the set: %t, waiting: %+v", change, hasSubnet(g), a.RoutingStatus())
+		}
+		if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
