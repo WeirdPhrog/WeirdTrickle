@@ -39,7 +39,8 @@ type IPSetToLink struct {
 	// same interface again must repeat the change.
 	incomplete bool
 
-	direct       bool // fixed at creation; changing mode recreates the link
+	direct       bool   // fixed at creation; changing mode recreates the link
+	key          string // the name without prefixes, common to the chains and the ipset
 	chainName    string
 	routingChain string
 	ifaceName    string
@@ -83,9 +84,7 @@ func (r *IPSetToLink) stageRules(ipt *iptables.IPTables) error {
 			return fmt.Errorf("failed to append a mark rule: %w", err)
 		}
 	}
-	// Last in its tier. SetRoutingOrder restores the configured position.
-	jump := []string{"-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", r.chainName}
-	if err := errors.Join(ipt.Delete("mangle", r.routingChain, jump...), ipt.Append("mangle", r.routingChain, jump...)); err != nil {
+	if err := r.nh.stageTierLink(ipt, r.routingChain, r.key, true); err != nil {
 		return fmt.Errorf("failed to link the mangle chain: %w", err)
 	}
 
@@ -122,7 +121,7 @@ func (r *IPSetToLink) stageRemoval(ipt *iptables.IPTables) error {
 		ipt.RegisterChainDelete("filter", r.chainName),
 		ipt.Delete("filter", "FORWARD", "-j", r.chainName),
 		ipt.RegisterChainDelete("mangle", r.chainName),
-		ipt.Delete("mangle", r.routingChain, "-m", "set", "--match-set", r.ipsetName(ipt), "dst", "-j", r.chainName),
+		r.nh.stageTierLink(ipt, r.routingChain, r.key, false),
 		ipt.RegisterChainDelete("nat", r.chainName),
 		ipt.Delete("nat", "POSTROUTING", "-j", r.chainName),
 		r.nh.unguardLink(ipt, r.ipset.ipsetName),
@@ -468,13 +467,16 @@ func (r *IPSetToLink) Enable() error {
 	return err
 }
 
-// EnableSuspended enables the link in the state that SetInterface(Blackhole)
-// leaves. Unlike Enable, it does not undo a failed attempt: whatever is staged
-// holds the traffic as soon as a commit succeeds.
-func (r *IPSetToLink) EnableSuspended() error {
+// Link enables the link with this interface or gives it to an enabled one.
+// Unlike Enable, it does not undo a failed attempt: whatever is staged takes
+// effect as soon as a commit succeeds.
+func (r *IPSetToLink) Link(name string) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	r.ifaceName = Blackhole
+	if r.enabled.Load() {
+		return r.setInterface(name)
+	}
+	r.ifaceName = name
 	return r.enable()
 }
 
@@ -528,11 +530,23 @@ func (r *IPSetToLink) Direct() bool { return r.direct }
 
 // SetInterface keeps the mark, table and live ipset. During the transition the
 // blackhole default remains installed, so there is no fall-through to WAN.
-// After a failed removal it restores the whole link. A link that is not enabled
+// After a failed removal it restores the whole link. After an error it may be
+// repeated, or called with the previous interface. A link that is not enabled
 // only takes the name.
 func (r *IPSetToLink) SetInterface(name string) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
+	return r.setInterface(name)
+}
+
+// Interface returns the one in use, which is Blackhole for a suspended link.
+func (r *IPSetToLink) Interface() string {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	return r.ifaceName
+}
+
+func (r *IPSetToLink) setInterface(name string) error {
 	if r.ifaceName == name && !r.unstaged && !r.incomplete {
 		return nil
 	}
@@ -563,35 +577,28 @@ func (r *IPSetToLink) SetInterface(name string) error {
 		r.ifaceName = name
 		return nil
 	}
-	previous := r.ifaceName
-	apply := func(name string) error {
-		r.incomplete = true
-		// Remove only the active routes; the fallback must survive a missing,
-		// down or IPv4-only replacement VPN.
-		for _, routes := range []*[2]*netlink.Route{&r.ip4Route, &r.ip6Route} {
-			if routes[1] != nil {
-				if err := netlink.RouteDel(routes[1]); err != nil && !errors.Is(err, unix.ESRCH) {
-					return err
-				}
-				routes[1] = nil
+	r.incomplete = true
+	// Remove only the active routes; the fallback must survive a missing,
+	// down or IPv4-only replacement VPN.
+	for _, routes := range []*[2]*netlink.Route{&r.ip4Route, &r.ip6Route} {
+		if routes[1] != nil {
+			if err := netlink.RouteDel(routes[1]); err != nil && !errors.Is(err, unix.ESRCH) {
+				return err
 			}
+			routes[1] = nil
 		}
-		r.ifaceName = name
-		if r.unstaged {
-			return r.install()
-		}
-		if err := r.insertIPRoute(); err != nil {
-			return err
-		}
-		if err := r.nh.apply(r.stageInterface); err != nil {
-			return err
-		}
-		r.incomplete = false
-		return nil
 	}
-	if err := apply(name); err != nil {
-		return errors.Join(err, apply(previous))
+	r.ifaceName = name // From here on nothing uses the previous one.
+	if r.unstaged {
+		return r.install()
 	}
+	if err := r.insertIPRoute(); err != nil {
+		return err
+	}
+	if err := r.nh.apply(r.stageInterface); err != nil {
+		return err
+	}
+	r.incomplete = false
 	return nil
 }
 
@@ -618,14 +625,11 @@ func (r *IPSetToLink) ClearIfDisabled() error {
 }
 
 func (nh *Helper) IPSetToLink(name string, ifaceName string, ipset *IPSet, subscription bool) *IPSetToLink {
-	routingChain := nh.ChainPrefix + "GROUPS"
-	if subscription {
-		routingChain = nh.ChainPrefix + "SUBS"
-	}
 	return &IPSetToLink{
 		direct:       ifaceName == Direct,
-		routingChain: routingChain,
+		routingChain: nh.tierChain(subscription),
 		nh:           nh,
+		key:          name,
 		chainName:    nh.ChainPrefix + name,
 		ifaceName:    ifaceName,
 		ipset:        ipset,

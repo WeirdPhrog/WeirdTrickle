@@ -37,6 +37,7 @@ type Helper struct {
 	mu         sync.Mutex             // protects the fields below
 	directSets map[string]directState // ipset base names of enabled direct rule sets
 	marks      map[uint32]struct{}    // marks and tables of enabled links
+	tiers      map[string]*routingTier
 	guard      egressGuard
 
 	unusedMu   sync.Mutex

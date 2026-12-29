@@ -7,27 +7,90 @@ import (
 	"magitrickle/utils/iptables"
 )
 
-// SetRoutingOrder preserves last-match priority when lists are reordered or a
-// previously disabled set is enabled again. The table commit is atomic.
-// Direct rule sets are not part of a tier; their exemptions live in ROUTE, so
-// keys must not contain them.
-func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
-	chain := nh.ChainPrefix + "GROUPS"
+// routingTier is a chain whose last matching rule set decides. Direct sets are
+// not part of a tier; their exemptions live in ROUTE.
+type routingTier struct {
+	order  []string        // may name sets that are not linked yet
+	linked map[string]bool // sets that belong to the desired firewall state
+}
+
+func (nh *Helper) tierChain(subscription bool) string {
 	if subscription {
-		chain = nh.ChainPrefix + "SUBS"
+		return nh.ChainPrefix + "SUBS"
 	}
+	return nh.ChainPrefix + "GROUPS"
+}
+
+// PlanRoutingOrder sets the order of a tier without a commit: a set that is
+// linked later takes its place at once. Linked sets move with the next commit.
+func (nh *Helper) PlanRoutingOrder(keys []string, subscription bool) {
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
+	tier := nh.tierLocked(nh.tierChain(subscription))
+	order := slices.Clone(keys)
+	for _, key := range tier.order {
+		if tier.linked[key] && !slices.Contains(order, key) {
+			order = append(order, key)
+		}
+	}
+	tier.order = order
+}
+
+// SetRoutingOrder preserves last-match priority when lists are reordered. The
+// table commit is atomic.
+func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
+	nh.PlanRoutingOrder(keys, subscription)
 	return nh.apply(func(ipt *iptables.IPTables) error {
-		if err := ipt.RegisterChainOverride("mangle", chain); err != nil {
+		nh.mu.Lock()
+		defer nh.mu.Unlock()
+		return nh.stageTierLocked(ipt, nh.tierChain(subscription))
+	})
+}
+
+func (nh *Helper) tierLocked(chain string) *routingTier {
+	tier := nh.tiers[chain]
+	if tier == nil {
+		if nh.tiers == nil {
+			nh.tiers = make(map[string]*routingTier)
+		}
+		tier = &routingTier{linked: make(map[string]bool)}
+		nh.tiers[chain] = tier
+	}
+	return tier
+}
+
+func (nh *Helper) stageTierLocked(ipt *iptables.IPTables, chain string) error {
+	if err := ipt.RegisterChainOverride("mangle", chain); err != nil {
+		return err
+	}
+	tier := nh.tierLocked(chain)
+	for _, key := range tier.order {
+		if !tier.linked[key] {
+			continue
+		}
+		if err := ipt.Append("mangle", chain, "-m", "set", "--match-set", nh.IpsetPrefix+key+setSuffix(ipt), "dst", "-j", nh.ChainPrefix+key); err != nil {
 			return err
 		}
-		suffix := setSuffix(ipt)
-		for _, key := range keys {
-			if err := ipt.Append("mangle", chain, "-m", "set", "--match-set", nh.IpsetPrefix+key+suffix, "dst", "-j", nh.ChainPrefix+key); err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+// stageTierLink adds a set to its tier, at the end unless its place is planned,
+// or removes it.
+func (nh *Helper) stageTierLink(ipt *iptables.IPTables, chain, key string, linked bool) error {
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
+	tier := nh.tierLocked(chain)
+	if linked {
+		tier.linked[key] = true
+		if !slices.Contains(tier.order, key) {
+			tier.order = append(tier.order, key)
 		}
-		return nil
-	})
+	} else if tier.linked[key] { // otherwise its place may already be planned
+		delete(tier.linked, key)
+		tier.order = slices.DeleteFunc(tier.order, func(k string) bool { return k == key })
+	}
+	return nh.stageTierLocked(ipt, chain)
 }
 
 // InitRouting installs fixed routing tiers. MARK is not terminal: groups run

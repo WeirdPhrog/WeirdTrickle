@@ -165,6 +165,14 @@ func TestRoutingMatchesAndSkips(t *testing.T) {
 			must(t, sub1.deleteIPTablesRules(ipt))
 			must(t, sub1.insertIPTablesRules(ipt))
 			check([]*IPSetToLink{sub2, sub1, group2, group1})
+			// A planned place is taken in the commit that links the set.
+			must(t, group1.deleteIPTablesRules(ipt))
+			nh.PlanRoutingOrder([]string{"group1", "missing", "group2"}, false)
+			must(t, group1.stageRemoval(ipt)) // Clearing leftovers keeps the plan.
+			must(t, group1.insertIPTablesRules(ipt))
+			check([]*IPSetToLink{sub2, sub1, group1, group2})
+			must(t, nh.SetRoutingOrder([]string{"group2"}, false))
+			check([]*IPSetToLink{sub2, sub1, group2, group1})
 		})
 	}
 }

@@ -28,8 +28,8 @@ func (g *RuleSet) recordRestoreFailure(err error, now time.Time) {
 }
 
 // suspendAfter stops DNS answers for a set as soon as its edit fails: other
-// sets may be restored before it. Caller holds g.locker and calls restoreModel
-// next, which decides whether the set stays suspended.
+// sets may be restored before it. Caller holds g.locker. App.restore follows and
+// decides whether the set stays suspended.
 func (g *RuleSet) suspendAfter(err error) {
 	if err != nil && g.restoreState.Load() == nil {
 		g.restoreState.Store(&routingRestoreState{err: err.Error()})

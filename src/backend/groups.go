@@ -102,5 +102,6 @@ func (a *App) replaceGroupsLocked(models []*models.Group) error {
 		a.userRuleSets = next
 		a.groupRevision = rand.Text()
 	}
+	a.updateRestoresPending()
 	return err
 }

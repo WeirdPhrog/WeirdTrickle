@@ -335,7 +335,7 @@ func (a *App) reapplyFirewall() error {
 	}
 	// The firewall works again, so whatever its failure has suspended need not
 	// wait for the timer.
-	if err := a.restoreRuleSets((*RuleSet).restoreNow); err != nil {
+	if err := a.restoreSuspended(); err != nil {
 		log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
 	}
 	return nil

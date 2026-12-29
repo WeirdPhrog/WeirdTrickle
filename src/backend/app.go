@@ -11,7 +11,6 @@ import (
 
 	"magitrickle/app"
 	"magitrickle/constant"
-	groupruntime "magitrickle/groups"
 	"magitrickle/internal/interfaces"
 	"magitrickle/models"
 	"magitrickle/rulesets"
@@ -122,29 +121,17 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 			return ErrGroupIDConflict
 		}
 	}
-	grp, err := a.createRuleSet(groupruntime.BuildRuntimeRuleSet(groupModel))
-	if err != nil {
+	groups := make([]*models.Group, 0, len(a.userRuleSets)+1)
+	for _, group := range a.userRuleSets {
+		groups = append(groups, group.Model())
+	}
+	if err := a.replaceGroupsLocked(append(groups, groupModel)); err != nil {
 		return err
 	}
-	a.userRuleSets = append(a.userRuleSets, grp)
-	a.publishDNSRulesLocked(nil)
-	defer a.publishDNSRulesLocked(nil)
-
 	log.Info().
-		Str("id", grp.IDValue().String()).
-		Str("name", grp.DisplayName()).
+		Str("id", groupModel.ID.String()).
+		Str("name", groupModel.Name).
 		Msg("added group")
-
-	// если приложение уже запущено – включаем группу и выполняем синхронизацию
-	if a.enabled.Load() {
-		if err := grp.Enable(); err != nil {
-			a.userRuleSets = a.userRuleSets[:len(a.userRuleSets)-1]
-			err = errors.Join(fmt.Errorf("failed to enable group: %w", err), a.dropRuleSet(grp), a.orderRuleSets(a.userRuleSets, false))
-			a.repairFirewall()
-			return err
-		}
-	}
-	a.groupRevision = rand.Text()
 	return nil
 }
 

@@ -54,7 +54,7 @@ func (g *RuleSet) Sync() error {
 	if !g.Enabled() || !g.ConfiguredEnabled() {
 		return nil
 	}
-	return g.sync()
+	return g.sync(false)
 }
 
 func disableRuleSets(ruleSets []*RuleSet) error {

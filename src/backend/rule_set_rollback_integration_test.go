@@ -254,9 +254,18 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 		return with(g, func(g *models.Group) { g.Interface = iface })
 	}
 	fewer := func(g *models.Group) *models.Group { return with(g, func(g *models.Group) { g.Rules = g.Rules[:1] }) }
+	rulesFrom := func(g, other *models.Group) *models.Group {
+		return with(g, func(g *models.Group) { g.Rules = other.Rules })
+	}
 	vpn1, vpn2, direct, off := group(1, "mt-vpn1", true), group(2, "mt-vpn2", true), group(3, netfilterTools.Direct, true), group(4, "mt-vpn1", false)
 	added := group(5, "mt-vpn2", true)
 	before := []*models.Group{vpn1, vpn2, direct, off}
+	for _, name := range []string{"mt-vpn1", "mt-vpn2"} {
+		vpn := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: name}}
+		check(netlink.LinkAdd(vpn))
+		defer netlink.LinkDel(vpn)
+		check(netlink.LinkSetUp(vpn))
+	}
 
 	for _, edit := range []struct {
 		name  string
@@ -282,15 +291,42 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 		{"interface and rules", []*models.Group{via(fewer(vpn1), "mt-vpn2"), fewer(vpn2), direct, off}, nil},
 		{"add, disable and remove", []*models.Group{added, disable(vpn2), direct, off}, nil},
 		{"everything", []*models.Group{via(direct, "mt-vpn2"), added, via(fewer(vpn2), netfilterTools.Direct)}, nil},
+		{"move to a new one and remove", []*models.Group{fewer(vpn1), rulesFrom(added, vpn1), direct, off}, nil},
+		{"move and swap modes", []*models.Group{
+			rulesFrom(via(vpn1, netfilterTools.Direct), direct), vpn2, rulesFrom(via(direct, "mt-vpn1"), vpn1), off,
+		}, nil},
+		{"rules and reorder", []*models.Group{vpn2, rulesFrom(vpn1, vpn2), direct, off}, nil},
+		{"move, remove and reorder", []*models.Group{rulesFrom(added, vpn1), direct, rulesFrom(vpn1, vpn2), off}, nil},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
 			calls, from, count, partial := 0, 0, 0, false
 			ask := func() {} // clients also ask while an edit is running
+			checkRoutes := func() {}
 			a, firewalls := newStrictApp(t, func() (bool, bool) {
 				ask()
+				checkRoutes()
 				calls++
 				return calls >= from && calls < from+count, partial && calls == from
 			})
+			// At any moment traffic takes its old way, its new way or none. Only
+			// after a failure an address may lose its exemption from VPN.
+			stillRouted := func() {
+				t.Helper()
+				for _, addr := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5", "192.0.2.1"} {
+					was, will := wantedRoute(before, addr), wantedRoute(edit.after, addr)
+					exempted := func(groups []*models.Group) bool {
+						vpn := slices.DeleteFunc(slices.Clone(groups), func(g *models.Group) bool { return isDirect(g.Interface) })
+						return wantedRoute(groups, addr) == "wan" && wantedRoute(vpn, addr) != "wan"
+					}
+					got := firewalls[0].route(t, addr)
+					if from != 0 && got != "wan" && (exempted(before) || exempted(edit.after)) {
+						continue
+					}
+					if got != was && got != will && got != "nowhere" {
+						t.Fatalf("commits %d+%d fail (partial=%t): during commit %d packets to %s go through %s, not through %s or %s", from, count, partial, calls+1, addr, got, was, will)
+					}
+				}
+			}
 			state := func() (all [][]string) {
 				t.Helper()
 				for _, f := range firewalls {
@@ -313,7 +349,9 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 				apply = func(a *App) error { return a.ReplaceGroups(edit.after) }
 			}
 			calls = 0
+			checkRoutes = stillRouted
 			check(apply(a))
+			checkRoutes = func() {}
 			cleanCalls, stateAfter := calls, state()
 			if reflect.DeepEqual(stateBefore, stateAfter) {
 				t.Fatal("test setup: the edit does not change the firewall")
@@ -334,14 +372,16 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							g.locker.Unlock()
 							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 9).To4(), 60)
 							for _, f := range firewalls {
-								if matched && err == nil && !f.routes(g) {
+								if matched && err == nil && !f.links(g) {
 									t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s passed without its rules", start, length, partial, calls+1, g.IDValue())
 								}
 							}
 						}
 					}
+					checkRoutes = stillRouted
 					err := apply(a)
-					ask, count = func() {}, 0
+					stillRouted()
+					ask, checkRoutes, count = func() {}, func() {}, 0
 					fatal := func(format string, args ...any) {
 						t.Helper()
 						t.Fatalf("commits %d+%d failed (partial=%t): %s\nedit error: %v", start, length, partial, fmt.Sprintf(format, args...), err)
@@ -392,8 +432,18 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							fatal("%s: answers for a shared site and a shared subnet differ: %v, %v", when, err, subnetErr)
 						}
 						for family, rules := range state() {
+							// What is left of a group that was not added does not
+							// matter as long as it is empty.
+							empty := func(line string) bool {
+								return slices.ContainsFunc(a.droppedRuleSets, func(g *RuleSet) bool {
+									found, err := g.contains(netip.AddrFrom4([4]byte{203, 0, 113, 100}))
+									return strings.Contains(line, g.RuntimeKey()) && !found && err == nil
+								})
+							}
 							order := func(rules []string) []string {
-								return slices.DeleteFunc(slices.Clone(rules), func(line string) bool { return !strings.Contains(line, "-A RB_GROUPS ") })
+								return slices.DeleteFunc(slices.Clone(rules), func(line string) bool {
+									return !strings.Contains(line, "-A RB_GROUPS ") || empty(line)
+								})
 							}
 							if err == nil && !slices.Equal(order(rules), order(wantState[family])) {
 								fatal("%s: a DNS answer passed in spite of the wrong order:\n%s", when, strings.Join(order(rules), "\n"))
@@ -514,17 +564,24 @@ func hasSubnet(g *RuleSet) bool {
 	return true
 }
 
-// routes reports whether the traffic of the group gets its own route.
-func (f *strictFirewall) routes(g *RuleSet) bool {
-	uses := func(chain string) bool {
-		return slices.ContainsFunc(f.GetRules("mangle", chain), func(rule []string) bool {
-			return slices.ContainsFunc(rule, func(s string) bool { return strings.HasPrefix(s, "rb_"+g.RuntimeKey()+"_") })
-		})
-	}
+// uses reports whether the chain reads an ipset of the group.
+func (f *strictFirewall) uses(chain string, g *RuleSet) bool {
+	return slices.ContainsFunc(f.GetRules("mangle", chain), func(rule []string) bool {
+		return slices.ContainsFunc(rule, func(s string) bool { return strings.HasPrefix(s, "rb_"+g.RuntimeKey()+"_") })
+	})
+}
+
+// links reports whether the traffic of the group gets its own route.
+func (f *strictFirewall) links(g *RuleSet) bool {
 	if isDirect(g.RouteInterface()) {
-		return uses("RB_ROUTE")
+		return f.uses("RB_ROUTE", g)
 	}
-	return !uses("RB_ROUTE") && uses("RB_GROUPS") && len(f.GetRules("mangle", "RB_"+g.RuntimeKey())) == 2
+	return f.uses("RB_GROUPS", g) && len(f.GetRules("mangle", "RB_"+g.RuntimeKey())) == 2
+}
+
+// routes also reports whether that is its only route.
+func (f *strictFirewall) routes(g *RuleSet) bool {
+	return f.links(g) && (isDirect(g.RouteInterface()) || !f.uses("RB_ROUTE", g))
 }
 
 // rulesOf returns the rules in which the name of the group's set or chain occurs.
@@ -535,6 +592,69 @@ func rulesOf(state []string, g *RuleSet) (rules []string) {
 		}
 	}
 	return rules
+}
+
+// route returns the interface that packets to an address take, "wan" if they are
+// left alone and "nowhere" if they are held.
+func (f *strictFirewall) route(t *testing.T, addr string) string {
+	t.Helper()
+	contains := func(rule []string) bool {
+		i := slices.Index(rule, "--match-set")
+		if i < 0 {
+			return false
+		}
+		found, err := netlink.IpsetTest(rule[i+1], &netlink.IPSetEntry{IP: netip.MustParseAddr(addr).AsSlice(), CIDR: 32})
+		return found && err == nil
+	}
+	if slices.ContainsFunc(f.GetRules("mangle", "RB_ROUTE"), contains) {
+		return "wan"
+	}
+	mark := 0
+	for _, chain := range []string{"RB_SUBS", "RB_GROUPS"} {
+		for _, rule := range f.GetRules("mangle", chain) {
+			if contains(rule) {
+				mark, _ = strconv.Atoi(f.GetRules("mangle", rule[len(rule)-1])[0][3])
+			}
+		}
+	}
+	rules, err := netlink.RuleList(unix.AF_INET)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mark == 0 || !slices.ContainsFunc(rules, func(r netlink.Rule) bool { return r.Mark == uint32(mark) }) {
+		return "wan"
+	}
+	routes, err := netlink.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: mark}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range routes {
+		if route.LinkIndex != 0 && route.Type == unix.RTN_UNICAST {
+			link, err := netlink.LinkByIndex(route.LinkIndex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return link.Attrs().Name
+		}
+	}
+	return "nowhere"
+}
+
+// wantedRoute returns the route that groups give to an address.
+func wantedRoute(groups []*models.Group, addr string) string {
+	route := "wan"
+	for _, g := range groups {
+		for _, rule := range g.Rules {
+			if !g.Enable || rule.Type != models.RuleTypeSubnet || !netip.MustParsePrefix(rule.Rule).Contains(netip.MustParseAddr(addr)) {
+				continue
+			}
+			if isDirect(g.Interface) {
+				return "wan"
+			}
+			route = g.Interface
+		}
+	}
+	return route
 }
 
 func familyOf(proto iptables.Protocol) int {
@@ -634,6 +754,55 @@ func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
 	check(checkLeftovers(a))
 }
 
+// One group that waits for recovery must not make DNS read all others: on a
+// router that takes time, and a failure would reject sites of nobody.
+func TestRealRuleSetSyncPendingGroupLeavesOthersUnread(t *testing.T) {
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := func(id byte) *models.Group {
+		g := siteGroup(id, "mt-vpn1", true)
+		g.Rules = g.Rules[:2]
+		return g
+	}
+	pending, healthy := own(1), own(2)
+	check(a.ReplaceGroups([]*models.Group{pending, healthy}))
+	g := a.userRuleSets[0]
+	g.locker.Lock()
+	g.recordRestoreFailure(errors.New("the set could not be filled"), time.Now())
+	g.locker.Unlock()
+	ask := func(last byte) error {
+		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(198, 51, 100, last).To4(), 60)
+	}
+	name := ipsetOf(healthy)
+	runIPSet(t, "rename", name, "saved")
+	runIPSet(t, "create", name, "list:set") // It cannot be asked for an address.
+	if _, err := a.userRuleSets[1].contains(netip.MustParseAddr("198.51.100.9")); err == nil {
+		t.Fatal("test setup: the healthy set can be read")
+	}
+	if err := ask(9); err != nil {
+		t.Fatalf("an address of no group was rejected: %v", err)
+	}
+	if err := ask(1); err == nil {
+		t.Fatal("an address of the suspended group passed")
+	}
+	runIPSet(t, "destroy", name)
+	runIPSet(t, "rename", "saved", name)
+	// A save restores the group, and nothing is left to check.
+	renamed := *healthy
+	renamed.Name = "renamed"
+	check(a.ReplaceGroups([]*models.Group{pending, &renamed}))
+	if a.routingRestoresPending.Load() || a.routingOrderPending.Load() || len(a.RoutingStatus()) != 0 {
+		t.Fatal("DNS still checks every address after the recovery")
+	}
+	check(ask(1))
+	check(errors.Join(checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)))
+}
+
 func runIPSet(t *testing.T, args ...string) {
 	t.Helper()
 	if out, err := exec.Command("ipset", args...).CombinedOutput(); err != nil {
@@ -674,16 +843,13 @@ func TestRealRuleSetSyncFailedAdditions(t *testing.T) {
 			t.Fatalf("the rest of group %s still routes its subnet: %v", g.IDValue(), err)
 		}
 	}
-	// A group with the same names cannot start before the old rules are gone.
-	// The ipsets are still in use after that, but can be taken over.
-	if err := a.AddGroup(groups[0]); err != nil || len(a.droppedRuleSets) != 2 || !hasSubnet(a.userRuleSets[0]) {
-		t.Fatalf("a group was not added again: %v, waiting %d", err, len(a.droppedRuleSets))
-	}
-	if err := a.retryRoutingRestores(time.Now()); err != nil || len(a.droppedRuleSets) != 2 {
+	if err := a.retryRoutingRestores(time.Now()); err != nil || len(a.droppedRuleSets) != len(groups) {
 		t.Fatalf("the cleanup ignored its delay: %v", err)
 	}
-	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.droppedRuleSets) != 0 || a.routingRestoresPending.Load() {
-		t.Fatalf("the cleanup did not finish: %v", err)
+	// A group with the same names cannot start before the old rules are gone.
+	// The ipsets are still in use after that, but can be taken over.
+	if err := a.AddGroup(groups[0]); err != nil || len(a.droppedRuleSets) != 0 || a.routingRestoresPending.Load() || !hasSubnet(a.userRuleSets[0]) {
+		t.Fatalf("a group was not added again: %v, waiting %d", err, len(a.droppedRuleSets))
 	}
 	if err := a.nfHelper.DestroyUnusedIPSets(); err == nil || checkLeftovers(a) == nil {
 		t.Fatal("test setup: the ipsets are not in use")
@@ -803,6 +969,7 @@ func TestRealRuleSetSyncBusyTemporarySet(t *testing.T) {
 		runIPSet(t, "destroy", "busy")
 		check(a.retryRoutingRestores(time.Now().Add(time.Hour)))
 		check(a.nfHelper.DestroyUnusedIPSets())
+		_ = exec.Command("ipset", "destroy", busy).Run() // An edit may not have needed it.
 		check(checkLeftovers(a))
 		check(a.ReplaceGroups(nil))
 		check(checkLeftovers(a))

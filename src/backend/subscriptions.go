@@ -93,6 +93,7 @@ func (a *App) syncSubscriptionRuleSetsLocked() error {
 	if err == nil {
 		a.subscriptionRuleSets = next
 	}
+	a.updateRestoresPending()
 	return err
 }
 
