@@ -83,6 +83,25 @@ func TestIssuedTargetAddressOutlivesCNAMEAndBinding(t *testing.T) {
 	}
 }
 
+// A group can be rebuilt between two records of an answer. At that moment the
+// shared name still leads to its former target, whose address is not for www.
+func TestUnfinishedAnswerDoesNotExposeFormerTarget(t *testing.T) {
+	former, current := net.IP{192, 0, 2, 1}, net.IP{192, 0, 2, 2}
+	r := New()
+	r.AddAlias("cdn", "old", 60)
+	r.AddAddress("old", former, 60)
+
+	r.AddAlias("www", "cdn", 60)
+	if got := r.GetAddresses("www"); len(got) != 0 {
+		t.Fatalf("a rebuild gave www the address %s", got[0].Address)
+	}
+	r.AddAlias("cdn", "new", 60)
+	r.AddAddress("new", current, 60)
+	if got := r.GetAddresses("www"); len(got) != 1 || !got[0].Address.Equal(current) {
+		t.Fatalf("addresses after the whole answer: %v", got)
+	}
+}
+
 func TestNewAnswerDoesNotShortenEarlierClientTTL(t *testing.T) {
 	r := New()
 	ip := net.IPv4(192, 0, 2, 1).To4()
