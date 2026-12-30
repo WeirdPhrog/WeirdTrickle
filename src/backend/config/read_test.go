@@ -41,7 +41,7 @@ func sampleConfig() Config {
 		{ID: intID.ID{5}, Rules: []*models.SubscriptionRule{}},
 		{ID: intID.ID{6}, URL: "https://example.test/b"},
 	}
-	for i, value := range []string{"example.com", "", " ", "true", "null", "009", "сайт.рф", "😎\n# : \"\\", "\x00\a\b\t\r\v\f\x1b\x7f\u0085\u00a0\u2028\ufeff\ufffe\ufffd", "10.0.0.0/8"} {
+	for i, value := range []string{"example.com", "", " ", "true", "null", "009", "сайт.рф", "😎\n# : \"\\", "\x00\a\b\t\r\v\f\x1b\x7f\u0085\u00a0\u2028\ufeff\ufffe\ufffd", "10.0.0.0/8", "\xff\x00 cp1251: \xef\xf0", "\xc0\x80"} {
 		id := intID.ID{0xab, 0, 0, byte(i)}
 		kind := []string{"domain", "namespace", "wildcard", "subnet", "subnet6", "regex"}[i%6]
 		g, s := groups[i%2*2], subs[i%2*2]
@@ -109,15 +109,30 @@ func TestReadYAMLMatchesParser(t *testing.T) {
 	compare("anchor", []byte("groups:\n- &a\n  id: \"01000000\"\n  rules:\n  - id: \"02000000\"\n    name: \"\"\n    type: \"domain\"\n    rule: \"a.b\"\n    enable: true\n- *a\n"))
 	block := "groups:\n- id: \"01000000\"\n  name: |\n   x\nsubscriptions:\n- id: \"01000000\"\n  name: |\n  rules:\n  - id: \"02000000\"\n    type: \"domain\"\n    rule: \"a.b\"\n    enable: true\n"
 	compare("block scalar", []byte(block))
-	if example, err := os.ReadFile("../../../files/common/config.yaml"); err == nil {
-		compare("example", example)
+	for _, name := range []string{"entware/usr/share", "openwrt/var/lib"} {
+		shipped, err := os.ReadFile("../../../files/" + name + "/magitrickle/config.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		compare(name, shipped)
 	}
+	// YAML 1.1 has more line breaks, which also end a comment.
+	one := "groups:\n- id: \"01000000\"\n  rules:\n  - id: \"02000000\"\n    name: \"\"\n    type: \"domain\"\n    rule: \"a.b\"\n    enable: true\n"
+	for _, lineBreak := range []string{"\r", "\u0085", "\u2028", "\u2029"} {
+		for _, hidden := range []string{"    enable: false", "    rule: other.example", "    type: subnet", "  - id: \"03000000\"", "- id: \"03000000\""} {
+			for _, comment := range []string{"    # comment", "\n#", "# one\n  # two"} {
+				compare("comment", []byte(one+comment+lineBreak+hidden+"\n"))
+			}
+		}
+	}
+	compare("another !!binary", append([]byte("%TAG !! tag:example.test,2000:\n---\n"), text...))
 
 	random := rand.New(rand.NewPCG(1, 2))
 	lines := bytes.SplitAfter(text, []byte("\n"))
 	extra := []string{"\n", "# comment\n", "    # comment\n", "  \n", "\t\n", "---\n", "...\n", "    x: 1\n", "      y\n", "  rules:\n", "  rules: []\n",
 		"groups:\n", "subscriptions:\n", "- id: \"07000000\"\n", "  - \n", "  - ~\n", "-\n", "  name: |\n", "  name: >-\n", "    rule: plain.example\n",
-		"  - id: \"08000000\"\n", "    type: 'domain'\n", "    enable: yes\n", "    enable: \"true\"\n", "  - &a\n", "  - *a\n", "zz", "  color: \"#000000\"\n"}
+		"  - id: \"08000000\"\n", "    type: 'domain'\n", "    enable: yes\n", "    enable: \"true\"\n", "  - &a\n", "  - *a\n", "zz", "  color: \"#000000\"\n",
+		"    # comment\r    enable: false\n", "# comment\u2028    rule: other.example\n", "    rule: !!binary /w==\n", "    rule: !!binary YQ==\n"}
 	const damage = " -:\"'\\\n#a0\t"
 	streamed := 0
 	for i := range 3000 {
@@ -173,12 +188,14 @@ func TestReadYAMLReportsReadErrors(t *testing.T) {
 // memory of the result.
 func TestReadYAMLMemory(t *testing.T) {
 	const rules = 50000
-	groups := largeConfig(0)
-	(*groups.Groups) = []*models.Group{{}}
-	for _, r := range (*largeConfig(rules * 20).Subscriptions)[0].Rules {
-		(*groups.Groups)[0].Rules = append((*groups.Groups)[0].Rules, &models.Rule{ID: r.ID, Name: "name", Type: r.Type, Rule: r.Rule, Enable: r.Enable})
+	subs, group := largeConfig(rules), &models.Group{}
+	for _, s := range *subs.Subscriptions {
+		for _, r := range s.Rules {
+			group.Rules = append(group.Rules, &models.Rule{ID: r.ID, Name: "name", Type: r.Type, Rule: r.Rule, Enable: r.Enable})
+		}
 	}
-	for name, cfg := range map[string]Config{"subscriptions": largeConfig(rules), "group": groups} {
+	group.Rules[rules/2].Name = "\xff" // is written as !!binary
+	for name, cfg := range map[string]Config{"subscriptions": subs, "group": {Groups: &[]*models.Group{group}}} {
 		text := written(t, cfg)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

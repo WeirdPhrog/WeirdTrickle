@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -150,8 +151,9 @@ func (c *cutLists) list(doc *bytes.Buffer, r *lineReader, group bool) error {
 		r.next()
 	}
 	if exact && endsList(r.line) {
-		// Empty lines keep the line numbers in the errors of yaml/v2.
-		fmt.Fprintf(doc, "  - id: %q\n    type: %q\n    enable: true\n", listID(len(c.lists)), c.mark)
+		// Empty lines keep the line numbers in the errors of yaml/v2. If !!binary
+		// has another meaning in this document, the mark does not come back.
+		fmt.Fprintf(doc, "  - id: %q\n    type: !!binary %s\n    enable: true\n", listID(len(c.lists)), base64.StdEncoding.EncodeToString([]byte(c.mark)))
 		doc.Write(bytes.Repeat([]byte{'\n'}, count*itemLines-3))
 		c.lists = append(c.lists, list)
 	} else {
@@ -170,9 +172,10 @@ func (c *cutLists) list(doc *bytes.Buffer, r *lineReader, group bool) error {
 	return nil
 }
 
+// In YAML 1.1 other line breaks end a comment too, and a key may follow.
 func isBlank(line []byte) bool {
 	line = bytes.TrimLeft(line, " ")
-	return len(line) > 0 && (line[0] == '\n' || line[0] == '#')
+	return len(line) > 0 && (line[0] == '\n' || line[0] == '#' && !bytes.ContainsAny(line, "\r\u0085\u2028\u2029"))
 }
 
 // endsList reports whether the line cannot belong to the rule before it: it is
@@ -195,7 +198,7 @@ func parseRule(text []byte, group bool) (rule models.Rule, ok bool) {
 		return value
 	}
 	str := func(key string) string {
-		s, exact := unquote(field(key))
+		s, exact := parseString(field(key))
 		ok = ok && exact
 		return s
 	}
@@ -221,15 +224,22 @@ func parseRule(text []byte, group bool) (rule models.Rule, ok bool) {
 	return rule, ok && (rule.Enable || enable == "false") && len(text) == 0
 }
 
-func unquote(text []byte) (string, bool) {
-	if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' {
-		return "", false
+// parseString accepts only what appendScalar writes.
+func parseString(text []byte) (s string, ok bool) {
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		value := text[1 : len(text)-1]
+		if !bytes.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' }) {
+			return string(value), true
+		}
 	}
-	value := text[1 : len(text)-1]
-	if !bytes.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' }) {
-		return string(value), true
+	var err error
+	if data, binary := bytes.CutPrefix(text, []byte("!!binary ")); binary {
+		var value []byte
+		value, err = base64.StdEncoding.AppendDecode(nil, data)
+		s = string(value)
+	} else {
+		s, err = strconv.Unquote(string(text))
 	}
-	s, err := strconv.Unquote(string(text))
 	return s, err == nil && bytes.Equal(appendScalar(nil, s), text)
 }
 
