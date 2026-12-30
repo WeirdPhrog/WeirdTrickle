@@ -995,6 +995,57 @@ func TestRealRuleSetSyncDelayedAnswer(t *testing.T) {
 	}
 }
 
+// An answer that has begun before an edit may get its route while the edit runs, by
+// the rules of that moment. If the edit fails, the former route must have the
+// address too, although it has kept everything else.
+func TestRealRuleSetSyncAnswerDuringFailedEdit(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	const site, addr = "site.example", "198.51.100.1"
+	other := func(hosts ...string) *models.Group { return subnetGroup(2, "mt-vpn2", hosts...) }
+	exempt, vpn, off := nameGroup(1, netfilterTools.Direct, site), nameGroup(1, "mt-vpn1", site), nameGroup(1, "mt-vpn1", site)
+	off.Enable = false
+	for _, test := range []struct {
+		name          string
+		before, after []*models.Group
+		want          string // the route of the address
+	}{
+		{"to direct", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9"), exempt}, "mt-vpn1"},
+		{"from direct", []*models.Group{other(addr), exempt}, []*models.Group{other(addr, "198.51.100.9"), vpn}, "wan"},
+		{"disable", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9"), off}, "mt-vpn1"},
+		{"remove", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9")}, "mt-vpn1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+			if err := a.ReplaceGroups(test.before); err != nil {
+				t.Fatal(err)
+			}
+			g, answered := a.userRuleSets[1], false
+			netfilterTools.FakeIPSetErrors(func(set string, added net.IP) error {
+				if answered || added == nil || !strings.Contains(set, "_02000000_") {
+					return nil
+				}
+				answered = true
+				until := a.recordsCache.AddAddress(site, net.ParseIP(addr).To4(), 1000)
+				if _, err := g.addDNSAddress([]string{site}, netip.MustParseAddr(addr), until, false); err != nil {
+					t.Errorf("the answer is rejected: %v", err)
+				}
+				return errors.New("injected refusal")
+			})
+			if err := a.ReplaceGroups(test.after); err == nil || !answered {
+				t.Fatalf("test setup: the edit has not failed: %v", err)
+			}
+			netfilterTools.FakeIPSetErrors(nil)
+			if route := firewalls[0].route(t, addr); route != test.want || len(a.RoutingStatus()) != 0 {
+				t.Errorf("the address goes to %s, want %s: %+v", route, test.want, a.RoutingStatus())
+			}
+			if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // ask gives an answer to the hook and returns what the client gets.
 func ask(t *testing.T, a *App, records ...string) *dns.Msg {
 	t.Helper()

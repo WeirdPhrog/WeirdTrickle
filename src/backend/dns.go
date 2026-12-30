@@ -378,15 +378,10 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, until time.Time) error 
 			a.holdBehindAddress(group, addr)
 		}
 	}
-	// No VPN set may get an address that another one still lacks. Those that have
-	// it keep it as long as after any other answer.
 	rejected := a.checkRouting(ip)
 	var errs []error
 	for _, group := range groups {
-		if rejected != nil && group.RouteInterface() != netfilterTools.Blackhole && group.goesWithout(addr) {
-			continue
-		}
-		matched, err := group.addDNSAddress(names, ip, until)
+		matched, err := group.addDNSAddress(names, addr, until, rejected != nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
 			if matched {
@@ -411,20 +406,6 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, until time.Time) error 
 		}
 	}
 	return errors.Join(append(errs, rejected)...)
-}
-
-// goesWithout reports whether a set does not have an address that DNS rejects. The
-// set works without it, but not as a blackhole later.
-func (g *RuleSet) goesWithout(addr netip.Addr) bool {
-	g.locker.Lock()
-	defer g.locker.Unlock()
-	if g.ipset != nil {
-		if found, err := g.ipset.Contains(addr); found && err == nil {
-			return false
-		}
-	}
-	g.lacking = true
-	return true
 }
 
 // learn takes note of an address for the domains of a set that waits for
@@ -480,31 +461,35 @@ func (g *RuleSet) routes(addr netip.Addr) bool {
 
 // Match and add under one lock: a concurrent group edit must not add a DNS
 // address using a previous model's rules after the new model was published.
-func (g *RuleSet) addDNSAddress(names []string, ip net.IP, until time.Time) (bool, error) {
+// If DNS rejects the address because another set lacks it, a VPN set does not get
+// it, but keeps it as long as after any other answer.
+func (g *RuleSet) addDNSAddress(names []string, addr netip.Addr, until time.Time, rejected bool) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
+	g.answered = g.edited
 	// A set that could not be restored may be stopped, but still owns its domains.
 	if !g.ConfiguredEnabled() || !g.Enabled() && g.restoreState.Load() == nil {
 		return false, nil
 	}
-	if g.model.Load().domains.Matches(names) {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			return true, fmt.Errorf("invalid address %s", ip)
-		}
-		// Until a failed edit is undone, the firewall may lack some of the rules,
-		// even if the set is linked.
-		if state := g.restoreState.Load(); state != nil {
-			g.expect(state, addr, until)
-			return true, fmt.Errorf("routing is not ready")
-		}
-		if !g.linked() {
-			g.lacking = true
-			return true, fmt.Errorf("routing is not ready")
-		}
-		err := g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), until)
-		g.lacking = g.lacking || err != nil
-		return true, err
+	if !g.model.Load().domains.Matches(names) {
+		return false, nil
 	}
-	return false, nil
+	// Until a failed edit is undone, the firewall may lack some of the rules,
+	// even if the set is linked.
+	if state := g.restoreState.Load(); state != nil {
+		g.expect(state, addr, until)
+		return true, fmt.Errorf("routing is not ready")
+	}
+	err := errors.New("routing is not ready")
+	if g.linked() {
+		if rejected && g.RouteInterface() != netfilterTools.Blackhole {
+			if found, err := g.ipset.Contains(addr); !found || err != nil {
+				g.lacking = true
+				return true, err
+			}
+		}
+		err = g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), until)
+	}
+	g.lacking = g.lacking || err != nil
+	return true, err
 }

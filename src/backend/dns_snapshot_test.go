@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -203,11 +204,11 @@ func TestIncompleteRuleSetOnlyFailsMatchingDNSAndDoesNotPanic(t *testing.T) {
 		{Type: models.RuleTypeDomain, Rule: "vpn.example", Enable: true},
 	}}}, nil)
 	g.enabled.Store(true) // Failed disable: the routing link has already gone.
-	ip := net.ParseIP("192.0.2.1").To4()
-	if matched, err := g.addDNSAddress([]string{"unrelated.example"}, ip, time.Now().Add(time.Minute)); matched || err != nil {
+	ip := netip.MustParseAddr("192.0.2.1")
+	if matched, err := g.addDNSAddress([]string{"unrelated.example"}, ip, time.Now().Add(time.Minute), false); matched || err != nil {
 		t.Fatalf("unrelated DNS affected: %t %v", matched, err)
 	}
-	if matched, err := g.addDNSAddress([]string{"vpn.example"}, ip, time.Now().Add(time.Minute)); !matched || err == nil {
+	if matched, err := g.addDNSAddress([]string{"vpn.example"}, ip, time.Now().Add(time.Minute), false); !matched || err == nil {
 		t.Fatalf("unroutable matching address must fail closed: %t %v", matched, err)
 	}
 	if err := g.refreshRoutes(nil, nil); err == nil {

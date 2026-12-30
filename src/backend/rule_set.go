@@ -33,8 +33,9 @@ type RuleSet struct {
 	restoreState atomic.Pointer[routingRestoreState]
 
 	// Until an edit ends, the routes keep their former ipsets, so that a rollback
-	// needs no additions.
-	edited bool
+	// needs no additions. A DNS answer that comes meanwhile follows the new model,
+	// so its address may be missing there.
+	edited, answered bool
 }
 
 // setRoute is the ipset of a rule set and its link to the firewall. Direct and
@@ -494,6 +495,9 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 	if g.ipset == nil {
 		g.setRoute = g.newRoute(model.Interface)
 	}
+	if restoring && g.answered {
+		g.content = nil
+	}
 	if err := g.ipset.Enable(); err != nil {
 		return fmt.Errorf("failed to initialize ipset: %w", err)
 	}
@@ -620,7 +624,7 @@ func (g *RuleSet) beginEdit() {
 func (g *RuleSet) endEdit() {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	g.edited = false
+	g.edited, g.answered = false, false
 	g.releaseFormer()
 	for _, r := range []*setRoute{&g.setRoute, &g.stale} {
 		if r.ipset != nil && !r.ipsetToLink.Enabled() && (r == &g.stale || !g.ConfiguredEnabled()) {

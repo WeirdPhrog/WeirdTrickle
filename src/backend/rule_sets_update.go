@@ -220,7 +220,7 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 		gaps = a.gaps(changes, true)
 	}
 	prepare := func(c ruleSetChange) {
-		block := reordered || c.checkGaps(slices.Concat(gaps, unlinked), changes, order) != nil
+		block := reordered || c.checkGaps(slices.Concat(gaps, unlinked), order) != nil
 		run(c, func() error { return c.set.prepare(c.model, keepOld, block, restoring) })
 		if restoring {
 			if missing := c.set.missing(true); len(missing) != 0 {
@@ -260,7 +260,7 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 	unprepared := failed // finish checks and repeats whatever has failed before.
 	failed = make(map[*RuleSet]error)
 	for _, c := range changes {
-		gap := c.checkGaps(gaps, changes, order)
+		gap := c.checkGaps(gaps, order)
 		if waitAll || (!ready || gap != nil) && c.set.mustWait(gap != nil) {
 			failed[c.set] = errors.Join(unprepared[c.set], cmp.Or(gap, errWaiting))
 		} else {
@@ -424,7 +424,7 @@ func (a *App) reconcileRuleSets(previous []*RuleSet, specs []rulesets.Spec, subs
 		}
 		return next, nil
 	}
-	if err := a.checkEdit(edited, oldTier, order, reordered); err != nil {
+	if err := a.checkEdit(edited, order, reordered); err != nil {
 		return nil, err
 	}
 	defer a.endEdit()

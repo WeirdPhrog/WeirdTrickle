@@ -378,7 +378,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 								continue // An answer would have to wait.
 							}
 							g.locker.Unlock()
-							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 9).To4(), time.Now().Add(time.Minute))
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, netip.MustParseAddr("203.0.113.9"), time.Now().Add(time.Minute), false)
 							for _, f := range firewalls {
 								if matched && err == nil && !f.links(g) {
 									t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s passed without its rules", start, length, partial, calls+1, g.IDValue())
@@ -414,7 +414,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							if !g.ConfiguredEnabled() {
 								continue
 							}
-							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, byte(i+1)).To4(), time.Now().Add(time.Minute))
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, netip.AddrFrom4([4]byte{203, 0, 113, byte(i + 1)}), time.Now().Add(time.Minute), false)
 							if !matched || (err != nil) != pending[g.IDValue()] {
 								fatal("%s: a DNS answer for group %s: matched=%t pending=%t err=%v", when, g.IDValue(), matched, pending[g.IDValue()], err)
 							}
@@ -740,7 +740,7 @@ func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
 			t.Fatalf("an unrelated edit changed the recovery of the pending group: %+v, was %+v", status, first)
 		}
 		for _, g := range a.userRuleSets {
-			_, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), time.Now().Add(time.Minute))
+			_, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, netip.MustParseAddr("203.0.113.1"), time.Now().Add(time.Minute), false)
 			if (err != nil) != (g == set) {
 				t.Fatalf("a DNS answer for group %s: %v", g.IDValue(), err)
 			}
@@ -766,7 +766,7 @@ func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
 	if status := a.RoutingStatus(); len(status) != 0 {
 		t.Fatalf("the group was not restored: %+v", status)
 	}
-	if _, err := set.addDNSAddress([]string{broken.Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), time.Now().Add(time.Minute)); err != nil {
+	if _, err := set.addDNSAddress([]string{broken.Rules[0].Rule}, netip.MustParseAddr("203.0.113.1"), time.Now().Add(time.Minute), false); err != nil {
 		t.Fatal(err)
 	}
 	check(checkLeftovers(a))
@@ -955,14 +955,13 @@ func TestRealRuleSetSyncEditsAroundMissingAddresses(t *testing.T) {
 		// These say who decides about the address instead, or do not touch it.
 		{"add after", []*models.Group{low, high, subnetGroup(4, "mt-vpn2", addr), third}, false, "mt-vpn2"},
 		{"no VPN", []*models.Group{edited(low, func(g *models.Group) { g.Interface = netfilterTools.Direct }), high, third}, false, "wan"},
-		{"swap", []*models.Group{high, low, third}, false, "mt-vpn2"},
+		{"swap", []*models.Group{high, low, third}, true, "nowhere"},
 		{"remove the other", []*models.Group{low, third}, false, "mt-vpn2"},
 		{"remove both", []*models.Group{third}, false, "wan"},
 		{"block", []*models.Group{edited(low, func(g *models.Group) { g.Interface = netfilterTools.Blackhole }), high, third}, false, "nowhere"},
 		{"unrelated", []*models.Group{low, subnetGroup(4, "mt-vpn1", other), high}, false, "nowhere"},
-		// Without VPN the address may go to WAN, but still not to the VPN of the other group.
 		{"rename beside no VPN", []*models.Group{edited(low, rename), exempt, third}, true, "nowhere"},
-		{"remove beside no VPN", []*models.Group{exempt, third}, false, "wan"},
+		{"remove beside no VPN", []*models.Group{exempt, third}, true, "nowhere"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			netfilterTools.FakeIPSetErrors(nil)
@@ -1191,18 +1190,19 @@ func TestRealRuleSetSyncEditsKeepHolding(t *testing.T) {
 		{"rename", groups{blockNames(long), lacking}, groups{renamed, lacking}, false, "nowhere"},
 		{"subnet to name after it", groups{lacking, second}, groups{lacking, nameGroup(2, "mt-vpn2", long)}, true, "mt-vpn2"},
 
-		{"nothing left but no VPN", groups{block, exempt}, groups{exempt}, false, "wan"},
+		{"nothing left but no VPN", groups{block, exempt}, groups{exempt}, true, "nowhere"},
 		{"VPN left beside no VPN", groups{second, block, exempt}, groups{second, exempt}, true, "nowhere"},
-		{"blackhole left beside no VPN", groups{subnetGroup(5, netfilterTools.Blackhole, addr), block, exempt}, groups{subnetGroup(5, netfilterTools.Blackhole, addr), exempt}, false, "nowhere"},
+		{"blackhole left beside no VPN", groups{subnetGroup(5, netfilterTools.Blackhole, addr), block, exempt}, groups{subnetGroup(5, netfilterTools.Blackhole, addr), exempt}, true, "nowhere"},
 
+		// A new order waits for every group that lacks addresses, whichever they are.
 		{"VPN ahead of a blackhole", groups{second, block, lacking}, groups{block, second, lacking}, true, "nowhere"},
-		{"blackhole ahead of VPN", groups{block, second, lacking}, groups{second, block, lacking}, false, "nowhere"},
+		{"blackhole ahead of VPN", groups{block, second, lacking}, groups{second, block, lacking}, true, "mt-vpn2"},
 		{"ahead of another VPN", groups{second, first, lacking}, groups{first, second, lacking}, true, "mt-vpn1"},
-		{"ahead of the same VPN", groups{second, third, lacking}, groups{third, second, lacking}, false, "mt-vpn2"},
-		{"without the address", groups{subnetGroup(2, "mt-vpn2", other), block, lacking}, groups{block, subnetGroup(2, "mt-vpn2", other), lacking}, false, "nowhere"},
+		{"ahead of the same VPN", groups{second, third, lacking}, groups{third, second, lacking}, true, "mt-vpn2"},
+		{"without the address", groups{subnetGroup(2, "mt-vpn2", other), block, lacking}, groups{block, subnetGroup(2, "mt-vpn2", other), lacking}, true, "nowhere"},
 		{"behind it", groups{lacking, second}, groups{second, lacking}, true, "mt-vpn2"},
-		{"blackhole behind it", groups{lacking, block}, groups{block, lacking}, false, "nowhere"},
-		{"ahead of it", groups{second, lacking}, groups{lacking, second}, false, "mt-vpn2"},
+		{"blackhole behind it", groups{lacking, block}, groups{block, lacking}, true, "nowhere"},
+		{"ahead of it", groups{second, lacking}, groups{lacking, second}, true, "mt-vpn2"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })

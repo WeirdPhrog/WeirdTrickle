@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"magitrickle/models"
 	"magitrickle/utils/netfilterTools"
 
 	"github.com/rs/zerolog/log"
@@ -56,12 +55,15 @@ func (a addresses) extendAll(others addresses) {
 
 // waiting is the error of a set that depends on the gap.
 func (gap routingGap) waiting(g *RuleSet) error {
+	return fmt.Errorf("group %s, which has the same addresses, has to wait: %w", g.IDValue(), gap.cause())
+}
+
+func (gap routingGap) cause() error {
 	cause := ""
 	if state := gap.set.restoreState.Load(); state != nil {
 		cause = state.err
 	}
-	return fmt.Errorf("group %s has to wait until %q (%s), which has the same addresses, is restored: %s",
-		g.IDValue(), gap.set.DisplayName(), gap.set.IDValue(), cause)
+	return fmt.Errorf("%q (%s) is not restored yet: %s", gap.set.DisplayName(), gap.set.IDValue(), cause)
 }
 
 // gaps returns those of the sets that wait for recovery, except for the sets of
@@ -120,9 +122,9 @@ func (g *RuleSet) contents() (addresses, error) {
 
 // checkGaps returns an error if the change would send addresses of a gap to WAN
 // or to a wrong VPN: the set loses them, now or earlier than before, or it gets
-// or releases them, although the set of the gap decides about them. changes are
-// all of the edit, order is that after them.
-func (c ruleSetChange) checkGaps(gaps []routingGap, changes []ruleSetChange, order []*RuleSet) error {
+// or releases them, although the set of the gap decides about them. order is that
+// after the edit.
+func (c ruleSetChange) checkGaps(gaps []routingGap, order []*RuleSet) error {
 	if len(gaps) == 0 {
 		return nil
 	}
@@ -140,10 +142,6 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, changes []ruleSetChange, ord
 			continue
 		}
 		touched := common(lost, gap.missing)
-		if len(touched) != 0 && isDirect(gap.set.RouteInterface()) {
-			// They may go to WAN, but not to the VPN of another set.
-			touched = common(touched, c.set.app.servedByVPN(changes, c.set))
-		}
 		if c.model.Interface != netfilterTools.Blackhole && !c.decidesBefore(gap.set, order) {
 			maps.Copy(touched, common(wanted, gap.missing))
 		}
@@ -152,26 +150,6 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, changes []ruleSetChange, ord
 		}
 	}
 	return nil
-}
-
-// servedByVPN returns the addresses that sets other than except send to a VPN
-// after the changes.
-func (a *App) servedByVPN(changes []ruleSetChange, except *RuleSet) addresses {
-	served := make(addresses)
-	add := func(g *RuleSet, model *models.Group) {
-		if g != except && model.Enable && !isDirect(model.Interface) && model.Interface != netfilterTools.Blackhole {
-			maps.Copy(served, g.entries(newRuleSetModel(model)))
-		}
-	}
-	for _, c := range changes {
-		add(c.set, c.model)
-	}
-	for _, g := range a.ruleSetSnapshotLocked() {
-		if !slices.ContainsFunc(changes, func(c ruleSetChange) bool { return c.set == g }) {
-			add(g, g.Model())
-		}
-	}
-	return served
 }
 
 // decidesBefore compares the priority for addresses that belong to both sets.
@@ -206,61 +184,6 @@ func common(a, b addresses) addresses {
 		}
 	}
 	return both
-}
-
-// checkOrder returns an error if a new order of a tier would send addresses of a
-// gap to a wrong VPN: a set gets ahead of another one with these addresses, or
-// falls behind the set of the gap. previous is the order before the edit.
-func (a *App) checkOrder(gaps []routingGap, edit []ruleSetChange, previous, order []*RuleSet) error {
-	if len(gaps) == 0 {
-		return nil
-	}
-	type member struct {
-		ruleSetChange
-		was     int    // its former place
-		used    string // the interface before the edit
-		present addresses
-		unknown bool // any address may be present
-	}
-	var members []member
-	for _, g := range order {
-		m := member{was: slices.Index(previous, g), used: g.usedInterface()}
-		if m.was < 0 || m.used == "" {
-			continue // Not in the kernel.
-		}
-		if i := slices.IndexFunc(edit, func(c ruleSetChange) bool { return c.set == g }); i >= 0 {
-			m.ruleSetChange = edit[i]
-		} else {
-			model := *g.Model()
-			model.Interface = m.used // A set that waits may hold its traffic.
-			m.ruleSetChange = ruleSetChange{g, &model}
-		}
-		var err error
-		m.present, err = g.contents()
-		m.unknown = err != nil
-		members = append(members, m)
-	}
-	for _, gap := range gaps {
-		was := slices.Index(previous, gap.set)
-		held := make([]addresses, len(members))
-		for i, m := range members {
-			if held[i] = gap.missing; !m.unknown {
-				held[i] = common(m.present, gap.missing)
-			}
-			if len(held[i]) == 0 || !m.model.Enable || m.model.Interface == netfilterTools.Blackhole || m.decidesBefore(gap.set, order) {
-				continue
-			}
-			if was >= 0 && m.was > was {
-				return gap.waiting(m.set)
-			}
-			for j, other := range members[:i] {
-				if m.was < other.was && m.model.Interface != other.used && len(common(held[i], held[j])) != 0 {
-					return gap.waiting(m.set)
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // usedInterface returns that in the kernel, which is a blackhole for a set that
@@ -412,18 +335,22 @@ func (w *wantedAddresses) contain(addr netip.Addr) bool {
 }
 
 // checkEdit rejects an edit of the routing that depends on a set that cannot be
-// restored now. It changes nothing but what waits for recovery. previous and
-// order are the sets of the tier before and after the edit.
-func (a *App) checkEdit(edit []ruleSetChange, previous, order []*RuleSet, reordered bool) error {
+// restored now. It changes nothing but what waits for recovery. order is that of
+// the tier after the edit. A new order may let another set decide about any
+// address of a gap, so it has to wait.
+func (a *App) checkEdit(edit []ruleSetChange, order []*RuleSet, reordered bool) error {
 	check := func() error {
 		gaps := a.gaps(edit, !a.routingOrderPending.Load())
 		for _, c := range edit {
-			if err := c.checkGaps(gaps, edit, order); err != nil {
+			if err := c.checkGaps(gaps, order); err != nil {
 				return err
 			}
 		}
-		if reordered {
-			return a.checkOrder(gaps, edit, previous, order)
+		for _, gap := range gaps {
+			// Groups decide before every subscription, whatever their order.
+			if reordered && (order[0].subscription || !gap.set.subscription) {
+				return fmt.Errorf("the order cannot change now: %w", gap.cause())
+			}
 		}
 		return nil
 	}
