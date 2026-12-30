@@ -3,7 +3,6 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/vishvananda/netlink"
@@ -88,7 +87,7 @@ var listIPSets = netlink.IpsetListAll
 
 // CleanIPSets destroys the sets of a previous instance that did not get to
 // remove them. It must run after CleanIPTables: a referenced set cannot be
-// destroyed.
+// destroyed. DestroyUnusedIPSets tries again to remove a busy one.
 func (nh *Helper) CleanIPSets() (err error) {
 	// The listing parses every set in the system, foreign ones included, and
 	// netlink's ipset code panics on an error that is not a plain errno. This
@@ -109,9 +108,7 @@ func (nh *Helper) CleanIPSets() (err error) {
 		if !strings.HasPrefix(set.SetName, nh.IpsetPrefix) {
 			continue
 		}
-		if err := netlink.IpsetDestroy(set.SetName); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("error while destroying stale ipset %s: %w", set.SetName, err))
-		}
+		errs = append(errs, nh.destroyIPSet(set.SetName))
 	}
 	return errors.Join(errs...)
 }

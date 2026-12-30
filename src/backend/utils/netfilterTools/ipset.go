@@ -20,6 +20,10 @@ import (
 // Tests replace these to make single operations fail or to count them.
 var ipsetAdd, ipsetList, ipsetSwap, ipsetTest = netlink.IpsetAdd, netlink.IpsetList, netlink.IpsetSwap, netlink.IpsetTest
 
+// ipsetDestroy is slow on old kernels: they wait for about 20 ms, even if there is
+// no such set. Do not call it for names that cannot exist.
+var ipsetDestroy = netlink.IpsetDestroy
+
 type IPSet struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
@@ -477,7 +481,7 @@ func (r *IPSet) discard(former *FormerIPSet) {
 // current one. It fails if something else does, such as a listing.
 func (r *IPSet) destroyLive(f ipsetFamily) bool {
 	r.incomplete = true
-	if err := netlink.IpsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
+	if err := ipsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
 		return false
 	}
 	r.times[f.index] = familyTimes{}
@@ -522,7 +526,7 @@ func (nh *Helper) destroyIPSet(name string) error {
 }
 
 func (nh *Helper) destroyIPSetLocked(name string) error {
-	if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
+	if err := ipsetDestroy(name); err != nil && !os.IsNotExist(err) {
 		if nh.unusedSets == nil {
 			nh.unusedSets = make(map[string]struct{})
 		}
@@ -597,8 +601,10 @@ func (r *IPSet) disable() error {
 	var errs []error
 	for _, f := range r.families {
 		errs = append(errs, r.nh.destroyIPSet(r.ipsetName+f.suffix))
-		for i := range r.kept {
-			errs = append(errs, r.nh.destroyIPSet(r.ipsetName+f.spare(i)))
+		for i, kept := range r.kept {
+			if kept {
+				errs = append(errs, r.nh.destroyIPSet(r.ipsetName+f.spare(i)))
+			}
 		}
 	}
 	r.kept = [len(spareNames)]bool{}
