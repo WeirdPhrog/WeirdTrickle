@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"magitrickle/utils/iptables"
 
@@ -101,7 +102,7 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 		check(s.Enable())
 		defer s.Disable()
 		for _, prefix := range prefixes {
-			check(s.Add(netip.MustParsePrefix(prefix), nil))
+			check(s.Add(netip.MustParsePrefix(prefix), time.Time{}))
 		}
 	}
 	link := nh.IPSetToLink("vpn", "eg-vpn", set, false)

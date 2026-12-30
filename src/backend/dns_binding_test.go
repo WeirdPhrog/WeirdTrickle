@@ -287,7 +287,7 @@ func TestRebuildMatchesRoutedAddresses(t *testing.T) {
 				}
 				for _, route := range routes {
 					for _, name := range route.names {
-						extend(routed, name, route.ip.String(), now.Add(time.Duration(route.ttl)*time.Second))
+						extend(routed, name, route.ip.String(), route.until)
 					}
 				}
 				for _, owner := range names {

@@ -204,10 +204,10 @@ func TestIncompleteRuleSetOnlyFailsMatchingDNSAndDoesNotPanic(t *testing.T) {
 	}}}, nil)
 	g.enabled.Store(true) // Failed disable: the routing link has already gone.
 	ip := net.ParseIP("192.0.2.1").To4()
-	if matched, err := g.addDNSAddress([]string{"unrelated.example"}, ip, 60); matched || err != nil {
+	if matched, err := g.addDNSAddress([]string{"unrelated.example"}, ip, time.Now().Add(time.Minute)); matched || err != nil {
 		t.Fatalf("unrelated DNS affected: %t %v", matched, err)
 	}
-	if matched, err := g.addDNSAddress([]string{"vpn.example"}, ip, 60); !matched || err == nil {
+	if matched, err := g.addDNSAddress([]string{"vpn.example"}, ip, time.Now().Add(time.Minute)); !matched || err == nil {
 		t.Fatalf("unroutable matching address must fail closed: %t %v", matched, err)
 	}
 	if err := g.refreshRoutes(nil, nil); err == nil {

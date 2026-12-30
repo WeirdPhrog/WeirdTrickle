@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,11 +188,11 @@ func sameRules(a, b []*models.Rule) bool {
 	return true
 }
 
-func (g *RuleSet) addSubnet(prefix netip.Prefix, ttl netfilterTools.IPSetTimeout) error {
+func (g *RuleSet) addSubnet(prefix netip.Prefix, until time.Time) error {
 	if g.permanent[prefix] {
-		ttl = nil
+		until = time.Time{}
 	}
-	return g.ipset.Add(prefix, ttl)
+	return g.ipset.Add(prefix, until)
 }
 
 // covers reports whether the set routes an address, whichever name led to it. A
@@ -275,8 +276,7 @@ func (g *RuleSet) Disable() error {
 // kernel never has them.
 func (g *RuleSet) entries(model *ruleSetModel) addresses {
 	rules, domains := model.group.Rules, model.domains
-	now := time.Now()
-	next := make(map[netip.Prefix]netfilterTools.IPSetTimeout)
+	next := make(addresses)
 
 	for _, domain := range rules {
 		if !domain.IsEnabled() {
@@ -285,7 +285,7 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 		switch domain.Type {
 		case models.RuleTypeSubnet, models.RuleTypeSubnet6:
 			for _, prefix := range subnetPrefixes(domain.Rule, domain.Type == models.RuleTypeSubnet6) {
-				next[prefix] = nil
+				next[prefix] = time.Time{}
 			}
 
 		}
@@ -296,24 +296,15 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 				continue
 			}
 			for _, address := range g.app.recordsCache.GetAddresses(domainName) {
-				ttl := remainingTTL(address.Deadline, now)
-				if ttl == 0 {
-					continue
-				}
-				addr, ok := netip.AddrFromSlice(address.Address)
-				if !ok {
-					continue
-				}
-				host := netip.PrefixFrom(addr, addr.BitLen())
-				if oldTTL, exists := next[host]; !exists || (oldTTL != nil && ttl > *oldTTL) {
-					next[host] = &ttl
+				if addr, ok := netip.AddrFromSlice(address.Address); ok {
+					next.extend(netip.PrefixFrom(addr, addr.BitLen()), address.Deadline)
 				}
 			}
 		}
 	}
 
 	if nh := g.app.nfHelper; nh != nil {
-		maps.DeleteFunc(next, func(p netip.Prefix, _ netfilterTools.IPSetTimeout) bool { return !nh.Handles(p) })
+		maps.DeleteFunc(next, func(p netip.Prefix, _ time.Time) bool { return !nh.Handles(p) })
 	}
 	return next
 }
@@ -326,24 +317,24 @@ func (g *RuleSet) sync(keepOld, restoring bool) error {
 		return err
 	}
 	wanted := g.entries(g.model.Load())
-	next, extra := wanted, !includes(wanted, old, rounding)
+	next, extra := wanted, !wanted.include(old)
 	if keepOld {
 		next = maps.Clone(wanted)
-		retainSubnets(next, old)
+		next.extendAll(old)
 	}
-	if err == nil && includes(old, wanted, 0) && (keepOld || !extra) {
+	if err == nil && addresses(old).include(wanted) && (keepOld || !extra) {
 		g.published(next, extra)
 		return nil
 	}
 	former, intact, err := g.ipset.Replace(next, g.edited && !restoring)
+	if former != nil {
+		g.former = append(g.former, formerContent{former, !keepOld})
+	}
 	if err != nil {
 		if !intact {
 			g.content = nil
 		}
 		return fmt.Errorf("failed to replace routing set: %w", err)
-	}
-	if former != nil {
-		g.former = append(g.former, formerContent{former, !keepOld})
 	}
 	g.published(next, keepOld && extra)
 	return nil
@@ -365,8 +356,8 @@ func (g *RuleSet) recall() error {
 	wanted := g.entries(g.model.Load())
 	if err = errors.Join(err, unread); err == nil {
 		useful := false
-		for prefix, ttl := range wanted {
-			useful = useful || !present.keeps(prefix, ttl, 0) && had.keeps(prefix, ttl, 0)
+		for prefix, until := range wanted {
+			useful = useful || !present.keep(prefix, until) && had.keep(prefix, until)
 		}
 		if !useful {
 			return nil
@@ -375,10 +366,11 @@ func (g *RuleSet) recall() error {
 	} else if !last.reduced {
 		return err
 	}
+	g.content = nil // The former content may be that of other rules.
 	if recalled := g.ipset.Recall(last.FormerIPSet); recalled != nil {
 		return errors.Join(err, recalled)
 	}
-	g.former = g.former[:n]
+	g.former = slices.Delete(g.former, n, n+1)
 	return err
 }
 
@@ -390,10 +382,10 @@ func (g *RuleSet) recallExact() bool {
 	first := g.former[0]
 	had, err := g.ipset.ListFormer(first.FormerIPSet)
 	wanted := g.entries(g.model.Load())
-	if err != nil || !includes(wanted, had, rounding) || g.completeFormer(first, had, wanted) != nil || g.ipset.Recall(first.FormerIPSet) != nil {
+	if err != nil || !wanted.include(had) || g.completeFormer(first, had, wanted) != nil || g.ipset.Recall(first.FormerIPSet) != nil {
 		return false
 	}
-	g.former = g.former[1:]
+	g.former = slices.Delete(g.former, 0, 1)
 	g.published(wanted, false)
 	return true
 }
@@ -419,14 +411,14 @@ func (r *setRoute) discardFormer(from int) {
 	for _, former := range r.former[from:] {
 		r.ipset.Discard(former.FormerIPSet)
 	}
-	r.former, r.retained = r.former[:from], from
+	r.former, r.retained = slices.Delete(r.former, from, len(r.former)), from
 }
 
 // completeFormer adds the addresses that DNS answers have brought during the edit.
 func (g *RuleSet) completeFormer(former formerContent, had, wanted addresses) error {
-	for prefix, ttl := range wanted {
-		if !had.keeps(prefix, ttl, 0) {
-			if err := g.ipset.AddFormer(former.FormerIPSet, prefix, ttl); err != nil {
+	for prefix, until := range wanted {
+		if !had.keep(prefix, until) {
+			if err := g.ipset.AddFormer(former.FormerIPSet, prefix, until); err != nil {
 				return err
 			}
 		}
@@ -441,8 +433,8 @@ func (g *RuleSet) addMissing() error {
 	if g.lacking = true; !g.filled(g.Model()) {
 		g.content = nil // A failure may leave some of the additions.
 	}
-	for prefix, ttl := range next {
-		if err := g.addSubnet(prefix, ttl); err != nil {
+	for prefix, until := range next {
+		if err := g.addSubnet(prefix, until); err != nil {
 			return err
 		}
 	}
@@ -450,11 +442,11 @@ func (g *RuleSet) addMissing() error {
 	return nil
 }
 
-func (g *RuleSet) published(next map[netip.Prefix]netfilterTools.IPSetTimeout, extra bool) {
+func (g *RuleSet) published(next addresses, extra bool) {
 	g.content, g.lacking, g.extra = g.Model(), false, extra
 	g.permanent = make(map[netip.Prefix]bool)
-	for prefix, ttl := range next {
-		if ttl == nil && prefix.IsSingleIP() {
+	for prefix, until := range next {
+		if until.IsZero() && prefix.IsSingleIP() {
 			g.permanent[prefix] = true
 		}
 	}
@@ -473,15 +465,6 @@ func subnetPrefixes(rule string, ipv6 bool) []netip.Prefix {
 		return []netip.Prefix{netip.PrefixFrom(prefix.Addr(), 1), netip.PrefixFrom(upperAddr, 1)}
 	}
 	return []netip.Prefix{prefix}
-}
-
-func retainSubnets(next, old map[netip.Prefix]netfilterTools.IPSetTimeout) {
-	for subnet, ttl := range old {
-		current, exists := next[subnet]
-		if !exists || ttl == nil || (current != nil && *ttl > *current) {
-			next[subnet] = ttl
-		}
-	}
 }
 
 // prepare gives the set everything that the model needs. It takes nothing away

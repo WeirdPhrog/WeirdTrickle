@@ -72,9 +72,9 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		if v4, v6 := countFamilies(subnets); v4 != 2 || v6 != 1 {
 			t.Fatalf("hints/additional addresses missing from kernel: %v", subnets)
 		}
-		for prefix, ttl := range subnets {
-			if prefix.Addr().Is4() && (ttl == nil || *ttl < 100) {
-				t.Fatalf("short DNS answer reduced existing timeout: %v", ttl)
+		for prefix, until := range subnets {
+			if prefix.Addr().Is4() && time.Until(until) < 100*time.Second {
+				t.Fatalf("short DNS answer reduced existing timeout: %v", until)
 			}
 		}
 	}
@@ -104,7 +104,7 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		current, err := g.ListSubnets()
 		check(err)
 		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32"} {
-			if current[netip.MustParsePrefix(host)] == nil {
+			if current[netip.MustParsePrefix(host)].IsZero() {
 				t.Fatalf("missing issued address %s in %v", host, current)
 			}
 		}
@@ -186,7 +186,7 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 				subnets, err := g.ListSubnets()
 				check(err)
 				for _, host := range []string{"192.0.2.1/32", "192.0.2.2/32"} {
-					if subnets[netip.MustParsePrefix(host)] == nil {
+					if subnets[netip.MustParsePrefix(host)].IsZero() {
 						t.Fatalf("%s: no route for %s in %v", when, host, subnets)
 					}
 				}

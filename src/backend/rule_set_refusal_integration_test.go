@@ -7,16 +7,19 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 	"magitrickle/utils/netfilterTools"
 	"magitrickle/utils/recordsCache"
 
+	"github.com/miekg/dns"
 	"github.com/vishvananda/netlink"
 )
 
@@ -254,11 +257,11 @@ func TestRealRuleSetSyncBlackholeLearnsAddress(t *testing.T) {
 			if err := errors.Join(err, a.ReplaceGroups(sets)); err != nil {
 				t.Fatal(err)
 			}
-			var kept []string
+			kept := addresses{}
 			if test.kept {
-				kept = []string{addr}
+				kept[netip.MustParsePrefix(addr+"/32")] = time.Now().Add(100 * time.Second)
 			}
-			a.userRuleSets[slices.Index(sets, lacking)].lose(t, kept...)
+			a.userRuleSets[slices.Index(sets, lacking)].lose(t, kept)
 			a.routingOrderPending.Store(test.unordered)
 			check := func(waiting int, want string) {
 				t.Helper()
@@ -276,8 +279,7 @@ func TestRealRuleSetSyncBlackholeLearnsAddress(t *testing.T) {
 				}
 			}
 			ask := func(name string, ip net.IP) error {
-				a.recordsCache.AddAddress(name, ip, test.ttl)
-				return a.routeDNSAddress([]string{name}, ip, test.ttl)
+				return a.routeDNSAddress([]string{name}, ip, a.recordsCache.AddAddress(name, ip, test.ttl))
 			}
 			if err := ask("blocked.example", net.IPv4(198, 51, 100, 9).To4()); err == nil {
 				t.Fatal("test setup: the group answers DNS")
@@ -356,13 +358,11 @@ func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 					return errors.New("injected refusal")
 				}
 				if test.meanwhile && added.Equal(ip) {
-					a.recordsCache.AddAddress(site, ip, 1000)
-					set.learn([]string{site}, netip.AddrFrom4([4]byte(ip)), 1000)
+					set.learn([]string{site}, netip.AddrFrom4([4]byte(ip)), a.recordsCache.AddAddress(site, ip, 1000))
 				}
 				return nil
 			})
-			a.recordsCache.AddAddress(name, ip, 1000)
-			if a.routeDNSAddress([]string{name}, ip, 1000) == nil {
+			if a.routeDNSAddress([]string{name}, ip, a.recordsCache.AddAddress(name, ip, 1000)) == nil {
 				t.Fatal("DNS returned an address that is not blocked")
 			}
 			if route := firewalls[0].route(t, addr); route != test.want {
@@ -371,7 +371,7 @@ func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 			if status := a.RoutingStatus(); len(status) != test.waiting {
 				t.Fatalf("%d sets wait, want %d: %+v", len(status), test.waiting, status)
 			}
-			if a.routeDNSAddress([]string{"unrelated.example"}, ip, 1000) == nil {
+			if a.routeDNSAddress([]string{"unrelated.example"}, ip, time.Now().Add(1000*time.Second)) == nil {
 				t.Fatal("DNS returned the address for another name")
 			}
 			netfilterTools.FakeIPSetErrors(nil)
@@ -402,8 +402,7 @@ func TestRealRuleSetSyncRefusalOfOneAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := func() error {
-		a.recordsCache.AddAddress(site, ip, 1000)
-		return a.routeDNSAddress([]string{site}, ip, 1000)
+		return a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, 1000))
 	}
 	check := func(want string, waiting int) {
 		t.Helper()
@@ -423,8 +422,7 @@ func TestRealRuleSetSyncRefusalOfOneAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.userRuleSets[0].lose(t)
-	a.recordsCache.AddAddress("other.example", ip, 1000)
-	if a.routeDNSAddress([]string{"other.example"}, ip, 1000) == nil {
+	if a.routeDNSAddress([]string{"other.example"}, ip, a.recordsCache.AddAddress("other.example", ip, 1000)) == nil {
 		t.Fatal("DNS returned an address that a waiting set lacks")
 	}
 	check("nowhere", 1)
@@ -498,7 +496,7 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 						a.recordsCache.AddAddress(site, net.ParseIP(learned).To4(), 1000)
 						if g := edited(); mayAnswer && g.model.Load().domains.Matches([]string{site}) {
 							step = 1 << 30
-							answered = g.addSubnet(netip.MustParsePrefix(learned+"/32"), new(uint32(1000))) == nil
+							answered = g.addSubnet(netip.MustParsePrefix(learned+"/32"), time.Now().Add(1000*time.Second)) == nil
 							step = from
 						}
 						refusing = refuse
@@ -524,7 +522,7 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 						if state == "incomplete" {
 							g.content = nil
 						} else {
-							if err := g.ipset.Add(netip.MustParsePrefix(extra+"/32"), nil); err != nil {
+							if err := g.ipset.Add(netip.MustParsePrefix(extra+"/32"), time.Time{}); err != nil {
 								t.Fatal(err)
 							}
 							g.extra = true
@@ -546,14 +544,18 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 							t.Fatalf("step %d fails: %s goes to %s", from, addr, route)
 						}
 					}
+					ask := func() error {
+						ip := net.ParseIP(learned).To4()
+						return a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, 1000))
+					}
 					// An answer that has been waiting for the end of the edit.
-					if err := a.routeDNSAddress([]string{site}, net.ParseIP(learned).To4(), 1000); failed && (err == nil) != (firewalls[0].route(t, learned) == "mt-vpn1") {
+					if err := ask(); failed && (err == nil) != (firewalls[0].route(t, learned) == "mt-vpn1") {
 						t.Fatalf("step %d fails: DNS returns %v for %s, which goes to %s", from, err, learned, firewalls[0].route(t, learned))
 					}
 					netfilterTools.FakeIPSetErrors(nil)
 					step = 1 << 30
 					if refuse && failed {
-						if err := errors.Join(a.retryRoutingRestores(time.Now().Add(time.Hour)), a.routeDNSAddress([]string{site}, net.ParseIP(learned).To4(), 1000)); err != nil {
+						if err := errors.Join(a.retryRoutingRestores(time.Now().Add(time.Hour)), ask()); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -623,11 +625,11 @@ func TestRealRuleSetSyncRestoredSetKeepsNothing(t *testing.T) {
 func TestRealRuleSetSyncRestoreWithoutAdditions(t *testing.T) {
 	addVPNs(t)
 	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
-	a.recordsCache.AddAddress("site.example", net.ParseIP("198.51.100.1").To4(), 100) // as lose keeps it
+	until := a.recordsCache.AddAddress("site.example", net.ParseIP("198.51.100.1").To4(), 100)
 	if err := a.ReplaceGroups([]*models.Group{nameGroup(1, "mt-vpn1", "site.example")}); err != nil {
 		t.Fatal(err)
 	}
-	a.userRuleSets[0].lose(t, "198.51.100.1")
+	a.userRuleSets[0].lose(t, addresses{netip.MustParsePrefix("198.51.100.1/32"): until})
 	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 {
 		t.Fatalf("%v, %+v", err, a.RoutingStatus())
 	}
@@ -681,8 +683,7 @@ func TestRealRuleSetSyncRetryNeedsLearnedAddress(t *testing.T) {
 			}
 			set := a.userRuleSets[len(a.userRuleSets)-1]
 			ask := func(ttl uint32) error {
-				a.recordsCache.AddAddress(site, ip, ttl)
-				return a.routeDNSAddress([]string{site}, ip, ttl)
+				return a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, ttl))
 			}
 			if test.kept {
 				if err := ask(100); err != nil {
@@ -780,8 +781,7 @@ func TestRealRuleSetSyncRefusedAddressOfNewBlackhole(t *testing.T) {
 			}
 			return nil
 		})
-		a.recordsCache.AddAddress(site, ip, 1000)
-		if a.routeDNSAddress([]string{site}, ip, 1000) == nil {
+		if a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, 1000)) == nil {
 			t.Fatal("DNS returned an address that is not routed")
 		}
 		check("after the refusal", "mt-vpn2", "mt-vpn1")
@@ -820,12 +820,10 @@ func TestRealRuleSetSyncAddressStaysLongEnough(t *testing.T) {
 			if err := a.ReplaceGroups(groups("old.example", 0)); err != nil {
 				t.Fatal(err)
 			}
-			a.recordsCache.AddAddress("old.example", ip, 1000)
-			if err := a.routeDNSAddress([]string{"old.example"}, ip, 1000); err != nil {
+			if err := a.routeDNSAddress([]string{"old.example"}, ip, a.recordsCache.AddAddress("old.example", ip, 1000)); err != nil {
 				t.Fatal(err)
 			}
-			until := time.Now().Add(time.Duration(1000+more) * time.Second)
-			a.recordsCache.AddAddress("new.example", ip, 1000+more)
+			until := a.recordsCache.AddAddress("new.example", ip, 1000+more)
 			if err := a.ReplaceGroups(groups("new.example", map[bool]int{true: 1}[both])); err != nil {
 				t.Fatal(err)
 			}
@@ -841,5 +839,220 @@ func TestRealRuleSetSyncAddressStaysLongEnough(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// An address may have been known for longer than the new rules ask for. If that edit
+// fails at any exchange of ipsets, and so do the next ones, the address must keep its
+// time in both families. The rollback needs no additions.
+func TestRealRuleSetSyncPartialExchange(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	ips := []net.IP{net.IPv4(198, 51, 100, 1).To4(), net.ParseIP("2001:db8::1")}[:len(ipProtocols())]
+	for _, both := range []bool{false, true} { // whether another group changes too
+		for _, failures := range []int{1, 2, 3, 1 << 30} {
+			for from, failed := 1, true; failed; from++ {
+				a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+				groups := func(name string, i int) []*models.Group {
+					return []*models.Group{nameGroup(1, "mt-vpn1", name), subnetGroup(2, "mt-vpn2", fmt.Sprintf("198.51.100.%d", 5+i))}
+				}
+				var until []time.Time
+				for _, ip := range ips {
+					until = append(until, a.recordsCache.AddAddress("long.example", ip, 120))
+					a.recordsCache.AddAddress("short.example", ip, 10)
+				}
+				if err := a.ReplaceGroups(groups("long.example", 0)); err != nil {
+					t.Fatal(err)
+				}
+				step, retrying := 0, false
+				failed = false
+				netfilterTools.FakeIPSetErrors(func(name string, added net.IP) error {
+					if strings.HasPrefix(name, "exchange ") {
+						step++
+						if step >= from && step-from < failures && !retrying {
+							failed = true
+							return errors.New("injected failure")
+						}
+					}
+					if added != nil && failed {
+						return errors.New("injected refusal")
+					}
+					return nil
+				})
+				next := groups("short.example", map[bool]int{true: 1}[both])
+				if err := a.ReplaceGroups(next); (err != nil) != failed {
+					t.Fatalf("exchange %d fails: %t, the edit: %v", from, failed, err)
+				}
+				check := func(moment string) {
+					t.Helper()
+					for i, ip := range ips {
+						list, err := netlink.IpsetList("rb_01000000" + []string{"_4", "_6"}[i])
+						if err != nil || len(list.Entries) != 1 || !list.Entries[0].IP.Equal(ip) {
+							t.Fatalf("%d exchanges from %d fail, %s: %v, %+v", failures, from, moment, err, list)
+						}
+						// The kernel has cut off up to one second.
+						if at := time.Now().Add(time.Duration(*list.Entries[0].Timeout+1) * time.Second); at.Before(until[i]) {
+							t.Fatalf("%d exchanges from %d fail, %s: %s is gone %s too early", failures, from, moment, ip, until[i].Sub(at))
+						}
+					}
+				}
+				if failed {
+					if waiting := len(a.RoutingStatus()); waiting == 0 {
+						check("after the rollback")
+					} else if failures < 2 {
+						t.Fatalf("%d exchanges from %d fail: %d groups wait: %+v", failures, from, waiting, a.RoutingStatus())
+					}
+					retrying = true
+					if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 {
+						t.Fatalf("%d exchanges from %d have failed, and the retry needs additions: %v", failures, from, err)
+					}
+					check("after the retry")
+				}
+				netfilterTools.FakeIPSetErrors(nil)
+				if err := errors.Join(checkLeftovers(a), a.ReplaceGroups(next), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+// Another group blocks an address that this one lacks. It must do so as long as
+// before, to the last second, but an edit that does not change that is harmless,
+// however often the time has been rounded.
+func TestRealRuleSetSyncHoldsToTheLastSecond(t *testing.T) {
+	addVPNs(t)
+	const addr = "198.51.100.1"
+	ip := net.ParseIP(addr).To4()
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	lacking := nameGroup(9, netfilterTools.Blackhole, "long.example")
+	groups := func(names ...string) []*models.Group {
+		return []*models.Group{nameGroup(1, netfilterTools.Blackhole, names...), lacking}
+	}
+	a.recordsCache.AddAddress("long.example", ip, 120)
+	a.recordsCache.AddAddress("short.example", ip, 119)
+	time.Sleep(600 * time.Millisecond)
+	if err := a.ReplaceGroups(groups("long.example")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	a.userRuleSets[1].lose(t)
+	if err := a.ReplaceGroups(groups("long.example", "other.example")); err != nil {
+		t.Fatalf("a harmless edit is rejected: %v", err)
+	}
+	if a.ReplaceGroups(groups("short.example")) == nil {
+		t.Fatal("the address will be free a second too early")
+	}
+	netfilterTools.FakeIPSetErrors(nil)
+	if err := errors.Join(a.ReplaceGroups(groups("short.example")), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An edit may delay an answer. The client counts its TTL when it gets the answer.
+func TestRealRuleSetSyncDelayedAnswer(t *testing.T) {
+	addVPNs(t)
+	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+	a.config.Netfilter.IPSet.AdditionalTTL = 0
+	a.publishConfigLocked()
+	if err := a.ReplaceGroups([]*models.Group{nameGroup(1, "mt-vpn1", "site.example")}); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := dns.NewRR("site.example. 2 IN A 198.51.100.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := a.userRuleSets[0]
+	g.locker.Lock()
+	time.AfterFunc(2500*time.Millisecond, g.locker.Unlock)
+	if err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
+		t.Fatal(err)
+	}
+	present, err := g.contents()
+	if left := time.Until(present[netip.MustParsePrefix("198.51.100.1/32")]); err != nil || left < 1500*time.Millisecond {
+		t.Fatalf("the route ends %s after the answer: %v, %v", left, present, err)
+	}
+	if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the ipsets had before an edit is only needed until its end. It may be large,
+// so nothing may refer to it any more, whether the edit has failed or not.
+func TestRealRuleSetSyncFreesFormerContent(t *testing.T) {
+	addVPNs(t)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	for failed, from := true, 1; failed; from++ {
+		a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+		groups := func(i int) []*models.Group {
+			return []*models.Group{subnetGroup(1, "mt-vpn1", fmt.Sprintf("198.51.100.%d", 1+i)), subnetGroup(2, "mt-vpn2", fmt.Sprintf("198.51.100.%d", 2-i))}
+		}
+		if err := a.ReplaceGroups(groups(0)); err != nil {
+			t.Fatal(err)
+		}
+		former := map[weak.Pointer[netfilterTools.FormerIPSet]]bool{}
+		step := 0
+		failed = false
+		netfilterTools.FakeIPSetErrors(func(string, net.IP) error {
+			for _, g := range a.userRuleSets {
+				for _, content := range g.former {
+					former[weak.Make(content.FormerIPSet)] = true
+				}
+			}
+			if step++; step == from {
+				failed = true
+				return errors.New("injected failure")
+			}
+			return nil
+		})
+		if err := a.ReplaceGroups(groups(1)); err != nil && !failed || len(a.RoutingStatus()) != 0 {
+			t.Fatalf("step %d fails: %t, %v, %+v", from, failed, err, a.RoutingStatus())
+		}
+		netfilterTools.FakeIPSetErrors(nil)
+		runtime.GC()
+		for content := range former {
+			if content.Value() != nil {
+				t.Errorf("step %d fails: %t, a former content is still in memory", from, failed)
+			}
+		}
+		if !failed && len(former) == 0 {
+			t.Fatal("test setup: the edit has not kept anything")
+		}
+		if err := errors.Join(checkLeftovers(a), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// DNS rejects an address as long as another set lacks it, so a VPN set with the name
+// does not get it either. When that set becomes a blackhole, it must have the
+// address: by then the other one routes it again.
+func TestRealRuleSetSyncRejectedAddressOfNewBlackhole(t *testing.T) {
+	addVPNs(t)
+	const addr, site = "198.51.100.1", "site.example"
+	ip := net.ParseIP(addr).To4()
+	a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+	groups := func(iface string) []*models.Group {
+		return []*models.Group{subnetGroup(9, "mt-vpn1", addr), nameGroup(1, iface, site)}
+	}
+	if err := a.ReplaceGroups(groups("mt-vpn2")); err != nil {
+		t.Fatal(err)
+	}
+	a.userRuleSets[0].lose(t)
+	if a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, 1000)) == nil {
+		t.Fatal("DNS returned an address that is not routed")
+	}
+	netfilterTools.FakeIPSetErrors(nil)
+	if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil || len(a.RoutingStatus()) != 0 || firewalls[0].route(t, addr) != "mt-vpn1" {
+		t.Fatalf("test setup: %v, %+v, %s", err, a.RoutingStatus(), firewalls[0].route(t, addr))
+	}
+	if err := a.ReplaceGroups(groups(netfilterTools.Blackhole)); err != nil {
+		t.Fatal(err)
+	}
+	if route := firewalls[0].route(t, addr); route != "nowhere" {
+		t.Fatalf("the blackhole does not block an address of its name, which goes to %s", route)
+	}
+	if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+		t.Fatal(err)
 	}
 }

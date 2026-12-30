@@ -23,7 +23,36 @@ type routingGap struct {
 	missing addresses
 }
 
-type addresses map[netip.Prefix]netfilterTools.IPSetTimeout
+// addresses tells until when each prefix stays. The time is zero for good.
+type addresses map[netip.Prefix]time.Time
+
+// keep reports whether a prefix stays until the given time.
+func (a addresses) keep(p netip.Prefix, until time.Time) bool {
+	own, found := a[p]
+	return found && (own.IsZero() || !until.IsZero() && !own.Before(until))
+}
+
+// include reports whether every prefix of the others stays as long as there.
+func (a addresses) include(others addresses) bool {
+	for p, until := range others {
+		if !a.keep(p, until) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a addresses) extend(p netip.Prefix, until time.Time) {
+	if !a.keep(p, until) {
+		a[p] = until
+	}
+}
+
+func (a addresses) extendAll(others addresses) {
+	for p, until := range others {
+		a.extend(p, until)
+	}
+}
 
 // waiting is the error of a set that depends on the gap.
 func (gap routingGap) waiting(g *RuleSet) error {
@@ -33,29 +62,6 @@ func (gap routingGap) waiting(g *RuleSet) error {
 	}
 	return fmt.Errorf("group %s has to wait until %q (%s), which has the same addresses, is restored: %s",
 		g.IDValue(), gap.set.DisplayName(), gap.set.IDValue(), cause)
-}
-
-// Timeouts are rounded up to seconds: when an address gets into an ipset, when a
-// larger content takes it over and when the ipset is listed. The ipset therefore
-// keeps it a little longer than the DNS cache does, but never shorter: nothing has
-// to be tolerated if the ipset is listed before the wanted addresses are.
-const rounding = 3
-
-// keeps reports whether an address stays for at least the given time, up to
-// tolerance seconds less. Without a timeout it stays forever.
-func (a addresses) keeps(p netip.Prefix, wanted netfilterTools.IPSetTimeout, tolerance uint64) bool {
-	timeout, found := a[p]
-	return found && (timeout == nil || wanted != nil && uint64(*timeout)+tolerance >= uint64(*wanted))
-}
-
-// includes reports whether all has every entry of some, for as long.
-func includes(all, some addresses, tolerance uint64) bool {
-	for p, timeout := range some {
-		if !all.keeps(p, timeout, tolerance) {
-			return false
-		}
-	}
-	return true
 }
 
 // gaps returns those of the sets that wait for recovery, except for the sets of
@@ -90,7 +96,7 @@ func (g *RuleSet) missing(committed bool) addresses {
 		present, _ = g.ipset.List()
 	}
 	missing := g.entries(g.model.Load())
-	maps.DeleteFunc(missing, func(p netip.Prefix, wanted netfilterTools.IPSetTimeout) bool { return present.keeps(p, wanted, 0) })
+	maps.DeleteFunc(missing, present.keep)
 	return missing
 }
 
@@ -107,7 +113,7 @@ func (g *RuleSet) contents() (addresses, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list the addresses of group %s: %w", g.IDValue(), err)
 		}
-		retainSubnets(all, present)
+		all.extendAll(present)
 	}
 	return all, nil
 }
@@ -128,9 +134,7 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, changes []ruleSetChange, ord
 	if c.model.Enable {
 		wanted = c.set.entries(newRuleSetModel(c.model))
 	}
-	maps.DeleteFunc(lost, func(p netip.Prefix, present netfilterTools.IPSetTimeout) bool {
-		return wanted.keeps(p, present, rounding)
-	})
+	maps.DeleteFunc(lost, wanted.keep)
 	for _, gap := range gaps {
 		if gap.set == c.set {
 			continue
@@ -198,7 +202,7 @@ func common(a, b addresses) addresses {
 			lastB = p
 		}
 		if lastA.Overlaps(p) && lastB.Overlaps(p) {
-			both[p] = nil
+			both[p] = time.Time{}
 		}
 	}
 	return both
@@ -377,28 +381,20 @@ func (g *RuleSet) holdBehind(gap routingGap, now time.Time) error {
 // wantedAddresses tells quickly whether the rules of a set ask for an address.
 type wantedAddresses struct {
 	model   *ruleSetModel
-	until   map[netip.Prefix]time.Time // zero: for good
-	lengths []int                      // of these prefixes
+	until   addresses
+	lengths []int // of these prefixes
 }
 
 func newWantedAddresses(model *ruleSetModel, entries addresses) *wantedAddresses {
-	w := &wantedAddresses{model: model, until: make(map[netip.Prefix]time.Time, len(entries))}
-	now := time.Now()
-	for p, timeout := range entries {
-		var until time.Time
-		if timeout != nil {
-			until = now.Add(time.Duration(*timeout) * time.Second)
-		}
+	w := &wantedAddresses{model: model, until: make(addresses, len(entries))}
+	for p, until := range entries {
 		w.add(p, until)
 	}
 	return w
 }
 
 func (w *wantedAddresses) add(p netip.Prefix, until time.Time) {
-	if previous, found := w.until[p]; found && (previous.IsZero() || until.Before(previous) && !until.IsZero()) {
-		return
-	}
-	w.until[p] = until
+	w.until.extend(p, until)
 	if !slices.Contains(w.lengths, p.Bits()) {
 		w.lengths = append(w.lengths, p.Bits())
 	}

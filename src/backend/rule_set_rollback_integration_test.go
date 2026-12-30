@@ -378,7 +378,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 								continue // An answer would have to wait.
 							}
 							g.locker.Unlock()
-							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 9).To4(), 60)
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 9).To4(), time.Now().Add(time.Minute))
 							for _, f := range firewalls {
 								if matched && err == nil && !f.links(g) {
 									t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s passed without its rules", start, length, partial, calls+1, g.IDValue())
@@ -414,7 +414,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 							if !g.ConfiguredEnabled() {
 								continue
 							}
-							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, byte(i+1)).To4(), 60)
+							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, byte(i+1)).To4(), time.Now().Add(time.Minute))
 							if !matched || (err != nil) != pending[g.IDValue()] {
 								fatal("%s: a DNS answer for group %s: matched=%t pending=%t err=%v", when, g.IDValue(), matched, pending[g.IDValue()], err)
 							}
@@ -435,8 +435,8 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 					// on the route. The subnet also applies to sites without a rule.
 					checkOrder := func(when string) error {
 						t.Helper()
-						err := a.routeDNSAddress([]string{"shared.example"}, net.IPv4(203, 0, 113, 100).To4(), 60)
-						if subnetErr := a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, 1).To4(), 60); (err == nil) != (subnetErr == nil) {
+						err := a.routeDNSAddress([]string{"shared.example"}, net.IPv4(203, 0, 113, 100).To4(), time.Now().Add(time.Minute))
+						if subnetErr := a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, 1).To4(), time.Now().Add(time.Minute)); (err == nil) != (subnetErr == nil) {
 							fatal("%s: answers for a shared site and a shared subnet differ: %v, %v", when, err, subnetErr)
 						}
 						for family, rules := range state() {
@@ -740,7 +740,7 @@ func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
 			t.Fatalf("an unrelated edit changed the recovery of the pending group: %+v, was %+v", status, first)
 		}
 		for _, g := range a.userRuleSets {
-			_, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), 60)
+			_, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), time.Now().Add(time.Minute))
 			if (err != nil) != (g == set) {
 				t.Fatalf("a DNS answer for group %s: %v", g.IDValue(), err)
 			}
@@ -766,7 +766,7 @@ func TestRealRuleSetSyncEditsBesidePendingGroup(t *testing.T) {
 	if status := a.RoutingStatus(); len(status) != 0 {
 		t.Fatalf("the group was not restored: %+v", status)
 	}
-	if _, err := set.addDNSAddress([]string{broken.Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), 60); err != nil {
+	if _, err := set.addDNSAddress([]string{broken.Rules[0].Rule}, net.IPv4(203, 0, 113, 1).To4(), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	check(checkLeftovers(a))
@@ -1126,17 +1126,18 @@ func replaceSets(a *App, subscriptions bool, sets ...*models.Group) error {
 }
 
 // lose takes all addresses from a set, which waits for recovery from then on. It
-// cannot be filled again before FakeIPSetErrors(nil). It has kept ones, but only
-// for a short time.
-func (g *RuleSet) lose(t *testing.T, kept ...string) {
+// cannot be filled again before FakeIPSetErrors(nil), unless it still has some.
+func (g *RuleSet) lose(t *testing.T, kept ...addresses) {
 	t.Helper()
 	err := errors.New("injected failure")
 	if err := g.ipset.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	for _, addr := range kept {
-		if err := g.ipset.Add(netip.MustParsePrefix(addr+"/32"), new(uint32(100))); err != nil {
-			t.Fatal(err)
+	for _, kept := range kept {
+		for prefix, until := range kept {
+			if err := g.ipset.Add(prefix, until); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	g.forget()
@@ -1237,7 +1238,7 @@ func TestRealRuleSetSyncAddressForShortTime(t *testing.T) {
 	if err := a.ReplaceGroups([]*models.Group{block, lacking}); err != nil {
 		t.Fatal(err)
 	}
-	a.userRuleSets[1].lose(t, addr)
+	a.userRuleSets[1].lose(t, addresses{netip.MustParsePrefix(addr + "/32"): time.Now().Add(100 * time.Second)})
 	if err := a.ReplaceGroups([]*models.Group{lacking}); err == nil {
 		t.Fatal("the address will be free when its time is over")
 	}
@@ -1354,8 +1355,7 @@ func TestRealRuleSetSyncDNSOfLackingGroup(t *testing.T) {
 	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
 	known, learned, free := net.IPv4(198, 51, 100, 1).To4(), net.IPv4(198, 51, 100, 2).To4(), net.IPv4(198, 51, 100, 3).To4()
 	ask := func(name string, ip net.IP) error {
-		a.recordsCache.AddAddress(name, ip, 100)
-		return a.routeDNSAddress([]string{name}, ip, 100)
+		return a.routeDNSAddress([]string{name}, ip, a.recordsCache.AddAddress(name, ip, 100))
 	}
 	const own, other, shared = "own.example", "other.example", "shared.example"
 	lacking, healthy := nameGroup(9, "mt-vpn1", own), nameGroup(1, "mt-vpn2", shared)
@@ -1379,10 +1379,11 @@ func TestRealRuleSetSyncDNSOfLackingGroup(t *testing.T) {
 	}
 	// A group that has the address goes on holding it.
 	held := netip.MustParsePrefix("198.51.100.1/32")
-	if err := a.routeDNSAddress([]string{"held.example"}, known, 1000); err == nil {
+	until := time.Now().Add(1000 * time.Second)
+	if err := a.routeDNSAddress([]string{"held.example"}, known, until); err == nil {
 		t.Fatal("an address without a route has passed")
 	}
-	if present, err := a.userRuleSets[0].contents(); err != nil || !present.keeps(held, new(uint32(1000)), 0) {
+	if present, err := a.userRuleSets[0].contents(); err != nil || !present.keep(held, until) {
 		t.Fatalf("a DNS answer did not extend the time of an address that has to be held: %v %v", present, err)
 	}
 	if err := errors.Join(ask(other, free), ask(shared, free)); err != nil {
@@ -1428,7 +1429,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 				g = a.subscriptionRuleSets[0]
 			}
 			g.forget()
-			if err := g.addSubnet(netip.MustParsePrefix(addr+"/32"), nil); err != nil {
+			if err := g.addSubnet(netip.MustParsePrefix(addr+"/32"), time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 			_ = g.suspend(injected, time.Now())
@@ -1676,7 +1677,7 @@ func TestRealRuleSetSyncPendingGroupLeavesOthersUnread(t *testing.T) {
 	g.recordRestoreFailure(errors.New("the set could not be filled"), time.Now())
 	g.locker.Unlock()
 	ask := func(last byte) error {
-		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(198, 51, 100, last).To4(), 60)
+		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(198, 51, 100, last).To4(), time.Now().Add(time.Minute))
 	}
 	name := ipsetOf(healthy)
 	runIPSet(t, "rename", name, "saved")
@@ -1910,7 +1911,7 @@ func TestRealRuleSetSyncSubscriptionOrder(t *testing.T) {
 		return err
 	}
 	ask := func(last byte) error {
-		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, last).To4(), 60)
+		return a.routeDNSAddress([]string{"other.example"}, net.IPv4(192, 0, 2, last).To4(), time.Now().Add(time.Minute))
 	}
 	wide, narrow := list(1, "mt-vpn1", "192.0.2.0/24"), list(2, "mt-vpn2", "192.0.2.0/25")
 	if err := errors.Join(set(wide, narrow), ask(1), ask(200)); err != nil {

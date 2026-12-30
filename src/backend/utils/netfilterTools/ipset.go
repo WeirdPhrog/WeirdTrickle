@@ -3,9 +3,11 @@ package netfilterTools
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,10 +20,6 @@ import (
 // Tests replace these to make single operations fail.
 var ipsetAdd, ipsetList, ipsetSwap = netlink.IpsetAdd, netlink.IpsetList, netlink.IpsetSwap
 
-type IPSetTimeout *uint32
-
-var zeroTimeout = IPSetTimeout(new(uint32))
-
 type IPSet struct {
 	enabled atomic.Bool
 	locker  sync.Mutex
@@ -32,7 +30,7 @@ type IPSet struct {
 
 	ipsetName string
 	families  []ipsetFamily // address families with a working iptables
-	deadlines map[netip.Prefix]time.Time
+	deadlines ipsetDeadlines
 	nextSweep time.Time
 	kept      [len(spareNames)]bool // spare sets with a former content
 }
@@ -46,20 +44,26 @@ const spareNames = "tuvwx"
 // name until it is recalled or discarded.
 type FormerIPSet struct {
 	spare     int
-	deadlines map[netip.Prefix]time.Time
+	families  []ipsetFamily // the live set has that of the others
+	deadlines ipsetDeadlines
 }
+
+// ipsetDeadlines tells for each family when its entries expire. The kernel rounds
+// timeouts to seconds, and up to version 4.15 lists the last one like none at all.
+type ipsetDeadlines [2]map[netip.Prefix]time.Time
 
 type ipsetFamily struct {
 	suffix string
 	family uint8
 	length int
+	index  int
 }
 
 func (f ipsetFamily) spare(i int) string { return "_" + spareNames[i:i+1] + f.suffix[1:] }
 
 var (
-	ipsetIPv4 = ipsetFamily{"_4", unix.AF_INET, net.IPv4len}
-	ipsetIPv6 = ipsetFamily{"_6", unix.AF_INET6, net.IPv6len}
+	ipsetIPv4 = ipsetFamily{"_4", unix.AF_INET, net.IPv4len, 0}
+	ipsetIPv6 = ipsetFamily{"_6", unix.AF_INET6, net.IPv6len, 1}
 )
 
 // Handles reports whether the family of a prefix has a working iptables.
@@ -81,88 +85,95 @@ func (r *IPSet) familyOf(prefix netip.Prefix) *ipsetFamily {
 	return nil
 }
 
-// setName selects the kernel set by address family. A 16-byte address,
-// including an IPv4-mapped one, belongs to the IPv6 set.
-func (r *IPSet) setName(prefix netip.Prefix) string {
-	if prefix.Addr().Is4() {
-		return r.ipsetName + "_4"
+// place returns the kernel set of a family and the deadlines of its entries, also
+// for a former content.
+func (r *IPSet) place(f ipsetFamily, former *FormerIPSet) (name string, deadlines *map[netip.Prefix]time.Time) {
+	if former != nil && slices.Contains(former.families, f) {
+		return r.ipsetName + f.spare(former.spare), &former.deadlines[f.index]
 	}
-	return r.ipsetName + "_6"
+	return r.ipsetName + f.suffix, &r.deadlines[f.index]
 }
 
-func ipsetEntry(prefix netip.Prefix, timeout IPSetTimeout) *netlink.IPSetEntry {
+func ipsetEntry(prefix netip.Prefix, timeout *uint32) *netlink.IPSetEntry {
 	return &netlink.IPSetEntry{IP: prefix.Addr().AsSlice(), CIDR: uint8(prefix.Bits()), Timeout: timeout}
 }
 
-func (r *IPSet) longerTimeout(prefix netip.Prefix, timeout IPSetTimeout) bool {
-	now := time.Now()
-	if !now.Before(r.nextSweep) {
-		for prefix, deadline := range r.deadlines {
-			if !now.Before(deadline) {
-				delete(r.deadlines, prefix)
-			}
+// ipsetTimeout returns the seconds until a time, rounded up. Zero means for good,
+// as the zero time does.
+func ipsetTimeout(until, now time.Time) uint32 {
+	if until.IsZero() {
+		return 0
+	}
+	return uint32(max((until.Sub(now)+time.Second-1)/time.Second, 1))
+}
+
+// lastsUntil reports whether the live set surely has a temporary entry for so long.
+func (r *IPSet) lastsUntil(f ipsetFamily, prefix netip.Prefix, until time.Time) bool {
+	if now := time.Now(); !now.Before(r.nextSweep) {
+		for _, deadlines := range r.deadlines {
+			maps.DeleteFunc(deadlines, func(_ netip.Prefix, deadline time.Time) bool {
+				return now.Sub(deadline) > 2*time.Second // The kernel has none of them any more.
+			})
 		}
 		r.nextSweep = now.Add(time.Minute)
 	}
-	return timeout != nil && *timeout != 0 && r.deadlines[prefix].After(now.Add(time.Duration(*timeout)*time.Second))
+	return !until.IsZero() && !r.deadlines[f.index][prefix].Before(until)
 }
 
-func rememberTimeout(deadlines *map[netip.Prefix]time.Time, prefix netip.Prefix, timeout IPSetTimeout, addedAt time.Time) {
-	if timeout == nil || *timeout == 0 {
-		delete(*deadlines, prefix)
-		return
+// add adds an entry to the set of its family or changes the time there.
+func (r *IPSet) add(prefix netip.Prefix, until time.Time, former *FormerIPSet) error {
+	f := r.familyOf(prefix)
+	if f == nil {
+		return nil
 	}
-	if *deadlines == nil {
-		*deadlines = make(map[netip.Prefix]time.Time)
-	}
-	(*deadlines)[prefix] = addedAt.Add(time.Duration(*timeout) * time.Second)
-}
-
-// addEntry adds an entry to a kernel set or changes its timeout there.
-func addEntry(name string, deadlines *map[netip.Prefix]time.Time, prefix netip.Prefix, timeout IPSetTimeout) error {
-	if timeout == nil {
-		timeout = zeroTimeout
-	}
-	addedAt := time.Now()
-	entry := ipsetEntry(prefix, timeout)
+	name, deadlines := r.place(*f, former)
+	timeout := ipsetTimeout(until, time.Now())
+	entry := ipsetEntry(prefix, &timeout)
 	entry.Replace = true
 	if err := ipsetAdd(name, entry); err != nil {
 		return fmt.Errorf("failed to add address: %w", err)
 	}
-	rememberTimeout(deadlines, prefix, timeout, addedAt)
+	if until.IsZero() {
+		delete(*deadlines, prefix)
+		return nil
+	}
+	if *deadlines == nil {
+		*deadlines = make(map[netip.Prefix]time.Time)
+	}
+	(*deadlines)[prefix] = until
 	return nil
 }
 
-func (r *IPSet) Add(prefix netip.Prefix, timeout IPSetTimeout) error {
+// Add adds an entry until the given time, or for good if that is zero.
+func (r *IPSet) Add(prefix netip.Prefix, until time.Time) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() || r.familyOf(prefix) == nil {
-		return nil
-	}
-	if r.longerTimeout(prefix, timeout) {
+	f := r.familyOf(prefix)
+	if !r.enabled.Load() || f == nil || r.lastsUntil(*f, prefix, until) {
 		return nil
 	}
 	if err := r.ensure(); err != nil {
 		return err
 	}
-	return addEntry(r.setName(prefix), &r.deadlines, prefix, timeout)
+	return r.add(prefix, until, nil)
 }
 
 func (r *IPSet) Del(prefix netip.Prefix) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	if !r.enabled.Load() || r.familyOf(prefix) == nil {
+	f := r.familyOf(prefix)
+	if !r.enabled.Load() || f == nil {
 		return nil
 	}
-
-	err := netlink.IpsetDel(r.setName(prefix), ipsetEntry(prefix, nil))
+	name, deadlines := r.place(*f, nil)
+	err := netlink.IpsetDel(name, ipsetEntry(prefix, nil))
 	if err != nil && !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
 		return fmt.Errorf("failed to delete address: %w", err)
 	}
 
-	delete(r.deadlines, prefix)
+	delete(*deadlines, prefix)
 	return nil
 }
 
@@ -172,32 +183,34 @@ func (r *IPSet) Contains(addr netip.Addr) (bool, error) {
 	defer r.locker.Unlock()
 
 	prefix := netip.PrefixFrom(addr, addr.BitLen())
-	if !r.enabled.Load() || r.familyOf(prefix) == nil {
+	f := r.familyOf(prefix)
+	if !r.enabled.Load() || f == nil {
 		return false, nil
 	}
-	found, err := netlink.IpsetTest(r.setName(prefix), ipsetEntry(prefix, nil))
+	found, err := netlink.IpsetTest(r.ipsetName+f.suffix, ipsetEntry(prefix, nil))
 	if err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("failed to look up address: %w", err)
 	}
 	return found, nil
 }
 
-// List returns the entries of all handled address families.
-func (r *IPSet) List() (map[netip.Prefix]IPSetTimeout, error) {
+// List returns the entries of all handled address families and until when they
+// stay. The time is zero for those without a timeout.
+func (r *IPSet) List() (map[netip.Prefix]time.Time, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
 	if !r.enabled.Load() {
 		return nil, nil
 	}
-	return r.list(func(f ipsetFamily) string { return f.suffix }, r.deadlines)
+	return r.list(nil)
 }
 
-// list rounds known timeouts up. The kernel rounds them down.
-func (r *IPSet) list(suffix func(ipsetFamily) string, deadlines map[netip.Prefix]time.Time) (map[netip.Prefix]IPSetTimeout, error) {
-	addresses := make(map[netip.Prefix]IPSetTimeout)
+func (r *IPSet) list(former *FormerIPSet) (map[netip.Prefix]time.Time, error) {
+	addresses := make(map[netip.Prefix]time.Time)
 	for _, family := range r.families {
-		list, err := ipsetList(r.ipsetName + suffix(family))
+		name, deadlines := r.place(family, former)
+		list, err := ipsetList(name)
 		if err != nil {
 			return nil, err
 		}
@@ -211,14 +224,11 @@ func (r *IPSet) list(suffix func(ipsetFamily) string, deadlines map[netip.Prefix
 				bits = addr.BitLen() // CIDR 0 has always denoted a host entry.
 			}
 			prefix := netip.PrefixFrom(addr, bits)
-			timeout := entry.Timeout
-			if timeout != nil && *timeout == 0 {
-				timeout = nil
-			} else if deadline, found := deadlines[prefix]; found && timeout != nil {
-				left := time.Until(deadline) + time.Second - 1
-				timeout = new(uint32(max(left/time.Second, 1)))
+			until, known := (*deadlines)[prefix]
+			if !known && entry.Timeout != nil && *entry.Timeout != 0 {
+				until = time.Now().Add(time.Duration(*entry.Timeout) * time.Second)
 			}
-			addresses[prefix] = timeout
+			addresses[prefix] = until
 		}
 	}
 
@@ -237,17 +247,19 @@ func (r *IPSet) Flush() error {
 	for _, f := range r.families {
 		if err := netlink.IpsetFlush(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("failed to flush ipset: %w", err))
+			continue
 		}
+		r.deadlines[f.index] = nil
 	}
-	r.deadlines = nil
 	return errors.Join(errs...)
 }
 
 // Replace prepares all families before publishing any. An invalid entry or
 // a full set must leave the live routing set intact, not partially emptied.
 // intact tells whether an error did so. A set that no rule has referred to yet is
-// filled directly. With keep, the former content of any other set is returned.
-func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout, keep bool) (former *FormerIPSet, intact bool, err error) {
+// filled directly. With keep, the former content of any other set is returned,
+// also after an error if the live set has lost it.
+func (r *IPSet) Replace(entries map[netip.Prefix]time.Time, keep bool) (former *FormerIPSet, intact bool, err error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 	if !r.enabled.Load() {
@@ -263,116 +275,99 @@ func (r *IPSet) Replace(entries map[netip.Prefix]IPSetTimeout, keep bool) (forme
 			counts[f.family]++
 		}
 	}
-	spare := 0
-	for ; r.kept[spare]; spare++ {
-		if spare == len(r.kept)-1 {
-			return nil, intact, errors.New("no spare name for another ipset")
-		}
+	spare := slices.Index(r.kept[:], false)
+	if spare < 0 {
+		return nil, intact, errors.New("no spare name for another ipset")
 	}
-	preparedAt := time.Now()
-	prepared := make(map[uint8]string, len(r.families))
-	var swapped []ipsetFamily
+	next := &FormerIPSet{spare: spare}
+	defer func() {
+		if r.kept[spare] = former != nil; former == nil {
+			r.discard(next)
+		}
+	}()
 	for _, f := range r.families {
-		name := r.ipsetName + f.suffix
-		if r.linked.Load() || !r.destroyLive(name) {
-			name = r.ipsetName + f.spare(spare)
-			if err := r.nh.destroyIPSet(name); err != nil {
+		if r.linked.Load() || !r.destroyLive(f) {
+			if err := r.nh.destroyIPSet(r.ipsetName + f.spare(spare)); err != nil {
 				return nil, intact, err
 			}
-			defer func() {
-				if !r.kept[spare] {
-					_ = r.nh.destroyIPSet(name)
-				}
-			}()
-			swapped = append(swapped, f)
+			next.families = append(next.families, f)
 		} else {
 			intact = false
 		}
 		// maxelem is a limit, not an up-front allocation. Leave room for DNS
 		// hosts and allow subscriptions larger than ipset's 65536 default.
 		timeout, count := uint32(300), counts[f.family]
+		name, _ := r.place(f, next)
 		if err := netlink.IpsetCreate(name, "hash:net", netlink.IpsetCreateOptions{
 			Timeout: &timeout, Family: f.family,
 			MaxElements: uint32(max(65536, count+count/4)),
 		}); err != nil {
 			return nil, intact, err
 		}
-		prepared[f.family] = name
 	}
 	r.incomplete = false
-	for prefix, ttl := range entries {
-		f := r.familyOf(prefix)
-		if f == nil {
+	for prefix, until := range entries {
+		if err := r.add(prefix, until, next); err != nil {
+			return nil, intact, fmt.Errorf("prepare set %s: %w", r.ipsetName, err)
+		}
+	}
+	for i, f := range next.families {
+		if err = r.exchange(next, f); err == nil {
 			continue
 		}
-		if ttl == nil {
-			ttl = zeroTimeout
-		}
-		if err := ipsetAdd(prepared[f.family], ipsetEntry(prefix, ttl)); err != nil {
-			return nil, intact, fmt.Errorf("prepare set %s%s: %w", r.ipsetName, f.suffix, err)
-		}
+		next.families = slices.DeleteFunc(next.families[:i], func(f ipsetFamily) bool {
+			undo := r.exchange(next, f)
+			err = errors.Join(err, undo)
+			return undo == nil
+		})
+		intact = intact && len(next.families) == 0
+		break
 	}
-	if undone, err := r.swap(spare, swapped); err != nil {
-		return nil, intact && undone, err
+	if keep && r.linked.Load() && len(next.families) != 0 {
+		former = next
 	}
-	if keep && r.linked.Load() {
-		r.kept[spare] = true
-		former = &FormerIPSet{spare, r.deadlines}
-	}
-	r.deadlines = make(map[netip.Prefix]time.Time)
-	for prefix, ttl := range entries {
-		if ttl != nil && *ttl != 0 && r.familyOf(prefix) != nil {
-			r.deadlines[prefix] = preparedAt.Add(time.Duration(*ttl) * time.Second)
-		}
-	}
-	return former, true, nil
+	return former, intact || err == nil, err
 }
 
-// swap exchanges the live sets with spare ones. After an error the first result
-// tells whether the live ones are the same as before.
-func (r *IPSet) swap(spare int, families []ipsetFamily) (undone bool, err error) {
-	for i, f := range families {
-		if err = ipsetSwap(r.ipsetName+f.spare(spare), r.ipsetName+f.suffix); err == nil {
-			continue
-		}
-		undone = true
-		for _, f := range families[:i] {
-			if undo := ipsetSwap(r.ipsetName+f.spare(spare), r.ipsetName+f.suffix); undo != nil {
-				undone, err = false, errors.Join(err, undo)
-			}
-		}
-		return undone, err
+// exchange swaps the live set of a family and that of a former content.
+func (r *IPSet) exchange(former *FormerIPSet, f ipsetFamily) error {
+	if err := ipsetSwap(r.ipsetName+f.spare(former.spare), r.ipsetName+f.suffix); err != nil {
+		return err
 	}
-	return true, nil
+	live, spare := &r.deadlines[f.index], &former.deadlines[f.index]
+	*live, *spare = *spare, *live
+	return nil
 }
 
-// ListFormer returns the entries that a former content still has.
-func (r *IPSet) ListFormer(former *FormerIPSet) (map[netip.Prefix]IPSetTimeout, error) {
+// ListFormer returns the entries that the set would have after Recall.
+func (r *IPSet) ListFormer(former *FormerIPSet) (map[netip.Prefix]time.Time, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	return r.list(func(f ipsetFamily) string { return f.spare(former.spare) }, former.deadlines)
+	return r.list(former)
 }
 
 // AddFormer adds an entry to a former content.
-func (r *IPSet) AddFormer(former *FormerIPSet, prefix netip.Prefix, timeout IPSetTimeout) error {
+func (r *IPSet) AddFormer(former *FormerIPSet, prefix netip.Prefix, until time.Time) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	f := r.familyOf(prefix)
-	if f == nil {
-		return nil
-	}
-	return addEntry(r.ipsetName+f.spare(former.spare), &former.deadlines, prefix, timeout)
+	return r.add(prefix, until, former)
 }
 
 // Recall replaces the content by a former one, which the kernel still has, and
-// discards the present one. After an error the former content remains available.
+// discards the present one. After an error it may be repeated for the families
+// that have not been replaced.
 func (r *IPSet) Recall(former *FormerIPSet) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
-	if _, err := r.swap(former.spare, r.families); err != nil {
+	var errs []error
+	former.families = slices.DeleteFunc(former.families, func(f ipsetFamily) bool {
+		err := r.exchange(former, f)
+		errs = append(errs, err)
+		return err == nil
+	})
+	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("failed to restore the former ipset: %w", err)
 	}
-	r.deadlines = former.deadlines
 	r.discard(former)
 	return nil
 }
@@ -394,12 +389,12 @@ func (r *IPSet) discard(former *FormerIPSet) {
 
 // destroyLive makes room for a larger set as long as no rule refers to the
 // current one. It fails if something else does, such as a listing.
-func (r *IPSet) destroyLive(name string) bool {
+func (r *IPSet) destroyLive(f ipsetFamily) bool {
 	r.incomplete = true
-	if err := netlink.IpsetDestroy(name); err != nil && !os.IsNotExist(err) {
+	if err := netlink.IpsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
 		return false
 	}
-	r.deadlines = nil
+	r.deadlines[f.index] = nil
 	return true
 }
 
@@ -492,7 +487,7 @@ func (r *IPSet) enable() error {
 	if err := r.ensure(); err != nil {
 		return err
 	}
-	r.deadlines = nil
+	r.deadlines = ipsetDeadlines{}
 
 	return nil
 }
@@ -522,7 +517,7 @@ func (r *IPSet) disable() error {
 	}
 	r.kept = [len(spareNames)]bool{}
 	r.enabled.Store(false)
-	r.deadlines = nil
+	r.deadlines = ipsetDeadlines{}
 	return errors.Join(errs...)
 }
 

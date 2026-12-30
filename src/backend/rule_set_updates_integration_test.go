@@ -328,7 +328,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	for _, extra := range []bool{false, true} {
 		directSet.forget()
 		if extra {
-			check(directSet.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), nil))
+			check(directSet.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), time.Time{}))
 		}
 		if err := a.UpdateGroup(&extended); err == nil {
 			t.Fatal("a blocked direct replacement unexpectedly succeeded")
@@ -378,9 +378,9 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	}
 	assertEgress("mtother")
 	// A bad replacement must preserve both old address families.
-	if _, _, err := g.ipset.Replace(map[netip.Prefix]netfilterTools.IPSetTimeout{
-		netip.MustParsePrefix("198.18.0.1/32"):         nil,
-		netip.PrefixFrom(netip.IPv6Unspecified(), 255): nil,
+	if _, _, err := g.ipset.Replace(addresses{
+		netip.MustParsePrefix("198.18.0.1/32"):         {},
+		netip.PrefixFrom(netip.IPv6Unspecified(), 255): {},
 	}, false); err == nil {
 		t.Fatal("invalid replacement unexpectedly succeeded")
 	}
@@ -447,7 +447,7 @@ func TestRealRuleSetSyncUpdates(t *testing.T) {
 	for _, extra := range []bool{false, true} {
 		if extra {
 			g.forget()
-			check(g.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), nil))
+			check(g.ipset.Add(netip.MustParsePrefix("203.0.113.9/32"), time.Time{}))
 		}
 		if err := a.UpdateGroup(&combined); err == nil {
 			t.Fatal("a blocked replacement unexpectedly succeeded")

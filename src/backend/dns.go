@@ -54,15 +54,6 @@ func trimFQDN(name string) string {
 	return name
 }
 
-// ipset interprets timeout=0 as permanent, so round a live fractional TTL up.
-func remainingTTL(deadline, now time.Time) uint32 {
-	duration := deadline.Sub(now)
-	if duration <= 0 {
-		return 0
-	}
-	return routingTTL(0, duration)
-}
-
 func (a *App) startDNSListeners(ctx context.Context) error {
 	host := a.Config().DNSProxy.Host.HostPort()
 	udp, err := net.ResolveUDPAddr("udp", host)
@@ -226,23 +217,29 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 			client = clientAddr.String()
 		}
 	}
-	routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...))
-	errs := []error{err}
-	for _, route := range routes {
-		if event := log.Debug(); event.Enabled() {
-			event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
-				Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
+	for repeated := false; ; repeated = true {
+		received := time.Now()
+		routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...))
+		errs := []error{err}
+		for _, route := range routes {
+			if event := log.Debug(); event.Enabled() {
+				event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
+					Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
+			}
+			errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.until))
 		}
-		errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.ttl))
+		// The client counts the TTL from now on, but an edit may have delayed the answer.
+		if err := errors.Join(errs...); err != nil || repeated || time.Since(received) < time.Second {
+			return err
+		}
 	}
-	return errors.Join(errs...)
 }
 
 // dnsRoute is an address with all names that lead to it, its own name first.
 type dnsRoute struct {
 	names []string
 	ip    net.IP
-	ttl   uint32
+	until time.Time
 }
 
 // recordAnswer remembers an answer and returns the addresses to route.
@@ -280,21 +277,17 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 			errs = append(errs, fmt.Errorf("invalid address for %s", name))
 			return
 		}
-		ttl := routingTTL(header.Ttl, additional)
+		record := a.recordsCache.AddAddress
 		if header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB {
-			a.recordsCache.AddHint(name, ip, ttl)
-		} else {
-			a.recordsCache.AddAddress(name, ip, ttl)
+			record = a.recordsCache.AddHint
 		}
-		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, ttl})
+		until := record(name, ip, routingTTL(header.Ttl, additional))
+		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, until})
 	}
 	addTargets := func(name string) {
 		names, addresses := a.recordsCache.IssueTargets(name)
-		now := time.Now()
 		for _, address := range addresses {
-			if ttl := remainingTTL(address.Deadline, now); ttl != 0 {
-				routes = append(routes, dnsRoute{names, address.Address, ttl})
-			}
+			routes = append(routes, dnsRoute{names, address.Address, address.Deadline})
 		}
 	}
 	for _, rr := range records {
@@ -326,11 +319,11 @@ func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
 	return routes, errors.Join(errs...)
 }
 
-func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
+func (a *App) routeDNSAddress(names []string, ip net.IP, until time.Time) error {
 	addr, _ := netip.AddrFromSlice(ip)
 	groups := a.dnsRuleSetSnapshot(names)
 	for _, group := range groups {
-		if group.learn(names, addr, ttl) {
+		if group.learn(names, addr, until) {
 			a.holdBehindAddress(group, addr)
 		}
 	}
@@ -339,12 +332,10 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 	rejected := a.checkRouting(ip)
 	var errs []error
 	for _, group := range groups {
-		if rejected != nil && group.RouteInterface() != netfilterTools.Blackhole {
-			if found, err := group.contains(addr); !found || err != nil {
-				continue
-			}
+		if rejected != nil && group.RouteInterface() != netfilterTools.Blackhole && group.goesWithout(addr) {
+			continue
 		}
-		matched, err := group.addDNSAddress(names, ip, ttl)
+		matched, err := group.addDNSAddress(names, ip, until)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
 			if matched {
@@ -371,9 +362,23 @@ func (a *App) routeDNSAddress(names []string, ip net.IP, ttl uint32) error {
 	return errors.Join(append(errs, rejected)...)
 }
 
+// goesWithout reports whether a set does not have an address that DNS rejects. The
+// set works without it, but not as a blackhole later.
+func (g *RuleSet) goesWithout(addr netip.Addr) bool {
+	g.locker.Lock()
+	defer g.locker.Unlock()
+	if g.ipset != nil {
+		if found, err := g.ipset.Contains(addr); found && err == nil {
+			return false
+		}
+	}
+	g.lacking = true
+	return true
+}
+
 // learn takes note of an address for the domains of a set that waits for
 // recovery. It reports whether the set lacks the address.
-func (g *RuleSet) learn(names []string, addr netip.Addr, ttl uint32) bool {
+func (g *RuleSet) learn(names []string, addr netip.Addr, until time.Time) bool {
 	if g.restoreState.Load() == nil {
 		return false
 	}
@@ -383,20 +388,20 @@ func (g *RuleSet) learn(names []string, addr netip.Addr, ttl uint32) bool {
 	if state == nil || !g.model.Load().domains.Matches(names) {
 		return false
 	}
-	return !g.expect(state, addr, ttl)
+	return !g.expect(state, addr, until)
 }
 
-// expect notes that a set that waits for recovery should have an address for some
-// time. It reports whether the set routes the address for that long. Otherwise the
+// expect notes that a set that waits for recovery should have an address until some
+// time. It reports whether the set routes the address so long. Otherwise the
 // next attempt to restore the set must not take it for complete. Caller holds
 // g.locker.
-func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, ttl uint32) bool {
+func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, until time.Time) bool {
 	prefix := netip.PrefixFrom(addr, addr.BitLen())
-	g.wanted(state).add(prefix, time.Now().Add(time.Duration(ttl)*time.Second))
+	g.wanted(state).add(prefix, until)
 	if g.ipset == nil {
 		return false
 	}
-	if found, err := g.ipset.Contains(addr); !found || err != nil || g.addSubnet(prefix, &ttl) != nil {
+	if found, err := g.ipset.Contains(addr); !found || err != nil || g.addSubnet(prefix, until) != nil {
 		g.lacking = true
 		return false
 	}
@@ -424,7 +429,7 @@ func (g *RuleSet) routes(addr netip.Addr) bool {
 
 // Match and add under one lock: a concurrent group edit must not add a DNS
 // address using a previous model's rules after the new model was published.
-func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, error) {
+func (g *RuleSet) addDNSAddress(names []string, ip net.IP, until time.Time) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	// A set that could not be restored may be stopped, but still owns its domains.
@@ -439,13 +444,14 @@ func (g *RuleSet) addDNSAddress(names []string, ip net.IP, ttl uint32) (bool, er
 		// Until a failed edit is undone, the firewall may lack some of the rules,
 		// even if the set is linked.
 		if state := g.restoreState.Load(); state != nil {
-			g.expect(state, addr, ttl)
+			g.expect(state, addr, until)
 			return true, fmt.Errorf("routing is not ready")
 		}
 		if !g.linked() {
+			g.lacking = true
 			return true, fmt.Errorf("routing is not ready")
 		}
-		err := g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), &ttl)
+		err := g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), until)
 		g.lacking = g.lacking || err != nil
 		return true, err
 	}

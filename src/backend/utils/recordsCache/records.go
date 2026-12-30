@@ -114,16 +114,17 @@ func (r *Records) detachAliasLocked(name string) {
 	}
 }
 
-func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
-	r.recordAddress(domainName, addr, ttl, true)
+// AddAddress returns when the address expires if there is no other answer.
+func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) time.Time {
+	return r.recordAddress(domainName, addr, ttl, true)
 }
 
 // A service hint can coexist with a CNAME. Only a direct A/AAAA replaces it.
-func (r *Records) AddHint(domainName string, addr net.IP, ttl uint32) {
-	r.recordAddress(domainName, addr, ttl, false)
+func (r *Records) AddHint(domainName string, addr net.IP, ttl uint32) time.Time {
+	return r.recordAddress(domainName, addr, ttl, false)
 }
 
-func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct bool) {
+func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct bool) time.Time {
 	name = strings.ToLower(name)
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -134,13 +135,14 @@ func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct boo
 	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 	remember(r.addresses, name, addr, deadline)
 	if len(r.reverseAliases[name]) == 0 && len(r.reverseBindings[name]) == 0 {
-		return
+		return deadline
 	}
 	// Once a CNAME or an HTTPS/SVCB target expires or changes, it must neither
 	// add new IPs nor extend old ones, but the client still uses those it has got.
 	for _, owner := range r.aliasesLocked(name)[1:] {
 		remember(r.issued, owner, addr, deadline)
 	}
+	return deadline
 }
 
 func remember(all map[string][]*Address, domainName string, addr net.IP, deadline time.Time) {

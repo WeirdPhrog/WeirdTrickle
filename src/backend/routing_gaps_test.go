@@ -17,17 +17,13 @@ import (
 )
 
 func TestWantedAddresses(t *testing.T) {
-	hour := uint32(3600)
-	entries := addresses{}
-	for prefix, timeout := range map[string]netfilterTools.IPSetTimeout{
-		"192.0.2.0/24":         nil,
-		"198.51.100.1/32":      &hour,
-		"2001:db8::/32":        nil,
-		"2001:db8:ffff::1/128": &hour,
-	} {
-		entries[netip.MustParsePrefix(prefix)] = timeout
-	}
-	w := newWantedAddresses(nil, entries)
+	inAnHour := time.Now().Add(time.Hour)
+	w := newWantedAddresses(nil, addresses{
+		netip.MustParsePrefix("192.0.2.0/24"):         {},
+		netip.MustParsePrefix("198.51.100.1/32"):      inAnHour,
+		netip.MustParsePrefix("2001:db8::/32"):        {},
+		netip.MustParsePrefix("2001:db8:ffff::1/128"): inAnHour,
+	})
 	check := func(addr string, want bool) {
 		t.Helper()
 		if got := w.contain(netip.MustParseAddr(addr)); got != want {
@@ -108,8 +104,8 @@ func TestWantedAddressesOfWaitingSet(t *testing.T) {
 	g.recordRestoreFailure(errors.New("not enough memory"), time.Now())
 	check("192.0.2.1", true)
 	check("198.51.100.1", false)
-	learned := netip.MustParseAddr("198.51.100.1")
-	if g.learn([]string{"other.example"}, learned, 100) || !g.learn([]string{"site.example"}, learned, 100) {
+	learned, inAnHour := netip.MustParseAddr("198.51.100.1"), time.Now().Add(time.Hour)
+	if g.learn([]string{"other.example"}, learned, inAnHour) || !g.learn([]string{"site.example"}, learned, inAnHour) {
 		t.Error("the set must learn the addresses of its domains only")
 	}
 	check("198.51.100.1", true)
