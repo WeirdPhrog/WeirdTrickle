@@ -44,6 +44,45 @@ func TestRoutingRestoreBackoffAndStatusSnapshots(t *testing.T) {
 	}
 }
 
+func TestMergeOrder(t *testing.T) {
+	sets := make(map[rune]*RuleSet)
+	names := make(map[*RuleSet]rune)
+	parse := func(s string) (list []*RuleSet) {
+		for _, c := range s {
+			if sets[c] == nil {
+				sets[c] = &RuleSet{}
+				names[sets[c]] = c
+			}
+			list = append(list, sets[c])
+		}
+		return list
+	}
+	for _, test := range []struct {
+		previous, next, merged string
+		reordered              bool
+	}{
+		{"", "", "", false},
+		{"abc", "abc", "abc", false},
+		{"abc", "ac", "abc", false},
+		{"abc", "", "abc", false},
+		{"", "ab", "ab", false},
+		{"abc", "xaycz", "xaybcz", false},
+		{"abcd", "xd", "xabcd", false},
+		{"abc", "ab", "abc", false},
+		{"ab", "ba", "ba", true},
+		{"abcd", "cxa", "bcxad", true},
+	} {
+		merged, reordered := mergeOrder(parse(test.previous), parse(test.next))
+		got := ""
+		for _, g := range merged {
+			got += string(names[g])
+		}
+		if got != test.merged || reordered != test.reordered {
+			t.Errorf("%q to %q: %q reordered=%t, want %q reordered=%t", test.previous, test.next, got, reordered, test.merged, test.reordered)
+		}
+	}
+}
+
 func TestHealthyRoutingMaintenanceDoesNotAcquireStateLock(t *testing.T) {
 	a := &App{}
 	a.stateMu.Lock()
@@ -69,12 +108,14 @@ func TestHealthyRoutingMaintenanceDoesNotAcquireStateLock(t *testing.T) {
 }
 
 func TestPendingRecoveryWaitsWithoutLockingRuleSet(t *testing.T) {
-	g := newRuleSet(rulesets.Spec{Model: &models.Group{Enable: true}}, &App{})
+	a := &App{}
+	g := newRuleSet(rulesets.Spec{Model: &models.Group{Enable: true}}, a)
+	a.userRuleSets = []*RuleSet{g}
 	now := time.Now()
 	g.recordRestoreFailure(errors.New("kernel busy"), now)
 	g.locker.Lock()
 	done := make(chan error, 1)
-	go func() { done <- g.retryRestore(now) }()
+	go func() { done <- a.retryRoutingRestores(now) }()
 	select {
 	case err := <-done:
 		g.locker.Unlock()

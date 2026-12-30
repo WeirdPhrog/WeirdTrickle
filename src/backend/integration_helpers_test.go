@@ -5,17 +5,16 @@ package magitrickle
 import (
 	"errors"
 	"net/netip"
-
-	"magitrickle/utils/netfilterTools"
+	"time"
 )
 
-func (g *RuleSet) AddSubnet(prefix netip.Prefix, ttl netfilterTools.IPSetTimeout) error {
+func (g *RuleSet) AddSubnet(prefix netip.Prefix, until time.Time) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	if !g.Enabled() || !g.ConfiguredEnabled() {
 		return nil
 	}
-	return g.addSubnet(prefix, ttl)
+	return g.ipset.Add(prefix, until)
 }
 
 func (g *RuleSet) DelSubnet(prefix netip.Prefix) error {
@@ -27,7 +26,7 @@ func (g *RuleSet) DelSubnet(prefix netip.Prefix) error {
 	return g.ipset.Del(prefix)
 }
 
-func (g *RuleSet) ListSubnets() (map[netip.Prefix]netfilterTools.IPSetTimeout, error) {
+func (g *RuleSet) ListSubnets() (addresses, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	if !g.Enabled() || !g.ConfiguredEnabled() {
@@ -37,7 +36,7 @@ func (g *RuleSet) ListSubnets() (map[netip.Prefix]netfilterTools.IPSetTimeout, e
 }
 
 // countFamilies counts IPv4 and IPv6 entries in a listing.
-func countFamilies(subnets map[netip.Prefix]netfilterTools.IPSetTimeout) (v4, v6 int) {
+func countFamilies(subnets addresses) (v4, v6 int) {
 	for prefix := range subnets {
 		if prefix.Addr().Is4() {
 			v4++
@@ -54,7 +53,7 @@ func (g *RuleSet) Sync() error {
 	if !g.Enabled() || !g.ConfiguredEnabled() {
 		return nil
 	}
-	return g.sync()
+	return g.sync(false, false)
 }
 
 func disableRuleSets(ruleSets []*RuleSet) error {

@@ -173,8 +173,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 	}
 	defer unixServer.Close()
 	// Hooks fired before the socket existed were lost. Check the rules once more.
-	a.firewallDirty.Store(true)
-	a.requestNetworkRepair()
+	a.repairFirewall()
 	a.ready.Store(true)
 	var background sync.WaitGroup
 	background.Go(func() { a.StartSubscriptionAutoUpdate(newCtx) })
@@ -260,6 +259,9 @@ func (a *App) Start(ctx context.Context) (err error) {
 			return err
 		case <-restoreTicker.C:
 			repairNetwork()
+			if err := a.nfHelper.DestroyUnusedIPSets(); err != nil {
+				log.Debug().Err(err).Msg("unused ipsets are still busy")
+			}
 			if err := a.retryRoutingRestores(time.Now()); err != nil {
 				log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
 			}
@@ -290,7 +292,10 @@ func (a *App) cleanupRouting(stopDNS func()) {
 	if err == nil {
 		stopDNS() // Otherwise keep answering until the last attempt above.
 	}
-	for _, group := range a.ruleSetSnapshot() {
+	a.stateMu.RLock()
+	sets := append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...)
+	a.stateMu.RUnlock()
+	for _, group := range sets {
 		_ = group.Disable()
 	}
 }
@@ -313,13 +318,27 @@ func (a *App) requestNetworkRepair() {
 	}
 }
 
+// repairFirewall makes the event loop commit the rules again.
+func (a *App) repairFirewall() {
+	a.firewallDirty.Store(true)
+	a.requestNetworkRepair()
+}
+
 // Nothing else would notice rules that a failed hook left missing: network
 // checks do not read iptables, and the next hook may be hours away.
 func (a *App) reapplyFirewall() error {
 	if !a.firewallDirty.Swap(false) {
 		return nil
 	}
-	return a.commitIPTables()
+	if err := a.commitIPTables(); err != nil {
+		return err
+	}
+	// The firewall works again, so whatever its failure has suspended need not
+	// wait for the timer.
+	if err := a.restoreSuspended(); err != nil {
+		log.Error().Err(err).Msg("failed to restore suspended routing; will retry")
+	}
+	return nil
 }
 
 func (a *App) commitIPTables() error {
@@ -338,6 +357,9 @@ func (a *App) commitIPTables() error {
 			a.firewallDirty.Store(true)
 			errs = append(errs, fmt.Errorf("failed to commit iptables rules: %w", err))
 		}
+	}
+	if len(errs) == 0 {
+		a.routingOrderPending.Store(false)
 	}
 	return errors.Join(errs...)
 }

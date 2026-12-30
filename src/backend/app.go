@@ -11,7 +11,6 @@ import (
 
 	"magitrickle/app"
 	"magitrickle/constant"
-	groupruntime "magitrickle/groups"
 	"magitrickle/internal/interfaces"
 	"magitrickle/models"
 	"magitrickle/rulesets"
@@ -40,6 +39,10 @@ type App struct {
 	dnsRules                            atomic.Pointer[dnsRuleSnapshot]
 	configDNSRules                      []rulesets.Spec // stateMu: pending full-config transaction
 	routingRestoresPending              atomic.Bool
+	routingOrderPending                 atomic.Bool // the kernel may have the sets of a tier in another order
+	droppedRuleSets                     []*RuleSet  // failed additions whose removal has not finished
+	editedRuleSets                      []*RuleSet  // these keep their former ipsets until the edit ends
+	reloading                           bool        // an edit of both lists, which ends with the second one
 	configSavePending                   atomic.Bool // the file lacks changes that should be in it
 	stateMu                             sync.RWMutex
 	groupRevision, subscriptionRevision string // protected by stateMu
@@ -120,27 +123,17 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 			return ErrGroupIDConflict
 		}
 	}
-	grp := newRuleSet(groupruntime.BuildRuntimeRuleSet(groupModel), a)
-	a.userRuleSets = append(a.userRuleSets, grp)
-	a.publishDNSRulesLocked(nil)
-	defer a.publishDNSRulesLocked(nil)
-	removeAdded := func() {
-		a.userRuleSets = a.userRuleSets[:len(a.userRuleSets)-1]
+	groups := make([]*models.Group, 0, len(a.userRuleSets)+1)
+	for _, group := range a.userRuleSets {
+		groups = append(groups, group.Model())
 	}
-
+	if err := a.replaceGroupsLocked(append(groups, groupModel)); err != nil {
+		return err
+	}
 	log.Info().
-		Str("id", grp.IDValue().String()).
-		Str("name", grp.DisplayName()).
+		Str("id", groupModel.ID.String()).
+		Str("name", groupModel.Name).
 		Msg("added group")
-
-	// если приложение уже запущено – включаем группу и выполняем синхронизацию
-	if a.enabled.Load() {
-		if err := grp.Enable(); err != nil {
-			removeAdded()
-			return fmt.Errorf("failed to enable group: %w", err)
-		}
-	}
-	a.groupRevision = rand.Text()
 	return nil
 }
 
@@ -148,18 +141,19 @@ func (a *App) addGroupLocked(groupModel *models.Group) error {
 func (a *App) RemoveGroupByID(id intID.ID) (bool, error) {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	defer a.publishDNSRulesLocked(nil)
-	for idx, group := range a.userRuleSets {
-		if group.IDValue() == id {
-			if err := group.Disable(); err != nil {
-				return false, err
-			}
-			a.userRuleSets = append(a.userRuleSets[:idx], a.userRuleSets[idx+1:]...)
-			a.groupRevision = rand.Text()
-			return true, nil
+	remaining := make([]*models.Group, 0, len(a.userRuleSets))
+	for _, group := range a.userRuleSets {
+		if group.IDValue() != id {
+			remaining = append(remaining, group.Model())
 		}
 	}
-	return false, nil
+	if len(remaining) == len(a.userRuleSets) {
+		return false, nil
+	}
+	if err := a.replaceGroupsLocked(remaining); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // WithSubscriptions invokes fn while holding the state read lock so the slice
@@ -231,9 +225,9 @@ func (a *App) ReplaceSubscriptionsIfCurrent(subscriptions []*models.Subscription
 func (a *App) setSubscriptionsLocked(next []*models.Subscription) (string, error) {
 	previous := a.subscriptions
 	a.subscriptions = next
-	if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
+	if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 		a.subscriptions = previous
-		if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
+		if rollbackErr := a.syncSubscriptionRuleSetsLocked(true); rollbackErr != nil {
 			return "", errors.Join(err, fmt.Errorf("failed to rollback subscriptions: %w", rollbackErr))
 		}
 		return "", err

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"magitrickle/utils/iptables"
 
@@ -94,21 +95,21 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 	}
 
 	set, direct := nh.IPSet("vpn"), nh.IPSet("direct")
-	for _, s := range []*IPSet{set, direct} {
+	for s, prefixes := range map[*IPSet][]string{
+		set:    {"198.51.100.0/24", "2001:db8:d::/64"},
+		direct: {"198.51.100.99/32", "2001:db8:d::99/128"},
+	} {
 		check(s.Enable())
 		defer s.Disable()
+		for _, prefix := range prefixes {
+			check(s.Add(netip.MustParsePrefix(prefix), time.Time{}))
+		}
 	}
-	check(set.Replace(map[netip.Prefix]IPSetTimeout{
-		netip.MustParsePrefix("198.51.100.0/24"): nil, netip.MustParsePrefix("2001:db8:d::/64"): nil,
-	}))
-	check(direct.Replace(map[netip.Prefix]IPSetTimeout{
-		netip.MustParsePrefix("198.51.100.99/32"): nil, netip.MustParsePrefix("2001:db8:d::99/128"): nil,
-	}))
 	link := nh.IPSetToLink("vpn", "eg-vpn", set, false)
-	check(link.Enable())
+	check(link.Link("eg-vpn"))
 	defer link.Disable()
 	exemption := nh.IPSetToLink("direct", Direct, direct, false)
-	check(exemption.Enable())
+	check(exemption.Link(Direct))
 	defer exemption.Disable()
 
 	for _, f := range []struct {

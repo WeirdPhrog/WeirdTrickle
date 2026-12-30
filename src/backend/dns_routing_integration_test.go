@@ -72,9 +72,9 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		if v4, v6 := countFamilies(subnets); v4 != 2 || v6 != 1 {
 			t.Fatalf("hints/additional addresses missing from kernel: %v", subnets)
 		}
-		for prefix, ttl := range subnets {
-			if prefix.Addr().Is4() && (ttl == nil || *ttl < 100) {
-				t.Fatalf("short DNS answer reduced existing timeout: %v", ttl)
+		for prefix, until := range subnets {
+			if prefix.Addr().Is4() && time.Until(until) < 100*time.Second {
+				t.Fatalf("short DNS answer reduced existing timeout: %v", until)
 			}
 		}
 	}
@@ -90,7 +90,8 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		t.Helper()
 		rr, err := dns.NewRR(text)
 		check(err)
-		check(a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"))
+		_, err = a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp")
+		check(err)
 	}
 	answer("www.example. 1 IN CNAME short.example.")
 	answer("short.example. 120 IN A 192.0.2.20")
@@ -99,17 +100,50 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 	answer("cdn.example. 120 IN A 192.0.2.21")
 	answer("www.example. 120 IN A 192.0.2.22")
 	answer("cdn.example. 120 IN A 192.0.2.23")
+	// A client without TCP uses a truncated answer, but it is no reason to learn a link.
+	cut := *reply
+	cut.Truncated, cut.Answer, cut.Extra = true, parseRecords(t, "www.example. 120 IN CNAME cut.example.", "cut.example. 120 IN A 192.0.2.24"), nil
+	response, err = a.dnsResponseHook(nil, *query, cut, "udp")
+	check(err)
+	if response != nil && (response.Rcode != dns.RcodeSuccess || !response.Truncated || len(response.Answer) != len(cut.Answer)) {
+		t.Fatalf("the client did not get the truncated answer: %v", response)
+	}
+	answer("cut.example. 120 IN A 192.0.2.25")
+	// Its other half may come in a full answer. Only a link that comes first in a
+	// truncated answer is not remembered for the address.
+	half := func(truncated bool, text string) {
+		t.Helper()
+		reply := dns.Msg{MsgHdr: dns.MsgHdr{Response: true, Truncated: truncated}, Question: query.Question, Answer: parseRecords(t, text)}
+		_, err := a.dnsResponseHook(nil, *query, reply, "udp")
+		check(err)
+	}
+	for i, link := range []string{"CNAME", "HTTPS 1", "SVCB 1"} {
+		for n, truncated := range []struct{ address, link bool }{{false, true}, {true, false}, {true, true}} {
+			target := fmt.Sprintf("half%d-%d.example.", i, n)
+			half(truncated.address, fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 30+3*i+n))
+			half(truncated.link, "www.example. 1 IN "+link+" "+target)
+		}
+		for n, truncated := range []bool{false, true} {
+			target := fmt.Sprintf("later%d-%d.example.", i, n)
+			half(true, "www.example. 120 IN "+link+" "+target)
+			half(truncated, fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 40+2*i+n))
+		}
+	}
 	assertIssued := func() {
 		t.Helper()
 		current, err := g.ListSubnets()
 		check(err)
-		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32"} {
-			if current[netip.MustParsePrefix(host)] == nil {
+		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32", "192.0.2.24/32",
+			"192.0.2.30/32", "192.0.2.31/32", "192.0.2.32/32", "192.0.2.33/32", "192.0.2.34/32", "192.0.2.35/32", "192.0.2.36/32", "192.0.2.37/32", "192.0.2.38/32"} {
+			if current[netip.MustParsePrefix(host)].IsZero() {
 				t.Fatalf("missing issued address %s in %v", host, current)
 			}
 		}
-		if _, ok := current[netip.MustParsePrefix("192.0.2.23/32")]; ok {
-			t.Fatalf("unexpected address of former target in %v", current)
+		for _, host := range []string{"192.0.2.23/32", "192.0.2.25/32",
+			"192.0.2.40/32", "192.0.2.41/32", "192.0.2.42/32", "192.0.2.43/32", "192.0.2.44/32", "192.0.2.45/32"} {
+			if _, ok := current[netip.MustParsePrefix(host)]; ok {
+				t.Fatalf("unexpected address %s, to which the name does not lead, in %v", host, current)
+			}
 		}
 	}
 	assertIssued()
@@ -179,14 +213,15 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 					msg.Answer = append(msg.Answer, record(tc.answer, cdn))
 					msg.Extra = []dns.RR{record(tc.extra, cdn, ip)}
 				}
-				check(a.handleMessage(msg, nil, "udp"))
+				_, err := a.handleMessage(msg, nil, "udp")
+				check(err)
 			}
 			assertBoth := func(when string) {
 				t.Helper()
 				subnets, err := g.ListSubnets()
 				check(err)
 				for _, host := range []string{"192.0.2.1/32", "192.0.2.2/32"} {
-					if subnets[netip.MustParsePrefix(host)] == nil {
+					if subnets[netip.MustParsePrefix(host)].IsZero() {
 						t.Fatalf("%s: no route for %s in %v", when, host, subnets)
 					}
 				}

@@ -80,7 +80,7 @@ func validateSubscription(sub *models.Subscription) error {
 	return subscriptions.ValidateRules(sub.Rules)
 }
 
-func (a *App) syncSubscriptionRuleSetsLocked() error {
+func (a *App) syncSubscriptionRuleSetsLocked(undo bool) error {
 	for _, sub := range a.subscriptions {
 		if err := validateSubscription(sub); err != nil {
 			return err
@@ -89,10 +89,12 @@ func (a *App) syncSubscriptionRuleSetsLocked() error {
 	specs := subscriptions.BuildRuntimeRuleSets(a.subscriptions)
 	a.publishDNSRulesLocked(specs)
 	defer a.publishDNSRulesLocked(nil)
-	next, err := a.reconcileRuleSets(a.subscriptionRuleSets, specs, true)
+	next, err := a.reconcileRuleSets(a.subscriptionRuleSets, specs, true, undo)
 	if err == nil {
 		a.subscriptionRuleSets = next
+		a.restoreAfterEdit()
 	}
+	a.updateRestoresPending()
 	return err
 }
 
@@ -198,10 +200,10 @@ func (a *App) SyncSubscriptionByIDContext(ctx context.Context, id intID.ID, now 
 	if rulesChanged {
 		current.Rules = refreshed
 		current.LastUpdate = nowSeconds
-		if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
+		if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 			a.subscriptionFailed(id, fetchURL, now.Add(time.Since(started)))
 			*current = previous
-			if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
+			if rollbackErr := a.syncSubscriptionRuleSetsLocked(true); rollbackErr != nil {
 				return app.SubscriptionSyncResult{}, true, errors.Join(err, fmt.Errorf("failed to rollback subscription sync: %w", rollbackErr))
 			}
 			return app.SubscriptionSyncResult{}, true, err
@@ -375,12 +377,12 @@ func (a *App) applyDownloads(ctx context.Context, downloads []subscriptionDownlo
 	}
 
 	if anyChanged {
-		if err := a.syncSubscriptionRuleSetsLocked(); err != nil {
+		if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 			for _, r := range refreshed {
 				a.subscriptionFailed(r.sub.ID, r.sub.URL, finished)
 				*r.sub = r.previous
 			}
-			if rollbackErr := a.syncSubscriptionRuleSetsLocked(); rollbackErr != nil {
+			if rollbackErr := a.syncSubscriptionRuleSetsLocked(true); rollbackErr != nil {
 				return true, errors.Join(err, fmt.Errorf("failed to rollback subscription sync: %w", rollbackErr))
 			}
 			return true, err

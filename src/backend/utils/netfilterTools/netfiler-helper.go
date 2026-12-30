@@ -36,7 +36,12 @@ type Helper struct {
 
 	mu         sync.Mutex             // protects the fields below
 	directSets map[string]directState // ipset base names of enabled direct rule sets
+	marks      map[uint32]struct{}    // marks and tables of enabled links
+	tiers      map[string]*routingTier
 	guard      egressGuard
+
+	unusedMu   sync.Mutex
+	unusedSets map[string]struct{} // kernel sets that could not be destroyed yet
 }
 
 func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startIdx uint32) (*Helper, error) {
@@ -65,6 +70,44 @@ func New(chainPrefix, ipsetPrefix string, disableIPv4, disableIPv6 bool, startId
 		StartIdx:    startIdx,
 		guard:       egressGuard{table: egressGuardTable},
 	}, nil
+}
+
+// stage changes the desired rules of every family. Commit only afterwards: if
+// a commit fails, the desired state must be complete, because every later
+// commit applies all of it.
+func (nh *Helper) stage(change func(*iptables.IPTables) error) error {
+	var errs []error
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		if ipt != nil {
+			errs = append(errs, change(ipt))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ErrCommit tells a failure of the firewall from others. The rules stay staged.
+var ErrCommit = errors.New("failed to commit iptables rules")
+
+// Commit applies the desired rules. Without changes it only reads the tables.
+func (nh *Helper) Commit() error { return nh.commit() }
+
+func (nh *Helper) commit() error {
+	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
+		if ipt == nil {
+			continue
+		}
+		if err := ipt.Commit(); err != nil {
+			return fmt.Errorf("%w: %w", ErrCommit, err)
+		}
+	}
+	return nil
+}
+
+func (nh *Helper) apply(change func(*iptables.IPTables) error) error {
+	if err := nh.stage(change); err != nil {
+		return err
+	}
+	return nh.commit()
 }
 
 // DropUnavailableIPv6 continues with IPv4 alone when the router has no

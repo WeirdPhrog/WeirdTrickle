@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"magitrickle/utils/iptables"
 
@@ -83,7 +84,7 @@ func TestIPSetSkipsFamiliesWithoutIPTables(t *testing.T) {
 	}
 	// Must return before reaching the kernel, where the set does not exist.
 	set.enabled.Store(true)
-	must(t, set.Add(v6, nil))
+	must(t, set.Add(v6, time.Time{}))
 	must(t, set.Del(v6))
 	nh.IPTables6 = iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv6))
 	if set := nh.IPSet("x"); set.familyOf(v4) == nil || set.familyOf(v6) == nil {

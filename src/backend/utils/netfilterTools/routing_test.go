@@ -165,6 +165,14 @@ func TestRoutingMatchesAndSkips(t *testing.T) {
 			must(t, sub1.deleteIPTablesRules(ipt))
 			must(t, sub1.insertIPTablesRules(ipt))
 			check([]*IPSetToLink{sub2, sub1, group2, group1})
+			// A planned place is taken in the commit that links the set.
+			must(t, group1.deleteIPTablesRules(ipt))
+			nh.PlanRoutingOrder([]string{"group1", "missing", "group2"}, false)
+			must(t, group1.stageRemoval(ipt)) // Clearing leftovers keeps the plan.
+			must(t, group1.insertIPTablesRules(ipt))
+			check([]*IPSetToLink{sub2, sub1, group1, group2})
+			must(t, nh.SetRoutingOrder([]string{"group2"}, false))
+			check([]*IPSetToLink{sub2, sub1, group2, group1})
 		})
 	}
 }
@@ -190,9 +198,8 @@ func TestDirectRoutingExemption(t *testing.T) {
 			sub.mark, group.mark = 101, 201
 			must(t, sub.insertIPTablesRules(ipt))
 			must(t, group.insertIPTablesRules(ipt))
-			must(t, direct.Enable())
-			// Ordering a tier must not reference the direct set's (absent) chain.
-			must(t, nh.SetRoutingOrder([]string{"direct", "group"}, false))
+			must(t, direct.Link(Direct))
+			must(t, nh.SetRoutingOrder([]string{"group"}, false))
 			if fake.ChainExists("mangle", direct.chainName) || fake.ChainExists("filter", direct.chainName) || fake.ChainExists("nat", direct.chainName) {
 				t.Fatal("direct rule set created marking, filter or NAT rules")
 			}
@@ -223,8 +230,6 @@ func TestDirectRoutingExemption(t *testing.T) {
 			// Suspending a direct set (failed rollback) withdraws its exemption, so
 			// unverified addresses follow the other sets instead of bypassing VPN.
 			must(t, direct.SetInterface(Blackhole))
-			// A suspended set is still direct: tiers must not jump to its absent chain.
-			must(t, nh.SetRoutingOrder([]string{"direct", "group"}, false))
 			if mark, _ := routePacket(t, fake, all, false, 77); mark != group.mark {
 				t.Fatalf("suspended direct set still exempts traffic: mark %d", mark)
 			}
@@ -278,7 +283,7 @@ func TestDirectExemptionRecoversFromPartialFailure(t *testing.T) {
 	restores4 = 0
 	failing = true
 	direct := nh.IPSetToLink("direct", Direct, nh.IPSet("direct"), false)
-	if direct.Enable() == nil {
+	if direct.Link(Direct) == nil {
 		t.Fatal("injected failure was not reported")
 	}
 	if got := len(fake4.GetRules("mangle", "MT_ROUTE")); got != 4 {

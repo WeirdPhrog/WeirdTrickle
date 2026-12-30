@@ -97,10 +97,12 @@ func (a *App) replaceGroupsLocked(models []*models.Group) error {
 	specs := groupruntime.BuildRuntimeRuleSets(models)
 	a.publishDNSRulesLocked(specs)
 	defer a.publishDNSRulesLocked(nil)
-	next, err := a.reconcileRuleSets(a.userRuleSets, specs, false)
+	next, err := a.reconcileRuleSets(a.userRuleSets, specs, false, false)
 	if err == nil {
 		a.userRuleSets = next
 		a.groupRevision = rand.Text()
+		a.restoreAfterEdit()
 	}
+	a.updateRestoresPending()
 	return err
 }

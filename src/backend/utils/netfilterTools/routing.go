@@ -7,35 +7,90 @@ import (
 	"magitrickle/utils/iptables"
 )
 
-// SetRoutingOrder preserves last-match priority when lists are reordered or a
-// previously disabled set is enabled again. The table commit is atomic.
-// Direct rule sets are not part of a tier; their exemptions live in ROUTE.
-func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
-	chain := nh.ChainPrefix + "GROUPS"
+// routingTier is a chain whose last matching rule set decides. Direct sets are
+// not part of a tier; their exemptions live in ROUTE.
+type routingTier struct {
+	order  []string        // may name sets that are not linked yet
+	linked map[string]bool // sets that belong to the desired firewall state
+}
+
+func (nh *Helper) tierChain(subscription bool) string {
 	if subscription {
-		chain = nh.ChainPrefix + "SUBS"
+		return nh.ChainPrefix + "SUBS"
 	}
-	for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
-		if ipt == nil {
+	return nh.ChainPrefix + "GROUPS"
+}
+
+// PlanRoutingOrder sets the order of a tier without a commit: a set that is
+// linked later takes its place at once. Linked sets move with the next commit.
+func (nh *Helper) PlanRoutingOrder(keys []string, subscription bool) {
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
+	tier := nh.tierLocked(nh.tierChain(subscription))
+	order := slices.Clone(keys)
+	for _, key := range tier.order {
+		if tier.linked[key] && !slices.Contains(order, key) {
+			order = append(order, key)
+		}
+	}
+	tier.order = order
+}
+
+// SetRoutingOrder preserves last-match priority when lists are reordered. The
+// table commit is atomic.
+func (nh *Helper) SetRoutingOrder(keys []string, subscription bool) error {
+	nh.PlanRoutingOrder(keys, subscription)
+	return nh.apply(func(ipt *iptables.IPTables) error {
+		nh.mu.Lock()
+		defer nh.mu.Unlock()
+		return nh.stageTierLocked(ipt, nh.tierChain(subscription))
+	})
+}
+
+func (nh *Helper) tierLocked(chain string) *routingTier {
+	tier := nh.tiers[chain]
+	if tier == nil {
+		if nh.tiers == nil {
+			nh.tiers = make(map[string]*routingTier)
+		}
+		tier = &routingTier{linked: make(map[string]bool)}
+		nh.tiers[chain] = tier
+	}
+	return tier
+}
+
+func (nh *Helper) stageTierLocked(ipt *iptables.IPTables, chain string) error {
+	if err := ipt.RegisterChainOverride("mangle", chain); err != nil {
+		return err
+	}
+	tier := nh.tierLocked(chain)
+	for _, key := range tier.order {
+		if !tier.linked[key] {
 			continue
 		}
-		if err := ipt.RegisterChainOverride("mangle", chain); err != nil {
-			return err
-		}
-		suffix := setSuffix(ipt)
-		for _, key := range keys {
-			if nh.isDirect(nh.IpsetPrefix + key) {
-				continue
-			}
-			if err := ipt.Append("mangle", chain, "-m", "set", "--match-set", nh.IpsetPrefix+key+suffix, "dst", "-j", nh.ChainPrefix+key); err != nil {
-				return err
-			}
-		}
-		if err := ipt.Commit(); err != nil {
+		if err := ipt.Append("mangle", chain, "-m", "set", "--match-set", nh.IpsetPrefix+key+setSuffix(ipt), "dst", "-j", nh.ChainPrefix+key); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stageTierLink adds a set to its tier, at the end unless its place is planned,
+// or removes it.
+func (nh *Helper) stageTierLink(ipt *iptables.IPTables, chain, key string, linked bool) error {
+	nh.mu.Lock()
+	defer nh.mu.Unlock()
+	tier := nh.tierLocked(chain)
+	if linked {
+		tier.linked[key] = true
+		if !slices.Contains(tier.order, key) {
+			tier.order = append(tier.order, key)
+		}
+	} else if tier.linked[key] { // otherwise its place may already be planned
+		delete(tier.linked, key)
+		tier.order = slices.DeleteFunc(tier.order, func(k string) bool { return k == key })
+	}
+	return nh.stageTierLocked(ipt, chain)
 }
 
 // InitRouting installs fixed routing tiers. MARK is not terminal: groups run
@@ -91,8 +146,7 @@ func (nh *Helper) appendRouteRules(ipt *iptables.IPTables, direct []string) erro
 	return nil
 }
 
-// directState tracks an enabled direct set. A suspended set stays direct (it
-// owns no tier chain, so tiers must keep skipping it) but has no exemption.
+// directState tracks an enabled direct set. A suspended set has no exemption.
 type directState int
 
 const (
@@ -102,9 +156,10 @@ const (
 )
 
 // setDirect records a direct set's state and rewrites ROUTE atomically per
-// family. A failed rewrite restores the previous state. ROUTE is rewritten
-// even when the state is unchanged: after a partial failure one family may
-// still differ, and an unchanged commit is a no-op.
+// family. A failed rewrite restores the previous state, but a failed removal
+// stays staged like that of any other link. ROUTE is rewritten even when the
+// state is unchanged: after a partial failure one family may still differ, and
+// an unchanged commit is a no-op.
 func (nh *Helper) setDirect(ipsetName string, state directState) error {
 	nh.mu.Lock()
 	defer nh.mu.Unlock()
@@ -121,27 +176,21 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 	}
 	apply := func() error {
 		direct := nh.directSetNamesLocked()
-		for _, ipt := range []*iptables.IPTables{nh.IPTables4, nh.IPTables6} {
-			if ipt == nil {
-				continue
-			}
+		return nh.apply(func(ipt *iptables.IPTables) error {
 			if err := ipt.RegisterChainOverride("mangle", nh.ChainPrefix+"ROUTE"); err != nil {
 				return err
 			}
 			if err := nh.appendRouteRules(ipt, direct); err != nil {
 				return err
 			}
-			if err := nh.stageGuardLocked(ipt); err != nil {
-				return err
-			}
-			if err := ipt.Commit(); err != nil {
-				return err
-			}
-		}
-		return nil
+			return nh.stageGuardLocked(ipt)
+		})
 	}
 	setFlag(state)
 	if err := apply(); err != nil {
+		if state == directAbsent {
+			return err
+		}
 		setFlag(previous)
 		if restoreErr := apply(); restoreErr != nil {
 			return fmt.Errorf("%w (restoring routing exemptions: %v)", err, restoreErr)
@@ -149,12 +198,6 @@ func (nh *Helper) setDirect(ipsetName string, state directState) error {
 		return err
 	}
 	return nil
-}
-
-func (nh *Helper) isDirect(ipsetName string) bool {
-	nh.mu.Lock()
-	defer nh.mu.Unlock()
-	return nh.directSets[ipsetName] != directAbsent
 }
 
 // Names of direct sets whose exemption is active.

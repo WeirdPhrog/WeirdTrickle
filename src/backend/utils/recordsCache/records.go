@@ -3,6 +3,7 @@ package recordsCache
 import (
 	"bytes"
 	"context"
+	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -107,6 +108,53 @@ func (r *Records) DetachAlias(name string) {
 	r.detachAliasLocked(strings.ToLower(name))
 }
 
+// Links are the CNAME and the HTTPS/SVCB targets of a name.
+type Links struct {
+	alias    Alias
+	bindings map[string]time.Time
+}
+
+func (r *Records) Links(name string) Links {
+	name = strings.ToLower(name)
+	r.locker.RLock()
+	defer r.locker.RUnlock()
+	links := Links{bindings: maps.Clone(r.bindings[name])}
+	if alias := r.aliases[name]; alias != nil {
+		links.alias = *alias
+	}
+	return links
+}
+
+// SetLinks replaces all links of a name. Like DetachAlias, it leaves the addresses
+// that clients have got.
+func (r *Records) SetLinks(name string, links Links) {
+	name = strings.ToLower(name)
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	r.detachAliasLocked(name)
+	if links.alias.Alias != "" {
+		r.aliases[name] = &links.alias
+		r.reverseAliases[links.alias.Alias] = append(r.reverseAliases[links.alias.Alias], name)
+	}
+	for target := range r.bindings[name] {
+		r.removeBindingLocked(name, target)
+	}
+	for target, deadline := range links.bindings {
+		r.addBindingLocked(name, target, deadline)
+	}
+}
+
+func (r *Records) removeBindingLocked(owner, target string) {
+	delete(r.bindings[owner], target)
+	if len(r.bindings[owner]) == 0 {
+		delete(r.bindings, owner)
+	}
+	delete(r.reverseBindings[target], owner)
+	if len(r.reverseBindings[target]) == 0 {
+		delete(r.reverseBindings, target)
+	}
+}
+
 func (r *Records) detachAliasLocked(name string) {
 	if a := r.aliases[name]; a != nil {
 		r.removeReverseAlias(a.Alias, name)
@@ -114,16 +162,17 @@ func (r *Records) detachAliasLocked(name string) {
 	}
 }
 
-func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) {
-	r.recordAddress(domainName, addr, ttl, true)
+// AddAddress returns when the address expires if there is no other answer.
+func (r *Records) AddAddress(domainName string, addr net.IP, ttl uint32) time.Time {
+	return r.recordAddress(domainName, addr, ttl, true)
 }
 
 // A service hint can coexist with a CNAME. Only a direct A/AAAA replaces it.
-func (r *Records) AddHint(domainName string, addr net.IP, ttl uint32) {
-	r.recordAddress(domainName, addr, ttl, false)
+func (r *Records) AddHint(domainName string, addr net.IP, ttl uint32) time.Time {
+	return r.recordAddress(domainName, addr, ttl, false)
 }
 
-func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct bool) {
+func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct bool) time.Time {
 	name = strings.ToLower(name)
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -134,13 +183,14 @@ func (r *Records) recordAddress(name string, addr net.IP, ttl uint32, direct boo
 	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 	remember(r.addresses, name, addr, deadline)
 	if len(r.reverseAliases[name]) == 0 && len(r.reverseBindings[name]) == 0 {
-		return
+		return deadline
 	}
 	// Once a CNAME or an HTTPS/SVCB target expires or changes, it must neither
 	// add new IPs nor extend old ones, but the client still uses those it has got.
 	for _, owner := range r.aliasesLocked(name)[1:] {
 		remember(r.issued, owner, addr, deadline)
 	}
+	return deadline
 }
 
 func remember(all map[string][]*Address, domainName string, addr net.IP, deadline time.Time) {
@@ -171,10 +221,13 @@ func (r *Records) AddBinding(owner, target string, ttl uint32) {
 	}
 	r.locker.Lock()
 	defer r.locker.Unlock()
+	r.addBindingLocked(owner, target, time.Now().Add(time.Duration(ttl)*time.Second))
+}
+
+func (r *Records) addBindingLocked(owner, target string, deadline time.Time) {
 	if r.bindings[owner] == nil {
 		r.bindings[owner] = make(map[string]time.Time)
 	}
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 	if deadline.After(r.bindings[owner][target]) {
 		r.bindings[owner][target] = deadline
 		if r.reverseBindings[target] == nil {
@@ -354,15 +407,8 @@ func (r *Records) cleanupRecords() {
 	for owner, targets := range r.bindings {
 		for target, deadline := range targets {
 			if !now.Before(deadline) {
-				delete(targets, target)
-				delete(r.reverseBindings[target], owner)
-				if len(r.reverseBindings[target]) == 0 {
-					delete(r.reverseBindings, target)
-				}
+				r.removeBindingLocked(owner, target)
 			}
-		}
-		if len(targets) == 0 {
-			delete(r.bindings, owner)
 		}
 	}
 }

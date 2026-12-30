@@ -27,23 +27,17 @@ func TestDNSRulesTrackGroupEditsAndExcludeSubnetRules(t *testing.T) {
 	}
 	updated := *group
 	updated.Rules = []*models.Rule{{Type: models.RuleTypeDomain, Rule: "new.example", Enable: true}}
-	if err := g.updateModel(&updated); err != nil {
-		t.Fatal(err)
-	}
+	g.keepRouting(&updated)
 	if got := g.model.Load().domains; !got.Match("new.example") || got.Match("example.com") {
 		t.Fatal("DNS rules did not follow the edited model")
 	}
 	disabled := updated
 	disabled.Enable = false
-	if err := g.updateModel(&disabled); err != nil {
-		t.Fatal(err)
-	}
+	g.keepRouting(&disabled)
 	if !g.model.Load().domains.Empty() {
 		t.Fatal("disabled group still participates in DNS matching")
 	}
-	if err := g.updateModel(group); err != nil {
-		t.Fatal(err)
-	}
+	g.keepRouting(group)
 	if got := g.model.Load().domains; !got.Match(domain.Rule) || got.Match("disabled.example") {
 		t.Fatal("restoring the original model did not restore its DNS rules")
 	}
@@ -67,12 +61,8 @@ func TestDNSRulesConcurrentModelPublication(t *testing.T) {
 		}()
 	}
 	for n := 0; n < 100; n++ {
-		if err := g.updateModel(second); err != nil {
-			t.Fatal(err)
-		}
-		if err := g.updateModel(first); err != nil {
-			t.Fatal(err)
-		}
+		g.keepRouting(second)
+		g.keepRouting(first)
 	}
 	wg.Wait()
 }

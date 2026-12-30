@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"magitrickle/constant"
 	"magitrickle/models"
@@ -51,12 +52,12 @@ func TestRealRuleSetSync(t *testing.T) {
 		t.Helper()
 		subnets, err := g.ListSubnets()
 		check(err)
-		ttl4, ok4 := subnets[host4]
-		ttl6, ok6 := subnets[host6]
+		until4, ok4 := subnets[host4]
+		until6, ok6 := subnets[host6]
 		if !ok4 || !ok6 {
 			t.Fatalf("DNS host lost: %v", subnets)
 		}
-		if (ttl4 == nil) != permanent || (ttl6 == nil) != permanent {
+		if until4.IsZero() != permanent || until6.IsZero() != permanent {
 			t.Fatal("incorrect static/dynamic host timeout")
 		}
 	}
@@ -67,9 +68,9 @@ func TestRealRuleSetSync(t *testing.T) {
 	static := *model
 	static.Rules = append(append([]*models.Rule(nil), model.Rules...), &models.Rule{ID: intID.ID{3}, Type: models.RuleTypeSubnet, Rule: "192.0.2.1/32", Enable: true}, &models.Rule{ID: intID.ID{4}, Type: models.RuleTypeSubnet6, Rule: "2001:db8::1/128", Enable: true})
 	check(a.UpdateGroup(&static))
-	ttl := uint32(30)
-	check(g.AddSubnet(host4, &ttl))
-	check(g.AddSubnet(host6, &ttl))
+	until := time.Now().Add(30 * time.Second)
+	check(g.AddSubnet(host4, until))
+	check(g.AddSubnet(host6, until))
 	assertHosts(true)
 	check(a.UpdateGroup(model))
 	assertHosts(false)
@@ -86,10 +87,11 @@ func TestRealRuleSetSync(t *testing.T) {
 	for _, ttl := range []uint32{0, ^uint32(0)} {
 		check(g.DelSubnet(host4))
 		check(g.DelSubnet(host6))
-		check(a.handleMessage(dns.Msg{Answer: []dns.RR{
+		_, err := a.handleMessage(dns.Msg{Answer: []dns.RR{
 			&dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Ttl: ttl}, A: ip4},
 			&dns.AAAA{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeAAAA, Ttl: ttl}, AAAA: ip6},
-		}}, nil, "udp"))
+		}}, nil, "udp")
+		check(err)
 		assertHosts(false)
 	}
 }

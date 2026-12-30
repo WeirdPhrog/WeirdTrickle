@@ -13,6 +13,8 @@ type routingRestoreState struct {
 	err   string
 	delay time.Duration
 	next  time.Time
+
+	wanted *wantedAddresses // for DNS, protected by RuleSet.locker
 }
 
 // Caller holds g.locker. Successful edits/recovery/disable clear the snapshot.
@@ -36,7 +38,7 @@ func (a *App) RoutingStatus() []models.RoutingRestoreStatus {
 	defer a.stateMu.RUnlock()
 	for _, sets := range [][]*RuleSet{a.userRuleSets, a.subscriptionRuleSets} {
 		for _, g := range sets {
-			if state := g.restoreState.Load(); state != nil {
+			if state := g.restoreState.Load(); state != nil && g.ConfiguredEnabled() {
 				statuses = append(statuses, models.RoutingRestoreStatus{
 					ID: g.IDValue(), Name: g.DisplayName(), Subscription: g.subscription,
 					Error: state.err, NextRetryAt: state.next.Unix(), RetryDelaySeconds: uint32(state.delay / time.Second),
