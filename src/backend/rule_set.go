@@ -47,6 +47,7 @@ type setRoute struct {
 	content     *models.Group // the ipset has got everything that its rules ask for
 	lacking     bool          // but maybe not all that DNS has brought since then
 	extra       bool          // it also has other addresses
+	exact       bool          // its entries are the very ones of the rules; others may route the same
 
 	former   []formerContent // what it had before, oldest first
 	retained int             // so many are left from an edit that could not be undone
@@ -308,34 +309,43 @@ func (g *RuleSet) entries(model *ruleSetModel) addresses {
 }
 
 // sync fills the ipset with what the rules ask for, and with keepOld also with
-// everything that it already has. During an edit it keeps the former content.
+// everything that it already has. During an edit it keeps the former content. The
+// ipset gets the very entries of the rules, because others take memory even if they
+// route the same addresses. If the kernel refuses that, the same addresses are enough
+// until the next edit.
 func (g *RuleSet) sync(keepOld, restoring bool) error {
-	old, err := g.ipset.List()
-	if err != nil && keepOld {
-		return err
+	present, unread := g.ipset.List()
+	if unread != nil && keepOld {
+		return unread
 	}
-	wanted := g.entries(g.model.Load())
-	next, extra := wanted, !wanted.include(old)
-	if keepOld {
+	old, wanted := addresses(present), g.entries(g.model.Load())
+	exact, extra, next := unread == nil && old.equal(wanted), false, wanted
+	if keepOld && !exact {
+		extra = !wanted.include(old)
 		next = maps.Clone(wanted)
 		next.extendAll(old)
 	}
-	if err == nil && addresses(old).include(wanted) && (keepOld || !extra) {
-		g.published(next, extra)
+	if exact || keepOld && old.include(wanted) {
+		g.published(next, extra, exact)
 		return nil
 	}
 	former, intact, err := g.ipset.Replace(next, g.edited && !restoring)
 	if former != nil {
 		g.former = append(g.former, formerContent{former, !keepOld})
 	}
-	if err != nil {
-		if !intact {
-			g.content = nil
-		}
-		return fmt.Errorf("failed to replace routing set: %w", err)
+	if err == nil {
+		g.published(next, extra, !keepOld || next.equal(wanted))
+		return nil
 	}
-	g.published(next, keepOld && extra)
-	return nil
+	if intact && unread == nil && old.include(wanted) && wanted.include(old) {
+		log.Warn().Err(err).Str("id", g.IDValue().String()).Msg("the ipset keeps entries that are not needed")
+		g.published(next, false, false)
+		return nil
+	}
+	if !intact {
+		g.content = nil
+	}
+	return fmt.Errorf("failed to replace routing set: %w", err)
 }
 
 // recall brings back what the ipset had before the edit if it lacks something of
@@ -384,7 +394,7 @@ func (g *RuleSet) recallExact() bool {
 		return false
 	}
 	g.former = slices.Delete(g.former, 0, 1)
-	g.published(wanted, false)
+	g.published(wanted, false, wanted.equal(had))
 	return true
 }
 
@@ -438,12 +448,12 @@ func (g *RuleSet) addMissing() error {
 			return err
 		}
 	}
-	g.published(next, true)
+	g.published(next, true, false)
 	return nil
 }
 
-func (g *RuleSet) published(next addresses, extra bool) {
-	g.content, g.lacking, g.extra = g.Model(), false, extra
+func (g *RuleSet) published(next addresses, extra, exact bool) {
+	g.content, g.lacking, g.extra, g.exact = g.Model(), false, extra, exact
 	g.permanent = make(map[netip.Prefix]bool)
 	for prefix, until := range next {
 		if until.IsZero() && prefix.IsSingleIP() {
@@ -459,10 +469,8 @@ func subnetPrefixes(rule string, ipv6 bool) []netip.Prefix {
 	}
 	if prefix.Bits() == 0 {
 		// Split /0 until https://github.com/vishvananda/netlink/issues/1091 is resolved.
-		upper := prefix.Addr().AsSlice()
-		upper[0] = 0x80
-		upperAddr, _ := netip.AddrFromSlice(upper)
-		return []netip.Prefix{netip.PrefixFrom(prefix.Addr(), 1), netip.PrefixFrom(upperAddr, 1)}
+		lower, upper := halves(prefix)
+		return []netip.Prefix{lower, upper}
 	}
 	return []netip.Prefix{prefix}
 }
@@ -599,7 +607,7 @@ func (g *RuleSet) finish(direct, restoring bool) error {
 			return err // Not prepared.
 		}
 	}
-	if (g.extra || !g.has(model) || g.restoreState.Load() != nil) && !(restoring && g.recallExact()) {
+	if (g.extra || !g.exact || !g.has(model) || g.restoreState.Load() != nil) && !(restoring && g.recallExact()) {
 		if err := g.sync(false, restoring); err != nil {
 			return err
 		}

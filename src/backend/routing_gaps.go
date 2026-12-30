@@ -31,24 +31,49 @@ func (a addresses) has(p netip.Prefix, until time.Time) bool {
 	return found && (own.IsZero() || !until.IsZero() && !own.Before(until))
 }
 
-// keeper returns a function that reports whether a prefix stays until the given
-// time, also as part of a wider one: a subnet rule may have an address of a domain.
+// equal reports whether both have the very same entries.
+func (a addresses) equal(b addresses) bool {
+	return maps.EqualFunc(a, b, time.Time.Equal)
+}
+
+// keeper returns a function that reports whether all addresses of a prefix stay
+// until the given time, whichever entries have them: a wider one, such as a subnet
+// with the address of a domain, or several narrower ones.
 func (a addresses) keeper() func(netip.Prefix, time.Time) bool {
 	var lengths []int
+	longest := 0
 	for p := range a {
 		if !slices.Contains(lengths, p.Bits()) {
 			lengths = append(lengths, p.Bits())
+			longest = max(longest, p.Bits())
 		}
+	}
+	var inParts func(netip.Prefix, time.Time) bool
+	inParts = func(p netip.Prefix, until time.Time) bool {
+		if p.Bits() >= min(longest, p.Addr().BitLen()) {
+			return false
+		}
+		lower, upper := halves(p)
+		return (a.has(lower, until) || inParts(lower, until)) && (a.has(upper, until) || inParts(upper, until))
 	}
 	return func(p netip.Prefix, until time.Time) bool {
 		return a.has(p, until) || slices.ContainsFunc(lengths, func(bits int) bool {
 			wider, err := p.Addr().Prefix(bits)
 			return bits < p.Bits() && err == nil && a.has(wider, until)
-		})
+		}) || inParts(p, until)
 	}
 }
 
-// include reports whether every prefix of the others stays as long as there.
+// halves splits a prefix that is not a single address.
+func halves(p netip.Prefix) (lower, upper netip.Prefix) {
+	bits := p.Bits()
+	addr := p.Addr().AsSlice()
+	addr[bits/8] |= 0x80 >> (bits % 8)
+	second, _ := netip.AddrFromSlice(addr)
+	return netip.PrefixFrom(p.Addr(), bits+1), netip.PrefixFrom(second, bits+1)
+}
+
+// include reports whether all addresses of the others stay as long as there.
 func (a addresses) include(others addresses) bool {
 	keep := a.keeper()
 	for p, until := range others {
@@ -154,12 +179,14 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, order []*RuleSet) error {
 	if c.model.Enable {
 		wanted = c.set.entries(newRuleSetModel(c.model))
 	}
-	maps.DeleteFunc(lost, wanted.keeper())
+	keep := wanted.keeper()
+	maps.DeleteFunc(lost, keep)
 	for _, gap := range gaps {
 		if gap.set == c.set {
 			continue
 		}
 		touched := common(lost, gap.missing)
+		maps.DeleteFunc(touched, keep) // The set may lose only the rest of a subnet.
 		if c.model.Interface != netfilterTools.Blackhole && !c.decidesBefore(gap.set, order) {
 			maps.Copy(touched, common(wanted, gap.missing))
 		}
@@ -183,7 +210,8 @@ func (c ruleSetChange) decidesBefore(g *RuleSet, order []*RuleSet) bool {
 	return slices.Index(order, c.set) > slices.Index(order, g)
 }
 
-// common returns the addresses that belong to both, as prefixes of either.
+// common returns the addresses that belong to both, as prefixes of either, and until
+// when the first one has them.
 func common(a, b addresses) addresses {
 	all := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
 	slices.SortFunc(all, netip.Prefix.Compare)
@@ -198,7 +226,7 @@ func common(a, b addresses) addresses {
 			lastB = p
 		}
 		if lastA.Overlaps(p) && lastB.Overlaps(p) {
-			both[p] = time.Time{}
+			both[p] = a[lastA] // Only single addresses are temporary.
 		}
 	}
 	return both
@@ -318,26 +346,27 @@ func (w *wantedAddresses) add(p netip.Prefix, until time.Time) {
 }
 
 func (w *wantedAddresses) contain(addr netip.Addr) bool {
-	_, _, found := w.find(addr)
-	return found
+	entries, _ := w.find(addr)
+	return len(entries) != 0
 }
 
-// find returns the entry that has the address for the longest time.
-func (w *wantedAddresses) find(addr netip.Addr) (prefix netip.Prefix, until time.Time, found bool) {
+// find returns the entries that have the address now, and until when the last one
+// does.
+func (w *wantedAddresses) find(addr netip.Addr) (entries []netip.Prefix, until time.Time) {
 	for _, bits := range w.lengths {
 		p, err := addr.Prefix(bits)
 		if err != nil {
 			continue
 		}
-		end, ok := w.until[p]
-		if end.IsZero() && ok {
-			return p, end, true
+		end, found := w.until[p]
+		if !found || !end.IsZero() && !time.Now().Before(end) {
+			continue
 		}
-		if ok && time.Now().Before(end) && end.After(until) {
-			prefix, until, found = p, end, true
+		if entries = append(entries, p); len(entries) == 1 || end.IsZero() || !until.IsZero() && end.After(until) {
+			until = end
 		}
 	}
-	return prefix, until, found
+	return entries, until
 }
 
 // checkEdit rejects an edit of the routing that depends on a set that cannot be

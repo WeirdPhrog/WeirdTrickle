@@ -480,8 +480,10 @@ func (g *RuleSet) lacks(addr netip.Addr) bool {
 	if state == nil || !g.ConfiguredEnabled() {
 		return false
 	}
-	prefix, until, wanted := g.wanted(state).find(addr)
-	return wanted && (!g.linked() || g.app.routingOrderPending.Load() || !g.ipset.Keeps(prefix, until))
+	entries, until := g.wanted(state).find(addr)
+	return len(entries) != 0 && (!g.linked() || g.app.routingOrderPending.Load() || !slices.ContainsFunc(entries, func(p netip.Prefix) bool {
+		return g.ipset.Keeps(p, until)
+	}))
 }
 
 // Match and add under one lock: a concurrent group edit must not add a DNS

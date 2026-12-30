@@ -2,6 +2,7 @@ package magitrickle
 
 import (
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -59,11 +60,16 @@ func TestWantedAddresses(t *testing.T) {
 func TestAddressesInSubnets(t *testing.T) {
 	soon, later := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
 	a := addresses{
-		netip.MustParsePrefix("192.0.2.0/24"):    {},
-		netip.MustParsePrefix("198.51.100.0/25"): soon,
-		netip.MustParsePrefix("198.51.100.1/32"): soon,
-		netip.MustParsePrefix("2001:db8::/32"):   {},
-		netip.MustParsePrefix("0.0.0.0/3"):       {},
+		netip.MustParsePrefix("192.0.2.0/24"):       {},
+		netip.MustParsePrefix("198.51.100.0/25"):    soon,
+		netip.MustParsePrefix("198.51.100.1/32"):    soon,
+		netip.MustParsePrefix("2001:db8::/32"):      {},
+		netip.MustParsePrefix("0.0.0.0/3"):          {},
+		netip.MustParsePrefix("203.0.113.0/25"):     {},
+		netip.MustParsePrefix("203.0.113.128/26"):   {},
+		netip.MustParsePrefix("203.0.113.192/26"):   {},
+		netip.MustParsePrefix("2001:db9::/33"):      {},
+		netip.MustParsePrefix("2001:db9:8000::/33"): {},
 	}
 	keep := a.keeper()
 	for _, test := range []struct {
@@ -83,8 +89,12 @@ func TestAddressesInSubnets(t *testing.T) {
 		{"31.1.1.1/32", later, true},
 		{"32.1.1.1/32", soon, false},
 		{"2001:db8:1::1/128", later, true},
-		{"2001:db9::1/128", soon, false},
-		{"::1/128", soon, false}, // 0.0.0.0/3 is another family.
+		{"2001:dba::1/128", soon, false},
+		{"::1/128", soon, false},              // 0.0.0.0/3 is another family.
+		{"203.0.113.0/24", time.Time{}, true}, // in three parts
+		{"203.0.112.0/23", time.Time{}, false},
+		{"2001:db9::/32", time.Time{}, true},
+		{"2001:db8::/31", time.Time{}, true},
 	} {
 		p := netip.MustParsePrefix(test.prefix)
 		if keep(p, test.until) != test.want || a.include(addresses{p: test.until}) != test.want {
@@ -93,8 +103,58 @@ func TestAddressesInSubnets(t *testing.T) {
 	}
 	// The kernel gets entries of its own for the addresses of domains, because the
 	// subnet may be removed first.
-	if a.extend(netip.MustParsePrefix("192.0.2.9/32"), soon); len(a) != 6 {
+	if a.extend(netip.MustParsePrefix("192.0.2.9/32"), soon); len(a) != 11 {
 		t.Error("an address in a subnet is left out")
+	}
+}
+
+// Whatever way subnets and addresses are nested, the comparisons have to agree with
+// those of each single address.
+func TestAddressesCompareLikeSingleOnes(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	times := []time.Time{time.Now().Add(time.Hour), time.Now().Add(2 * time.Hour), {}}
+	longer := func(a, b time.Time) bool { return a.IsZero() && !b.IsZero() || !b.IsZero() && a.After(b) }
+	host := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}) }
+	const hosts = 16
+	pick := func() (all addresses, single [hosts]*time.Time) {
+		all = make(addresses)
+		for range random.IntN(6) {
+			bits, until := 28+random.IntN(5), time.Time{}
+			if bits == 32 {
+				until = times[random.IntN(3)] // Only single addresses are temporary.
+			}
+			p, _ := host(random.IntN(hosts)).Prefix(bits)
+			all.extend(p, until)
+		}
+		for i := range hosts {
+			for p, until := range all {
+				if p.Contains(host(i)) && (single[i] == nil || longer(until, *single[i])) {
+					single[i] = &until
+				}
+			}
+		}
+		return all, single
+	}
+	for range 20000 {
+		a, singleA := pick()
+		b, singleB := pick()
+		include, keep, both := true, a.keeper(), common(a, b)
+		for i := range hosts {
+			x, y := singleA[i], singleB[i]
+			include = include && (y == nil || x != nil && !longer(*y, *x))
+			for _, until := range times {
+				p := netip.PrefixFrom(host(i), 32)
+				if keep(p, until) != (x != nil && !longer(until, *x)) {
+					t.Fatalf("%v keeps %s until %s: %t", a, p, until, keep(p, until))
+				}
+				if got := both.keeper()(p, until); got != (x != nil && y != nil && !longer(until, *x)) {
+					t.Fatalf("%v and %v have %s in common until %s: %t", a, b, p, until, got)
+				}
+			}
+		}
+		if a.include(b) != include {
+			t.Fatalf("%v includes %v: %t", a, b, a.include(b))
+		}
 	}
 }
 
@@ -153,8 +213,8 @@ func TestWantedAddressesOfWaitingSet(t *testing.T) {
 	check("198.51.100.1", false)
 	g.learn([]string{"site.example"}, learned, inAnHour)
 	check("198.51.100.1", true)
-	if prefix, until, _ := g.wanted(g.restoreState.Load()).find(learned); prefix.Bits() != 32 || !until.Equal(inAnHour) {
-		t.Errorf("the set wants %s until %s", prefix, until)
+	if entries, until := g.wanted(g.restoreState.Load()).find(learned); len(entries) != 1 || entries[0].Bits() != 32 || !until.Equal(inAnHour) {
+		t.Errorf("the set wants %v until %s", entries, until)
 	}
 	check("198.51.100.2", false)
 	g.storeModel(group(domain))
