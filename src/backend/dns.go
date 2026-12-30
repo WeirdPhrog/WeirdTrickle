@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"magitrickle/utils/netfilterTools"
+	"magitrickle/utils/recordsCache"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
@@ -196,23 +197,35 @@ func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.M
 // forgetLinks removes the links of names that have none any more according to an
 // answer that brings nothing to route: AAAA records are filtered, and other names
 // have no records at all. Otherwise the next address of a former target would get
-// into the groups of the name. Addresses that clients have got stay.
+// into the groups of the name. Addresses that clients have got stay. An answer that
+// is truncated or reports a failure tells nothing, whatever it contains.
 func (a *App) forgetLinks(msg dns.Msg) {
+	if msg.Truncated {
+		return
+	}
 	a.dnsAnswerMu.Lock()
 	defer a.dnsAnswerMu.Unlock()
-	for _, rr := range slices.Concat(msg.Answer, msg.Extra) {
-		if aaaa, ok := rr.(*dns.AAAA); ok {
-			a.recordsCache.DetachAlias(trimFQDN(aaaa.Hdr.Name))
+	switch msg.Rcode {
+	case dns.RcodeSuccess:
+		for _, records := range [...][]dns.RR{msg.Answer, msg.Extra} {
+			for _, rr := range records {
+				if aaaa, ok := rr.(*dns.AAAA); ok {
+					a.recordsCache.DetachAlias(trimFQDN(aaaa.Hdr.Name))
+				}
+			}
 		}
-	}
-	if msg.Truncated || len(msg.Question) != 1 {
-		return // A CNAME may be missing in the answer.
-	}
-	name, additional := trimFQDN(msg.Question[0].Name), a.Config().Netfilter.IPSet.AdditionalTTL
-	switch {
-	case msg.Rcode == dns.RcodeNameError:
+		// Other types tell nothing: filters leave AAAA and HTTPS without an answer
+		// even if the name has a CNAME.
+		if len(msg.Answer) == 0 && len(msg.Question) == 1 && msg.Question[0].Qtype == dns.TypeA {
+			a.recordsCache.DetachAlias(trimFQDN(msg.Question[0].Name))
+		}
+	case dns.RcodeNameError:
 		// What does not exist is the last target.
-		names, linked := []string{name}, make(map[string]bool)
+		var names []string
+		for _, question := range msg.Question {
+			names = append(names, trimFQDN(question.Name))
+		}
+		linked, additional := make(map[string]bool), a.Config().Netfilter.IPSet.AdditionalTTL
 		for _, rr := range msg.Answer {
 			if cname, ok := rr.(*dns.CNAME); ok {
 				owner, target := trimFQDN(cname.Hdr.Name), trimFQDN(cname.Target)
@@ -225,10 +238,6 @@ func (a *App) forgetLinks(msg dns.Msg) {
 				a.recordsCache.RemoveLinks(name)
 			}
 		}
-	case msg.Rcode == dns.RcodeSuccess && len(msg.Answer) == 0 && msg.Question[0].Qtype == dns.TypeA:
-		// Other types tell nothing: filters leave AAAA and HTTPS without an answer
-		// even if the name has a CNAME.
-		a.recordsCache.DetachAlias(name)
 	}
 }
 
@@ -311,7 +320,11 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) (*
 		}
 	}
 	received, additional := time.Now(), a.Config().Netfilter.IPSet.AdditionalTTL
-	routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...), additional)
+	record := a.recordAnswer
+	if msg.Truncated {
+		record = a.recordTruncated
+	}
+	routes, err := record(slices.Concat(msg.Answer, msg.Extra), additional)
 	for _, route := range routes {
 		if event := log.Debug(); event.Enabled() {
 			event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
@@ -343,19 +356,41 @@ type dnsRoute struct {
 func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
 	a.dnsAnswerMu.Lock()
 	defer a.dnsAnswerMu.Unlock()
+	return learnAnswer(a.recordsCache, records, additional)
+}
+
+// recordTruncated does the same for an answer that a client should ignore and ask
+// for again over TCP (RFC 2181). Some use it nevertheless, so its addresses need
+// routes too, but it must not change the known links of any name.
+func (a *App) recordTruncated(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
+	routes, err := learnAnswer(recordsCache.New(), records, additional)
+	a.dnsAnswerMu.Lock()
+	defer a.dnsAnswerMu.Unlock()
+	for i, route := range routes {
+		var names []string
+		for _, name := range route.names {
+			names = append(names, a.recordsCache.GetAliases(name)...)
+		}
+		a.recordsCache.Issue(names, route.ip, route.until)
+		routes[i].names = names
+	}
+	return routes, err
+}
+
+func learnAnswer(cache *recordsCache.Records, records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
 	// Learn the whole alias graph before any addresses, regardless of RR order.
 	for _, rr := range records {
 		switch v := rr.(type) {
 		case *dns.A, *dns.AAAA:
 			// A former target may appear before the owner's direct answer.
 			if len(records) > 1 {
-				a.recordsCache.DetachAlias(trimFQDN(rr.Header().Name))
+				cache.DetachAlias(trimFQDN(rr.Header().Name))
 			}
 		case *dns.CNAME:
-			a.recordsCache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, additional))
+			cache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, additional))
 		default:
 			if binding := serviceBinding(rr); binding != nil {
-				a.recordsCache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, additional))
+				cache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, additional))
 			}
 		}
 	}
@@ -372,19 +407,19 @@ func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRou
 		// share them would have to wait for each other.
 		if ip.IsUnspecified() || ip.IsLoopback() {
 			if !hint {
-				a.recordsCache.DetachAlias(name) // The same as AddAddress does.
+				cache.DetachAlias(name) // The same as AddAddress does.
 			}
 			return
 		}
-		record := a.recordsCache.AddAddress
+		record := cache.AddAddress
 		if hint {
-			record = a.recordsCache.AddHint
+			record = cache.AddHint
 		}
 		until := record(name, ip, routingTTL(header.Ttl, additional))
-		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, until})
+		routes = append(routes, dnsRoute{cache.GetAliases(name), ip, until})
 	}
 	addTargets := func(name string) {
-		names, addresses := a.recordsCache.IssueTargets(name)
+		names, addresses := cache.IssueTargets(name)
 		for _, address := range addresses {
 			routes = append(routes, dnsRoute{names, address.Address, address.Deadline})
 		}

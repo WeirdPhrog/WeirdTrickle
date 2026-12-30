@@ -97,12 +97,13 @@ func TestBlockedAnswersAreNotRouted(t *testing.T) {
 // that it has got.
 func TestAnswerReplacesFormerLink(t *testing.T) {
 	const former, truncated = true, true
-	for _, test := range []struct {
-		question, answer string
-		rcode            int
-		truncated        bool
-		former           bool // the name still leads to its former target
-	}{
+	type testCase struct {
+		question, answer, extra string
+		rcode                   int
+		truncated               bool
+		former                  bool // the name still leads to its former target
+	}
+	tests := []testCase{
 		{question: "A", answer: "www.example. 60 IN A 192.0.2.3"},
 		{question: "A", answer: "www.example. 60 IN A 0.0.0.0"},
 		{question: "A", answer: "www.example. 60 IN A 127.0.0.1"},
@@ -130,7 +131,19 @@ func TestAnswerReplacesFormerLink(t *testing.T) {
 		{question: "HTTPS", rcode: dns.RcodeSuccess, former: former},
 		{question: "A", rcode: dns.RcodeServerFailure, former: former},
 		{question: "A", rcode: dns.RcodeRefused, former: former},
-	} {
+	}
+	// Whatever a failed or truncated answer contains, it does not replace the link.
+	for _, failed := range []testCase{{rcode: dns.RcodeServerFailure}, {rcode: dns.RcodeRefused}, {truncated: truncated}, {rcode: dns.RcodeNameError, truncated: truncated}} {
+		failed.former = former
+		for _, record := range []string{"A 192.0.2.3", "A 0.0.0.0", "AAAA ::", "AAAA 2001:db8::1", "CNAME new.example."} {
+			failed.question, _, _ = strings.Cut(record, " ")
+			failed.answer, failed.extra = "www.example. 60 IN "+record, ""
+			tests = append(tests, failed)
+			failed.answer, failed.extra = "", failed.answer
+			tests = append(tests, failed)
+		}
+	}
+	for _, test := range tests {
 		for _, link := range []string{"www.example. 60 IN CNAME cdn.example.", "www.example. 60 IN HTTPS 1 cdn.example."} {
 			if strings.Contains(link, "HTTPS") && (test.rcode != dns.RcodeNameError || test.answer != "") {
 				continue // Only NXDOMAIN for the name itself tells that there is no such record.
@@ -138,42 +151,88 @@ func TestAnswerReplacesFormerLink(t *testing.T) {
 			for _, disableDropAAAA := range []bool{false, true} {
 				a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
 				a.config.DNSProxy.DisableDropAAAA = disableDropAAAA
-				respond := func(question string, rcode int, truncated bool, records ...string) {
+				respond := func(question string, rcode int, truncated bool, extra string, records ...string) {
 					t.Helper()
 					query := new(dns.Msg).SetQuestion("www.example.", dns.StringToType[question])
 					reply := new(dns.Msg).SetRcode(query, rcode)
 					reply.Truncated = truncated
-					for _, text := range records {
-						if text == "" {
-							continue
-						}
-						rr, err := dns.NewRR(text)
-						if err != nil {
-							t.Fatal(err)
-						}
-						reply.Answer = append(reply.Answer, rr)
-					}
+					reply.Answer = parseRecords(t, records...)
+					reply.Extra = parseRecords(t, extra)
 					response, err := a.dnsResponseHook(nil, *query, *reply, "udp")
 					if err != nil || response != nil && response.Rcode != rcode {
 						t.Fatalf("response %v, error %v", response, err)
 					}
 				}
-				respond("A", dns.RcodeSuccess, false, link, "cdn.example. 60 IN A 192.0.2.1")
-				respond(test.question, test.rcode, test.truncated, test.answer)
-				respond("A", dns.RcodeSuccess, false, "cdn.example. 60 IN A 192.0.2.2")
+				respond("A", dns.RcodeSuccess, false, "", link, "cdn.example. 60 IN A 192.0.2.1")
+				respond(test.question, test.rcode, test.truncated, test.extra, test.answer)
+				respond("A", dns.RcodeSuccess, false, "", "cdn.example. 60 IN A 192.0.2.2")
 				known := func(ip net.IP) bool {
 					return slices.ContainsFunc(a.recordsCache.GetAddresses("www.example"), func(address *recordsCache.Address) bool {
 						return address.Address.Equal(ip)
 					})
 				}
 				if !known(net.IPv4(192, 0, 2, 1)) || known(net.IPv4(192, 0, 2, 2)) != test.former {
-					t.Errorf("%s, then %s: %s %q, truncated %v, IPv6 %v: issued address %v, next address of the former target %v", link,
-						test.question, dns.RcodeToString[test.rcode], test.answer, test.truncated, disableDropAAAA,
+					t.Errorf("%s, then %s: %s %q %q, truncated %v, IPv6 %v: issued address %v, next address of the former target %v", link,
+						test.question, dns.RcodeToString[test.rcode], test.answer, test.extra, test.truncated, disableDropAAAA,
 						known(net.IPv4(192, 0, 2, 1)), known(net.IPv4(192, 0, 2, 2)))
 				}
 			}
 		}
 	}
+}
+
+func parseRecords(t *testing.T, texts ...string) (records []dns.RR) {
+	t.Helper()
+	for _, text := range texts {
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rr != nil {
+			records = append(records, rr)
+		}
+	}
+	return records
+}
+
+// Some clients do not ask again over TCP. The addresses of a truncated answer belong
+// to all names that lead to them according to the answer and to what is known, but the
+// answer adds no link and removes none.
+func TestTruncatedAnswerIsRoutedWithoutItsLinks(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+	learn := func(truncated bool, texts ...string) (names []string) {
+		t.Helper()
+		record := a.recordAnswer
+		if truncated {
+			record = a.recordTruncated
+		}
+		routes, err := record(parseRecords(t, texts...), time.Hour)
+		if err != nil || len(routes) == 0 {
+			t.Fatalf("routes %v, error %v", routes, err)
+		}
+		for _, route := range routes {
+			names = append(names, route.names...)
+		}
+		slices.Sort(names)
+		return slices.Compact(names)
+	}
+	check := func(got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatalf("the address belongs to %v, not to %v", got, want)
+		}
+	}
+	learn(false, "alias.example. 60 IN CNAME www.example.", "www.example. 60 IN CNAME cdn.example.", "cdn.example. 60 IN A 192.0.2.1")
+	check(learn(true, "WWW.example. 60 IN CNAME new.example.", "new.example. 60 IN A 192.0.2.2"), "alias.example", "new.example", "www.example")
+	for _, name := range []string{"alias.example", "new.example", "www.example"} {
+		if !slices.ContainsFunc(a.recordsCache.GetAddresses(name), func(known *recordsCache.Address) bool {
+			return known.Address.Equal(net.IPv4(192, 0, 2, 2)) && time.Until(known.Deadline) > time.Hour
+		}) {
+			t.Fatalf("%s loses the address when its group is rebuilt", name)
+		}
+	}
+	check(learn(false, "new.example. 60 IN A 192.0.2.3"), "new.example")
+	check(learn(false, "cdn.example. 60 IN A 192.0.2.4"), "alias.example", "cdn.example", "www.example")
 }
 
 func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {

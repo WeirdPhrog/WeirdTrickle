@@ -85,6 +85,16 @@ func (r *Records) IssueTargets(name string) ([]string, []*Address) {
 	return names, addresses
 }
 
+// Issue remembers an address for names that lead to it according to an answer whose
+// links must not be learned.
+func (r *Records) Issue(names []string, addr net.IP, deadline time.Time) {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	for _, name := range names {
+		remember(r.issued, strings.ToLower(name), addr, deadline)
+	}
+}
+
 func (r *Records) removeReverseAlias(alias, domainName string) {
 	domains := r.reverseAliases[alias]
 	for i, d := range domains {

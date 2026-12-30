@@ -100,17 +100,28 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 	answer("cdn.example. 120 IN A 192.0.2.21")
 	answer("www.example. 120 IN A 192.0.2.22")
 	answer("cdn.example. 120 IN A 192.0.2.23")
+	// A client without TCP uses a truncated answer, but it is no reason to learn a link.
+	cut := *reply
+	cut.Truncated, cut.Answer, cut.Extra = true, parseRecords(t, "www.example. 120 IN CNAME cut.example.", "cut.example. 120 IN A 192.0.2.24"), nil
+	response, err = a.dnsResponseHook(nil, *query, cut, "udp")
+	check(err)
+	if response != nil {
+		t.Fatalf("the truncated answer was replaced: %v", response)
+	}
+	answer("cut.example. 120 IN A 192.0.2.25")
 	assertIssued := func() {
 		t.Helper()
 		current, err := g.ListSubnets()
 		check(err)
-		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32"} {
+		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32", "192.0.2.24/32"} {
 			if current[netip.MustParsePrefix(host)].IsZero() {
 				t.Fatalf("missing issued address %s in %v", host, current)
 			}
 		}
-		if _, ok := current[netip.MustParsePrefix("192.0.2.23/32")]; ok {
-			t.Fatalf("unexpected address of former target in %v", current)
+		for _, host := range []string{"192.0.2.23/32", "192.0.2.25/32"} {
+			if _, ok := current[netip.MustParsePrefix(host)]; ok {
+				t.Fatalf("unexpected address %s, to which the name does not lead, in %v", host, current)
+			}
 		}
 	}
 	assertIssued()
