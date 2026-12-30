@@ -87,10 +87,11 @@ func TestRealRuleSetSync(t *testing.T) {
 	for _, ttl := range []uint32{0, ^uint32(0)} {
 		check(g.DelSubnet(host4))
 		check(g.DelSubnet(host6))
-		check(a.handleMessage(dns.Msg{Answer: []dns.RR{
+		_, err := a.handleMessage(dns.Msg{Answer: []dns.RR{
 			&dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Ttl: ttl}, A: ip4},
 			&dns.AAAA{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeAAAA, Ttl: ttl}, AAAA: ip6},
-		}}, nil, "udp"))
+		}}, nil, "udp")
+		check(err)
 		assertHosts(false)
 	}
 }

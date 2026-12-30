@@ -90,7 +90,8 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		t.Helper()
 		rr, err := dns.NewRR(text)
 		check(err)
-		check(a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"))
+		_, err = a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp")
+		check(err)
 	}
 	answer("www.example. 1 IN CNAME short.example.")
 	answer("short.example. 120 IN A 192.0.2.20")
@@ -179,7 +180,8 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 					msg.Answer = append(msg.Answer, record(tc.answer, cdn))
 					msg.Extra = []dns.RR{record(tc.extra, cdn, ip)}
 				}
-				check(a.handleMessage(msg, nil, "udp"))
+				_, err := a.handleMessage(msg, nil, "udp")
+				check(err)
 			}
 			assertBoth := func(when string) {
 				t.Helper()

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"weak"
@@ -949,31 +950,114 @@ func TestRealRuleSetSyncHoldsToTheLastSecond(t *testing.T) {
 	}
 }
 
-// An edit may delay an answer. The client counts its TTL when it gets the answer.
+// An edit or the kernel may delay an answer, also between its addresses. The client
+// counts the TTL from the moment when it gets the answer, and must not use an address
+// after its route has ended.
 func TestRealRuleSetSyncDelayedAnswer(t *testing.T) {
 	addVPNs(t)
-	a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
-	a.config.Netfilter.IPSet.AdditionalTTL = 0
-	a.publishConfigLocked()
-	if err := a.ReplaceGroups([]*models.Group{nameGroup(1, "mt-vpn1", "site.example")}); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+	hosts := []string{"198.51.100.1", "198.51.100.2"}
+	for _, test := range []struct {
+		ttl      uint32
+		delay    time.Duration
+		answered bool
+	}{{0, 0, true}, {1, 0, true}, {2, 0, true}, {2, 750 * time.Millisecond, true}, {3, 1500 * time.Millisecond, true}, {2, 1700 * time.Millisecond, false}, {1, 1500 * time.Millisecond, false}} {
+		a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+		a.config.Netfilter.IPSet.AdditionalTTL = 0
+		a.publishConfigLocked()
+		if err := a.ReplaceGroups([]*models.Group{nameGroup(1, "mt-vpn1", "site.example")}); err != nil {
+			t.Fatal(err)
+		}
+		netfilterTools.FakeIPSetErrors(func(_ string, added net.IP) error {
+			if added.String() == hosts[1] {
+				time.Sleep(test.delay)
+			}
+			return nil
+		})
+		response := ask(t, a, fmt.Sprintf("site.example. %d IN A %s", test.ttl, hosts[0]), fmt.Sprintf("site.example. %d IN A %s", test.ttl, hosts[1]))
+		netfilterTools.FakeIPSetErrors(nil)
+		present, err := a.userRuleSets[0].contents()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answered := response.Rcode == dns.RcodeSuccess; answered != test.answered || answered != (len(response.Answer) == len(hosts)) {
+			t.Fatalf("%+v: %s", test, response)
+		}
+		for _, rr := range response.Answer {
+			left := time.Until(present[netip.PrefixFrom(netip.MustParseAddr(rr.(*dns.A).A.String()), 32)])
+			if ttl := time.Duration(rr.Header().Ttl) * time.Second; left < ttl+answerReserve/2 {
+				t.Errorf("%+v: the route of %s ends after %s, the client keeps it for %s", test, rr.(*dns.A).A, left, ttl)
+			}
+		}
+		if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	rr, err := dns.NewRR("site.example. 2 IN A 198.51.100.1")
+}
+
+// ask gives an answer to the hook and returns what the client gets.
+func ask(t *testing.T, a *App, records ...string) *dns.Msg {
+	t.Helper()
+	query, reply := new(dns.Msg), new(dns.Msg)
+	query.SetQuestion("site.example.", dns.TypeA)
+	reply.SetReply(query)
+	for _, text := range records {
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Error(err)
+			return reply
+		}
+		reply.Answer = append(reply.Answer, rr)
+	}
+	response, err := a.dnsResponseHook(nil, *query, *reply, "udp")
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
-	g := a.userRuleSets[0]
-	g.locker.Lock()
-	time.AfterFunc(2500*time.Millisecond, g.locker.Unlock)
-	if err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
-		t.Fatal(err)
+	if response == nil {
+		return reply
 	}
-	present, err := g.contents()
-	if left := time.Until(present[netip.MustParsePrefix("198.51.100.1/32")]); err != nil || left < 1500*time.Millisecond {
-		t.Fatalf("the route ends %s after the answer: %v, %v", left, present, err)
-	}
-	if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
-		t.Fatal(err)
+	return response
+}
+
+// While an edit delays an answer, a newer one may bring another CNAME. The older one
+// must not replace it when it gets its routes at last.
+func TestRealRuleSetSyncDelayedAnswerKeepsNewerCNAME(t *testing.T) {
+	addVPNs(t)
+	for _, additional := range []time.Duration{0, time.Hour} {
+		a, _ := newStrictApp(t, func() (bool, bool) { return false, false })
+		a.config.Netfilter.IPSet.AdditionalTTL = additional
+		a.publishConfigLocked()
+		if err := a.ReplaceGroups([]*models.Group{nameGroup(1, "mt-vpn1", "site.example")}); err != nil {
+			t.Fatal(err)
+		}
+		g := a.userRuleSets[0]
+		var clients sync.WaitGroup
+		g.locker.Lock()
+		for i, target := range []string{"first", "second"} {
+			clients.Go(func() {
+				host := fmt.Sprintf("198.51.100.%d", 1+i)
+				if response := ask(t, a, "site.example. 60 IN CNAME "+target+".example.", target+".example. 60 IN A "+host); len(response.Answer) != 2 {
+					t.Errorf("no route for %s: %s", host, response)
+				}
+			})
+			time.Sleep(time.Duration(800-300*i) * time.Millisecond)
+		}
+		g.locker.Unlock()
+		clients.Wait()
+		ask(t, a, "first.example. 60 IN A 198.51.100.3")
+		ask(t, a, "second.example. 60 IN A 198.51.100.4")
+		present, err := g.contents()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for host, want := range map[string]bool{"198.51.100.1/32": true, "198.51.100.2/32": true, "198.51.100.3/32": false, "198.51.100.4/32": true} {
+			if _, found := present[netip.MustParsePrefix(host)]; found != want {
+				t.Errorf("additional TTL %s: %s has a route: %t, want %t", additional, host, found, want)
+			}
+		}
+		if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"magitrickle/utils/netfilterTools"
@@ -19,6 +20,10 @@ var hexDigits = []byte("0123456789abcdef")
 
 // ipset's maximum finite timeout, in seconds (see ipset's timeout option).
 const maxRoutingTTL = 2147483
+
+// answerReserve is the time that a client has at least to receive an answer and to
+// use its addresses.
+const answerReserve = 500 * time.Millisecond
 
 func routingTTL(ttl uint32, additional time.Duration) uint32 {
 	seconds := uint64(ttl)
@@ -36,6 +41,39 @@ func routingTTL(ttl uint32, additional time.Duration) uint32 {
 		return maxRoutingTTL
 	}
 	return uint32(seconds)
+}
+
+// limitTTLs makes sure that a client does not use an answer longer than its routes
+// exist: they count from the arrival of the answer, but the client starts now, and
+// an edit may have delayed the answer. It returns nil if the answer may stay as it is.
+func limitTTLs(msg dns.Msg, additional, elapsed time.Duration) (*dns.Msg, error) {
+	changed := false
+	for _, section := range []*[]dns.RR{&msg.Answer, &msg.Ns, &msg.Extra} {
+		records := slices.Clone(*section)
+		for i, rr := range records {
+			if rr == nil || rr.Header().Rrtype == dns.TypeOPT {
+				continue // The TTL of OPT holds flags.
+			}
+			ttl := rr.Header().Ttl
+			left := time.Duration(routingTTL(ttl, additional))*time.Second - elapsed - answerReserve
+			if left < 0 {
+				switch rr.Header().Rrtype {
+				case dns.TypeA, dns.TypeAAAA, dns.TypeCNAME, dns.TypeHTTPS, dns.TypeSVCB:
+					return nil, fmt.Errorf("the answer for %s has expired while it waited for routing", trimFQDN(rr.Header().Name))
+				}
+			}
+			if limit := uint32(max(left, 0) / time.Second); limit < ttl {
+				records[i] = dns.Copy(rr)
+				records[i].Header().Ttl = limit
+				changed = true
+			}
+		}
+		*section = records
+	}
+	if !changed {
+		return nil, nil
+	}
+	return &msg, nil
 }
 
 func formatID(id uint16) string {
@@ -132,11 +170,15 @@ func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.M
 			filtered = &respMsg
 		}
 	}
-	if err := a.handleMessage(respMsg, clientAddr, network); err != nil {
+	limited, err := a.handleMessage(respMsg, clientAddr, network)
+	if err != nil {
 		log.Error().Err(err).Msg("DNS routing failed; withholding addresses")
 		failure := new(dns.Msg)
 		failure.SetRcode(&reqMsg, dns.RcodeServerFailure)
 		return failure, nil
+	}
+	if limited != nil {
+		return limited, nil
 	}
 	return filtered, nil
 }
@@ -206,9 +248,11 @@ func serviceBinding(rr dns.RR) *dns.SVCB {
 	return nil
 }
 
-func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) error {
+// handleMessage routes the addresses of an answer. It returns another answer if the
+// client must not keep the records as long as this one says.
+func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) (*dns.Msg, error) {
 	if msg.Rcode != dns.RcodeSuccess {
-		return nil
+		return nil, nil
 	}
 	var idStr, client string
 	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
@@ -217,22 +261,22 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) er
 			client = clientAddr.String()
 		}
 	}
-	for repeated := false; ; repeated = true {
-		received := time.Now()
-		routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...))
-		errs := []error{err}
-		for _, route := range routes {
-			if event := log.Debug(); event.Enabled() {
-				event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
-					Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
-			}
-			errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.until))
+	received, additional := time.Now(), a.Config().Netfilter.IPSet.AdditionalTTL
+	routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...), additional)
+	errs := []error{err}
+	for _, route := range routes {
+		if event := log.Debug(); event.Enabled() {
+			event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
+				Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
 		}
-		// The client counts the TTL from now on, but an edit may have delayed the answer.
-		if err := errors.Join(errs...); err != nil || repeated || time.Since(received) < time.Second {
-			return err
-		}
+		errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.until))
 	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	// Do not record the answer again instead: a newer one may have replaced its
+	// CNAME meanwhile.
+	return limitTTLs(msg, additional, time.Since(received))
 }
 
 // dnsRoute is an address with all names that lead to it, its own name first.
@@ -249,8 +293,7 @@ type dnsRoute struct {
 // replaced the CNAME halfway, the client would get an address that no longer
 // leads to the routed name and has no route. Routing can wait for an update of
 // the rules, so it must stay outside the lock.
-func (a *App) recordAnswer(records []dns.RR) ([]dnsRoute, error) {
-	additional := a.Config().Netfilter.IPSet.AdditionalTTL
+func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
 	a.dnsAnswerMu.Lock()
 	defer a.dnsAnswerMu.Unlock()
 	// Learn the whole alias graph before any addresses, regardless of RR order.

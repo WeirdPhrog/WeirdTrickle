@@ -73,7 +73,7 @@ func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
 	address, _ := dns.NewRR("target.example. 60 IN A 192.0.2.1")
 	alias, _ := dns.NewRR("owner.example. 60 IN CNAME target.example.")
-	if err := a.handleMessage(dns.Msg{Answer: []dns.RR{address, alias}}, nil, "udp"); err != nil {
+	if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{address, alias}}, nil, "udp"); err != nil {
 		t.Fatal(err)
 	}
 	addresses := a.recordsCache.GetAddresses("owner.example")
@@ -94,7 +94,7 @@ func TestHintsDoNotDetachCNAME(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
+		if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestDirectAnswerDetachesFormerTargetBeforeProcessingAddresses(t *testing.T)
 	a.recordsCache.AddAlias("app.example", "old.example", 120)
 	target, _ := dns.NewRR("old.example. 60 IN A 192.0.2.3")
 	direct, _ := dns.NewRR("app.example. 60 IN A 192.0.2.2")
-	if err := a.handleMessage(dns.Msg{Answer: []dns.RR{target, direct}}, nil, "udp"); err != nil {
+	if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{target, direct}}, nil, "udp"); err != nil {
 		t.Fatal(err)
 	}
 	got := a.recordsCache.GetAddresses("app.example")
@@ -142,7 +142,7 @@ func TestSimultaneousAnswersWithDifferentCNAMEsStayRouted(t *testing.T) {
 					ip := net.IPv4(10, byte(n), byte(i>>8), byte(i)).To4()
 					cname := &dns.CNAME{Hdr: dns.RR_Header{Name: "www.example.", Rrtype: dns.TypeCNAME, Ttl: 60}, Target: cdn}
 					wg.Go(func() {
-						routes, err := a.recordAnswer(append([]dns.RR{cname}, answer(cdn, ip)...))
+						routes, err := a.recordAnswer(append([]dns.RR{cname}, answer(cdn, ip)...), 0)
 						if err != nil || !slices.ContainsFunc(routes, func(r dnsRoute) bool {
 							return r.ip.Equal(ip) && slices.Contains(r.names, "www.example")
 						}) {
@@ -183,7 +183,7 @@ func TestNewCNAMEDoesNotInheritFormerAddresses(t *testing.T) {
 						}
 						msg.Answer = append(msg.Answer, rr)
 					}
-					if err := a.handleMessage(msg, nil, "udp"); err != nil {
+					if _, err := a.handleMessage(msg, nil, "udp"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -281,7 +281,7 @@ func TestRebuildMatchesRoutedAddresses(t *testing.T) {
 					extend(addresses, name, ip, add("%[2]s. %[1]d IN HTTPS 1 . ipv4hint=%[3]s", name, ip))
 				}
 				random.Shuffle(len(answer), func(i, j int) { answer[i], answer[j] = answer[j], answer[i] })
-				routes, err := a.recordAnswer(answer)
+				routes, err := a.recordAnswer(answer, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
