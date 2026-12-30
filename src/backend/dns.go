@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"magitrickle/utils/netfilterTools"
@@ -166,6 +167,7 @@ func (a *App) dnsRequestHook(clientAddr net.Addr, reqMsg dns.Msg, network string
 // Only what the client receives is routed: a dropped address must not reach an
 // ipset, let alone fail the whole answer.
 func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.Msg, network string) (*dns.Msg, error) {
+	a.forgetLinks(respMsg)
 	var filtered *dns.Msg
 	if !a.Config().DNSProxy.DisableDropAAAA {
 		// HTTPS/SVCB ipv6hint can otherwise bypass AAAA filtering entirely.
@@ -189,6 +191,45 @@ func (a *App) dnsResponseHook(clientAddr net.Addr, reqMsg dns.Msg, respMsg dns.M
 		return limited, nil
 	}
 	return filtered, nil
+}
+
+// forgetLinks removes the links of names that have none any more according to an
+// answer that brings nothing to route: AAAA records are filtered, and other names
+// have no records at all. Otherwise the next address of a former target would get
+// into the groups of the name. Addresses that clients have got stay.
+func (a *App) forgetLinks(msg dns.Msg) {
+	a.dnsAnswerMu.Lock()
+	defer a.dnsAnswerMu.Unlock()
+	for _, rr := range slices.Concat(msg.Answer, msg.Extra) {
+		if aaaa, ok := rr.(*dns.AAAA); ok {
+			a.recordsCache.DetachAlias(trimFQDN(aaaa.Hdr.Name))
+		}
+	}
+	if msg.Truncated || len(msg.Question) != 1 {
+		return // A CNAME may be missing in the answer.
+	}
+	name, additional := trimFQDN(msg.Question[0].Name), a.Config().Netfilter.IPSet.AdditionalTTL
+	switch {
+	case msg.Rcode == dns.RcodeNameError:
+		// What does not exist is the last target.
+		names, linked := []string{name}, make(map[string]bool)
+		for _, rr := range msg.Answer {
+			if cname, ok := rr.(*dns.CNAME); ok {
+				owner, target := trimFQDN(cname.Hdr.Name), trimFQDN(cname.Target)
+				a.recordsCache.AddAlias(owner, target, routingTTL(cname.Hdr.Ttl, additional))
+				names, linked[strings.ToLower(owner)] = append(names, target), true
+			}
+		}
+		for _, name := range names {
+			if !linked[strings.ToLower(name)] {
+				a.recordsCache.RemoveLinks(name)
+			}
+		}
+	case msg.Rcode == dns.RcodeSuccess && len(msg.Answer) == 0 && msg.Question[0].Qtype == dns.TypeA:
+		// Other types tell nothing: filters leave AAAA and HTTPS without an answer
+		// even if the name has a CNAME.
+		a.recordsCache.DetachAlias(name)
+	}
 }
 
 func withoutIPv6(records []dns.RR) ([]dns.RR, bool) {

@@ -91,34 +91,87 @@ func TestBlockedAnswersAreNotRouted(t *testing.T) {
 	}
 }
 
-// Even if it is not routed, such an answer replaces a CNAME like any other. The next
-// address of the former target must not get into the groups of the blocked name.
-func TestBlockedAnswerReplacesCNAME(t *testing.T) {
-	record := func(a *App, text string) []string {
-		t.Helper()
-		rr, err := dns.NewRR(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		routes, err := a.recordAnswer([]dns.RR{rr}, time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, route := range routes {
-			names = append(names, route.names...)
-		}
-		return names
-	}
-	for answer, linked := range map[string]bool{
-		"A 0.0.0.0": false, "A 127.0.0.1": false, "AAAA ::": false, "AAAA ::1": false, "AAAA ::ffff:0.0.0.0": false,
-		"HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::1": true, // Hints can coexist with a CNAME.
+// As soon as an answer tells that a name does not lead to its former target any more,
+// the next address of the target must not get into the groups of the name. That also
+// applies to answers that leave nothing to route. The client still uses the address
+// that it has got.
+func TestAnswerReplacesFormerLink(t *testing.T) {
+	const former, truncated = true, true
+	for _, test := range []struct {
+		question, answer string
+		rcode            int
+		truncated        bool
+		former           bool // the name still leads to its former target
+	}{
+		{question: "A", answer: "www.example. 60 IN A 192.0.2.3"},
+		{question: "A", answer: "www.example. 60 IN A 0.0.0.0"},
+		{question: "A", answer: "www.example. 60 IN A 127.0.0.1"},
+		{question: "A", answer: "www.example. 60 IN CNAME new.example."},
+		// By default the client does not get these.
+		{question: "AAAA", answer: "www.example. 60 IN AAAA ::"},
+		{question: "AAAA", answer: "www.example. 60 IN AAAA ::1"},
+		{question: "AAAA", answer: "www.example. 60 IN AAAA 2001:db8::1"},
+		{question: "AAAA", answer: "cdn.example. 60 IN AAAA 2001:db8::1", former: former},
+		// Hints can coexist with a CNAME.
+		{question: "HTTPS", answer: "www.example. 60 IN HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::1", former: former},
+
+		{question: "A", rcode: dns.RcodeNameError},
+		{question: "AAAA", rcode: dns.RcodeNameError},
+		{question: "HTTPS", rcode: dns.RcodeNameError},
+		{question: "A", rcode: dns.RcodeNameError, answer: "WWW.example. 60 IN CNAME gone.example."},
+		// Here the target does not exist, but the name still leads to it.
+		{question: "A", rcode: dns.RcodeNameError, answer: "WWW.example. 60 IN CNAME cdn.example.", former: former},
+		{question: "A", rcode: dns.RcodeNameError, truncated: truncated, former: former},
+
+		{question: "A", rcode: dns.RcodeSuccess},
+		{question: "A", rcode: dns.RcodeSuccess, truncated: truncated, former: former},
+		// Filters often leave these without an answer, although there is a CNAME.
+		{question: "AAAA", rcode: dns.RcodeSuccess, former: former},
+		{question: "HTTPS", rcode: dns.RcodeSuccess, former: former},
+		{question: "A", rcode: dns.RcodeServerFailure, former: former},
+		{question: "A", rcode: dns.RcodeRefused, former: former},
 	} {
-		a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-		record(a, "www.example. 60 IN CNAME cdn.example.")
-		record(a, "www.example. 60 IN "+answer)
-		if names := record(a, "cdn.example. 60 IN A 192.0.2.1"); slices.Contains(names, "www.example") != linked {
-			t.Errorf("%s: the address of the CDN belongs to %v", answer, names)
+		for _, link := range []string{"www.example. 60 IN CNAME cdn.example.", "www.example. 60 IN HTTPS 1 cdn.example."} {
+			if strings.Contains(link, "HTTPS") && (test.rcode != dns.RcodeNameError || test.answer != "") {
+				continue // Only NXDOMAIN for the name itself tells that there is no such record.
+			}
+			for _, disableDropAAAA := range []bool{false, true} {
+				a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+				a.config.DNSProxy.DisableDropAAAA = disableDropAAAA
+				respond := func(question string, rcode int, truncated bool, records ...string) {
+					t.Helper()
+					query := new(dns.Msg).SetQuestion("www.example.", dns.StringToType[question])
+					reply := new(dns.Msg).SetRcode(query, rcode)
+					reply.Truncated = truncated
+					for _, text := range records {
+						if text == "" {
+							continue
+						}
+						rr, err := dns.NewRR(text)
+						if err != nil {
+							t.Fatal(err)
+						}
+						reply.Answer = append(reply.Answer, rr)
+					}
+					response, err := a.dnsResponseHook(nil, *query, *reply, "udp")
+					if err != nil || response != nil && response.Rcode != rcode {
+						t.Fatalf("response %v, error %v", response, err)
+					}
+				}
+				respond("A", dns.RcodeSuccess, false, link, "cdn.example. 60 IN A 192.0.2.1")
+				respond(test.question, test.rcode, test.truncated, test.answer)
+				respond("A", dns.RcodeSuccess, false, "cdn.example. 60 IN A 192.0.2.2")
+				known := func(ip net.IP) bool {
+					return slices.ContainsFunc(a.recordsCache.GetAddresses("www.example"), func(address *recordsCache.Address) bool {
+						return address.Address.Equal(ip)
+					})
+				}
+				if !known(net.IPv4(192, 0, 2, 1)) || known(net.IPv4(192, 0, 2, 2)) != test.former {
+					t.Errorf("%s, then %s: %s %q, truncated %v, IPv6 %v: issued address %v, next address of the former target %v", link,
+						test.question, dns.RcodeToString[test.rcode], test.answer, test.truncated, disableDropAAAA,
+						known(net.IPv4(192, 0, 2, 1)), known(net.IPv4(192, 0, 2, 2)))
+				}
+			}
 		}
 	}
 }

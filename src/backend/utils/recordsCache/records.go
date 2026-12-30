@@ -107,6 +107,29 @@ func (r *Records) DetachAlias(name string) {
 	r.detachAliasLocked(strings.ToLower(name))
 }
 
+// RemoveLinks removes the CNAME and all HTTPS/SVCB targets of a name that does not
+// exist any more. Like DetachAlias, it leaves the addresses that clients have got.
+func (r *Records) RemoveLinks(name string) {
+	name = strings.ToLower(name)
+	r.locker.Lock()
+	defer r.locker.Unlock()
+	r.detachAliasLocked(name)
+	for target := range r.bindings[name] {
+		r.removeBindingLocked(name, target)
+	}
+}
+
+func (r *Records) removeBindingLocked(owner, target string) {
+	delete(r.bindings[owner], target)
+	if len(r.bindings[owner]) == 0 {
+		delete(r.bindings, owner)
+	}
+	delete(r.reverseBindings[target], owner)
+	if len(r.reverseBindings[target]) == 0 {
+		delete(r.reverseBindings, target)
+	}
+}
+
 func (r *Records) detachAliasLocked(name string) {
 	if a := r.aliases[name]; a != nil {
 		r.removeReverseAlias(a.Alias, name)
@@ -356,15 +379,8 @@ func (r *Records) cleanupRecords() {
 	for owner, targets := range r.bindings {
 		for target, deadline := range targets {
 			if !now.Before(deadline) {
-				delete(targets, target)
-				delete(r.reverseBindings[target], owner)
-				if len(r.reverseBindings[target]) == 0 {
-					delete(r.reverseBindings, target)
-				}
+				r.removeBindingLocked(owner, target)
 			}
-		}
-		if len(targets) == 0 {
-			delete(r.bindings, owner)
 		}
 	}
 }
