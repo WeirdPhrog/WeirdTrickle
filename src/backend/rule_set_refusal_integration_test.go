@@ -695,6 +695,96 @@ func TestRealRuleSetSyncExactEntries(t *testing.T) {
 	}
 }
 
+// The kernel may keep single addresses instead of their subnet: after an edit for which
+// it has refused the new entry, after the rollback of the next one, or in a set that
+// waits for recovery. A DNS answer with such an address must not limit its time.
+func TestRealRuleSetSyncAddressStaysForGood(t *testing.T) {
+	addVPNs(t)
+	const addr, site = "198.51.100.9", "site.example"
+	ip, prefix := net.ParseIP(addr).To4(), netip.MustParsePrefix(addr+"/32")
+	name := nameGroup(2, "", site).Rules[0]
+	for i := range 4 {
+		subscriptions, iface := i&1 != 0, []string{"mt-vpn2", netfilterTools.Blackhole}[i>>1]
+		t.Run(fmt.Sprintf("subscriptions=%t/%s", subscriptions, iface), func(t *testing.T) {
+			t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+			group := func(rules ...*models.Rule) *models.Group {
+				return &models.Group{ID: intID.ID{2}, Interface: iface, Enable: true, Rules: append(rules, name)}
+			}
+			single := group(subnetGroup(2, "", "198.51.100.8", addr).Rules...)
+			joined := group(&models.Rule{ID: intID.ID{98}, Type: models.RuleTypeSubnet, Rule: "198.51.100.8/31", Enable: true})
+			more := group(joined.Rules[0], subnetGroup(3, "", "203.0.113.3").Rules[0])
+			other := func(addr string) *models.Group { return subnetGroup(1, "mt-vpn1", addr) }
+			route := map[bool]string{false: iface, true: "nowhere"}[iface == netfilterTools.Blackhole]
+			setup := func() (*App, *RuleSet, func(moment, route string)) {
+				a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+				if err := replaceSets(a, subscriptions, other("203.0.113.1"), single); err != nil {
+					t.Fatal(err)
+				}
+				netfilterTools.FakeIPSetErrors(func(_ string, added net.IP) error {
+					if added != nil {
+						return errors.New("injected refusal")
+					}
+					return nil
+				})
+				if err := replaceSets(a, subscriptions, other("203.0.113.1"), joined); err != nil {
+					t.Fatal(err)
+				}
+				netfilterTools.FakeIPSetErrors(nil)
+				g := slices.Concat(a.userRuleSets, a.subscriptionRuleSets)[1]
+				return a, g, func(moment, route string) {
+					t.Helper()
+					_ = a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, 1))
+					entries, err := g.ListSubnets()
+					if got := firewalls[0].route(t, addr); err != nil || got != route {
+						t.Fatalf("%s the address goes to %s, not to %s: %v", moment, got, route, err)
+					}
+					if !entries.keeper()(prefix, time.Time{}) {
+						t.Fatalf("%s the address stays only until %s", moment, entries[prefix])
+					}
+				}
+			}
+			finish := func(a *App) {
+				t.Helper()
+				if err := errors.Join(replaceSets(a, subscriptions), checkLeftovers(a)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, g, check := setup()
+			check("after the edit", route)
+			time.Sleep(2100 * time.Millisecond) // The kernel rounds the second up.
+			check("after the time of the answer", route)
+			finish(a)
+
+			for from, refused := 1, true; refused; from++ {
+				a, _, check = setup()
+				additions := 0
+				refused = false
+				netfilterTools.FakeIPSetErrors(func(_ string, added net.IP) error {
+					if added != nil {
+						additions++
+					}
+					if refused = refused || additions == from; refused && added != nil {
+						return errors.New("injected refusal")
+					}
+					return nil
+				})
+				if err := replaceSets(a, subscriptions, other("203.0.113.2"), more); err != nil && !refused || err == nil && from == 1 {
+					t.Fatalf("addition %d is refused: %t, %v", from, refused, err)
+				}
+				netfilterTools.FakeIPSetErrors(nil)
+				check(fmt.Sprintf("after addition %d has failed", from), route)
+				finish(a)
+			}
+
+			a, g, check = setup()
+			g.lose(t, addresses{netip.MustParsePrefix("198.51.100.8/32"): {}, prefix: {}})
+			netfilterTools.FakeIPSetErrors(nil)
+			check("in a waiting set", "nowhere")
+			finish(a)
+		})
+	}
+}
+
 // A set that waits for recovery does not need the very entries of its rules, because
 // the kernel may still refuse them. But it gets them as soon as the kernel does not.
 func TestRealRuleSetSyncExactEntriesAfterRecovery(t *testing.T) {

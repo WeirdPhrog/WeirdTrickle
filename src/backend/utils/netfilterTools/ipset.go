@@ -30,7 +30,7 @@ type IPSet struct {
 
 	ipsetName string
 	families  []ipsetFamily // address families with a working iptables
-	deadlines ipsetDeadlines
+	times     ipsetTimes
 	nextSweep time.Time
 	kept      [len(spareNames)]bool // spare sets with a former content
 }
@@ -43,14 +43,19 @@ const spareNames = "tuvwx"
 // FormerIPSet is an earlier content of a set. The kernel has it under a spare
 // name until it is recalled or discarded.
 type FormerIPSet struct {
-	spare     int
-	families  []ipsetFamily // the live set has that of the others
-	deadlines ipsetDeadlines
+	spare    int
+	families []ipsetFamily // the live set has that of the others
+	times    ipsetTimes
 }
 
-// ipsetDeadlines tells for each family when its entries expire. The kernel rounds
+type ipsetTimes [2]familyTimes
+
+// familyTimes tells how long the entries of a kernel set stay. The kernel rounds
 // timeouts to seconds, and up to version 4.15 lists the last one like none at all.
-type ipsetDeadlines [2]map[netip.Prefix]time.Time
+type familyTimes struct {
+	until   map[netip.Prefix]time.Time // temporary entries
+	forGood map[netip.Prefix]struct{}  // other single addresses, which no DNS answer may limit
+}
 
 type ipsetFamily struct {
 	suffix string
@@ -85,13 +90,13 @@ func (r *IPSet) familyOf(prefix netip.Prefix) *ipsetFamily {
 	return nil
 }
 
-// place returns the kernel set of a family and the deadlines of its entries, also
-// for a former content.
-func (r *IPSet) place(f ipsetFamily, former *FormerIPSet) (name string, deadlines *map[netip.Prefix]time.Time) {
+// place returns the kernel set of a family and the times of its entries, also for a
+// former content.
+func (r *IPSet) place(f ipsetFamily, former *FormerIPSet) (name string, times *familyTimes) {
 	if former != nil && slices.Contains(former.families, f) {
-		return r.ipsetName + f.spare(former.spare), &former.deadlines[f.index]
+		return r.ipsetName + f.spare(former.spare), &former.times[f.index]
 	}
-	return r.ipsetName + f.suffix, &r.deadlines[f.index]
+	return r.ipsetName + f.suffix, &r.times[f.index]
 }
 
 func ipsetEntry(prefix netip.Prefix, timeout *uint32) *netlink.IPSetEntry {
@@ -107,17 +112,19 @@ func ipsetTimeout(until, now time.Time) uint32 {
 	return uint32(max((until.Sub(now)+time.Second-1)/time.Second, 1))
 }
 
-// lastsUntil reports whether the live set surely has a temporary entry for so long.
+// lastsUntil reports whether the live set surely has an entry of its own for so long.
 func (r *IPSet) lastsUntil(f ipsetFamily, prefix netip.Prefix, until time.Time) bool {
 	if now := time.Now(); !now.Before(r.nextSweep) {
-		for _, deadlines := range r.deadlines {
-			maps.DeleteFunc(deadlines, func(_ netip.Prefix, deadline time.Time) bool {
+		for _, times := range r.times {
+			maps.DeleteFunc(times.until, func(_ netip.Prefix, deadline time.Time) bool {
 				return now.Sub(deadline) > 2*time.Second // The kernel has none of them any more.
 			})
 		}
 		r.nextSweep = now.Add(time.Minute)
 	}
-	return !until.IsZero() && !r.deadlines[f.index][prefix].Before(until)
+	times := r.times[f.index]
+	_, forGood := times.forGood[prefix]
+	return forGood || !until.IsZero() && !times.until[prefix].Before(until)
 }
 
 // add adds an entry to the set of its family or changes the time there.
@@ -126,25 +133,29 @@ func (r *IPSet) add(prefix netip.Prefix, until time.Time, former *FormerIPSet) e
 	if f == nil {
 		return nil
 	}
-	name, deadlines := r.place(*f, former)
+	name, times := r.place(*f, former)
 	timeout := ipsetTimeout(until, time.Now())
 	entry := ipsetEntry(prefix, &timeout)
 	entry.Replace = true
 	if err := ipsetAdd(name, entry); err != nil {
 		return fmt.Errorf("failed to add address: %w", err)
 	}
-	if until.IsZero() {
-		delete(*deadlines, prefix)
+	if times.until == nil {
+		*times = familyTimes{make(map[netip.Prefix]time.Time), make(map[netip.Prefix]struct{})}
+	}
+	if !until.IsZero() {
+		times.until[prefix] = until
 		return nil
 	}
-	if *deadlines == nil {
-		*deadlines = make(map[netip.Prefix]time.Time)
+	delete(times.until, prefix)
+	if prefix.IsSingleIP() {
+		times.forGood[prefix] = struct{}{}
 	}
-	(*deadlines)[prefix] = until
 	return nil
 }
 
-// Add adds an entry until the given time, or for good if that is zero.
+// Add adds an entry until the given time, or for good if that is zero. One that
+// stays longer is left alone.
 func (r *IPSet) Add(prefix netip.Prefix, until time.Time) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -167,13 +178,14 @@ func (r *IPSet) Del(prefix netip.Prefix) error {
 	if !r.enabled.Load() || f == nil {
 		return nil
 	}
-	name, deadlines := r.place(*f, nil)
+	name, times := r.place(*f, nil)
 	err := netlink.IpsetDel(name, ipsetEntry(prefix, nil))
 	if err != nil && !errors.Is(err, nl.IPSetError(nl.IPSET_ERR_EXIST)) {
 		return fmt.Errorf("failed to delete address: %w", err)
 	}
 
-	delete(*deadlines, prefix)
+	delete(times.until, prefix)
+	delete(times.forGood, prefix)
 	return nil
 }
 
@@ -185,17 +197,28 @@ func (r *IPSet) Contains(addr netip.Addr) (bool, error) {
 	return r.test(netip.PrefixFrom(addr, addr.BitLen()))
 }
 
-// Keeps reports whether the set surely has an entry until the given time, or for
-// good if that is zero.
-func (r *IPSet) Keeps(prefix netip.Prefix, until time.Time) bool {
+// Keeps reports whether packets to the address surely match the set until the given
+// time, or for good if that is zero.
+func (r *IPSet) Keeps(addr netip.Addr, until time.Time) bool {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
+	prefix := netip.PrefixFrom(addr, addr.BitLen())
 	if found, err := r.test(prefix); !found || err != nil {
 		return false
 	}
-	deadline, temporary := r.deadlines[r.familyOf(prefix).index][prefix]
-	return !temporary || !until.IsZero() && !deadline.Before(until)
+	deadline, temporary := r.times[r.familyOf(prefix).index].until[prefix]
+	if !temporary || !until.IsZero() && !deadline.Before(until) {
+		return true
+	}
+	// The entry of the address does not stay, but there may be a subnet as well.
+	for bits := addr.BitLen() - 1; bits > 0; bits-- {
+		subnet, _ := addr.Prefix(bits)
+		if found, err := r.test(subnet); found && err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // test looks for an entry, or for any that matches if the prefix is an address.
@@ -226,7 +249,7 @@ func (r *IPSet) List() (map[netip.Prefix]time.Time, error) {
 func (r *IPSet) list(former *FormerIPSet) (map[netip.Prefix]time.Time, error) {
 	addresses := make(map[netip.Prefix]time.Time)
 	for _, family := range r.families {
-		name, deadlines := r.place(family, former)
+		name, times := r.place(family, former)
 		list, err := ipsetList(name)
 		if err != nil {
 			return nil, err
@@ -241,7 +264,7 @@ func (r *IPSet) list(former *FormerIPSet) (map[netip.Prefix]time.Time, error) {
 				bits = addr.BitLen() // CIDR 0 has always denoted a host entry.
 			}
 			prefix := netip.PrefixFrom(addr, bits)
-			until, known := (*deadlines)[prefix]
+			until, known := times.until[prefix]
 			if !known && entry.Timeout != nil && *entry.Timeout != 0 {
 				until = time.Now().Add(time.Duration(*entry.Timeout) * time.Second)
 			}
@@ -266,7 +289,7 @@ func (r *IPSet) Flush() error {
 			errs = append(errs, fmt.Errorf("failed to flush ipset: %w", err))
 			continue
 		}
-		r.deadlines[f.index] = nil
+		r.times[f.index] = familyTimes{}
 	}
 	return errors.Join(errs...)
 }
@@ -351,7 +374,7 @@ func (r *IPSet) exchange(former *FormerIPSet, f ipsetFamily) error {
 	if err := ipsetSwap(r.ipsetName+f.spare(former.spare), r.ipsetName+f.suffix); err != nil {
 		return err
 	}
-	live, spare := &r.deadlines[f.index], &former.deadlines[f.index]
+	live, spare := &r.times[f.index], &former.times[f.index]
 	*live, *spare = *spare, *live
 	return nil
 }
@@ -411,7 +434,7 @@ func (r *IPSet) destroyLive(f ipsetFamily) bool {
 	if err := netlink.IpsetDestroy(r.ipsetName + f.suffix); err != nil && !os.IsNotExist(err) {
 		return false
 	}
-	r.deadlines[f.index] = nil
+	r.times[f.index] = familyTimes{}
 	return true
 }
 
@@ -504,7 +527,7 @@ func (r *IPSet) enable() error {
 	if err := r.ensure(); err != nil {
 		return err
 	}
-	r.deadlines = ipsetDeadlines{}
+	r.times = ipsetTimes{}
 
 	return nil
 }
@@ -534,7 +557,7 @@ func (r *IPSet) disable() error {
 	}
 	r.kept = [len(spareNames)]bool{}
 	r.enabled.Store(false)
-	r.deadlines = ipsetDeadlines{}
+	r.times = ipsetTimes{}
 	return errors.Join(errs...)
 }
 

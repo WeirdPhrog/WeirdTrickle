@@ -346,27 +346,26 @@ func (w *wantedAddresses) add(p netip.Prefix, until time.Time) {
 }
 
 func (w *wantedAddresses) contain(addr netip.Addr) bool {
-	entries, _ := w.find(addr)
-	return len(entries) != 0
+	_, found := w.find(addr)
+	return found
 }
 
-// find returns the entries that have the address now, and until when the last one
-// does.
-func (w *wantedAddresses) find(addr netip.Addr) (entries []netip.Prefix, until time.Time) {
+// find reports whether any entry has the address now, and until when the last one does.
+func (w *wantedAddresses) find(addr netip.Addr) (until time.Time, found bool) {
 	for _, bits := range w.lengths {
 		p, err := addr.Prefix(bits)
 		if err != nil {
 			continue
 		}
-		end, found := w.until[p]
-		if !found || !end.IsZero() && !time.Now().Before(end) {
-			continue
+		end, ok := w.until[p]
+		if ok && end.IsZero() {
+			return end, true
 		}
-		if entries = append(entries, p); len(entries) == 1 || end.IsZero() || !until.IsZero() && end.After(until) {
-			until = end
+		if ok && time.Now().Before(end) && end.After(until) {
+			until, found = end, true
 		}
 	}
-	return entries, until
+	return until, found
 }
 
 // checkEdit rejects an edit of the routing that depends on a set that cannot be

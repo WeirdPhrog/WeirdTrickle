@@ -43,7 +43,6 @@ type RuleSet struct {
 type setRoute struct {
 	ipset       *netfilterTools.IPSet
 	ipsetToLink *netfilterTools.IPSetToLink
-	permanent   map[netip.Prefix]bool
 	content     *models.Group // the ipset has got everything that its rules ask for
 	lacking     bool          // but maybe not all that DNS has brought since then
 	extra       bool          // it also has other addresses
@@ -187,13 +186,6 @@ func sameRules(a, b []*models.Rule) bool {
 	return true
 }
 
-func (g *RuleSet) addSubnet(prefix netip.Prefix, until time.Time) error {
-	if g.permanent[prefix] {
-		until = time.Time{}
-	}
-	return g.ipset.Add(prefix, until)
-}
-
 // covers reports whether the set routes an address, whichever name led to it. A
 // set that waits for recovery may also do so with what is left of it, and its
 // rules decide about the addresses that it lacks.
@@ -326,7 +318,7 @@ func (g *RuleSet) sync(keepOld, restoring bool) error {
 		next.extendAll(old)
 	}
 	if exact || keepOld && old.include(wanted) {
-		g.published(next, extra, exact)
+		g.published(extra, exact)
 		return nil
 	}
 	former, intact, err := g.ipset.Replace(next, g.edited && !restoring)
@@ -334,12 +326,12 @@ func (g *RuleSet) sync(keepOld, restoring bool) error {
 		g.former = append(g.former, formerContent{former, !keepOld})
 	}
 	if err == nil {
-		g.published(next, extra, !keepOld || next.equal(wanted))
+		g.published(extra, !keepOld || next.equal(wanted))
 		return nil
 	}
 	if intact && unread == nil && old.include(wanted) && wanted.include(old) {
 		log.Warn().Err(err).Str("id", g.IDValue().String()).Msg("the ipset keeps entries that are not needed")
-		g.published(next, false, false)
+		g.published(false, false)
 		return nil
 	}
 	if !intact {
@@ -394,7 +386,7 @@ func (g *RuleSet) recallExact() bool {
 		return false
 	}
 	g.former = slices.Delete(g.former, 0, 1)
-	g.published(wanted, false, wanted.equal(had))
+	g.published(false, wanted.equal(had))
 	return true
 }
 
@@ -439,27 +431,21 @@ func (g *RuleSet) completeFormer(former formerContent, had, wanted addresses) er
 // addMissing completes a set that cannot be replaced now. The next replacement
 // removes the other addresses.
 func (g *RuleSet) addMissing() error {
-	next := g.entries(g.model.Load())
+	wanted := g.entries(g.model.Load())
 	if g.lacking = true; !g.filled(g.Model()) {
 		g.content = nil // A failure may leave some of the additions.
 	}
-	for prefix, until := range next {
-		if err := g.addSubnet(prefix, until); err != nil {
+	for prefix, until := range wanted {
+		if err := g.ipset.Add(prefix, until); err != nil {
 			return err
 		}
 	}
-	g.published(next, true, false)
+	g.published(true, false)
 	return nil
 }
 
-func (g *RuleSet) published(next addresses, extra, exact bool) {
+func (g *RuleSet) published(extra, exact bool) {
 	g.content, g.lacking, g.extra, g.exact = g.Model(), false, extra, exact
-	g.permanent = make(map[netip.Prefix]bool)
-	for prefix, until := range next {
-		if until.IsZero() && prefix.IsSingleIP() {
-			g.permanent[prefix] = true
-		}
-	}
 }
 
 func subnetPrefixes(rule string, ipv6 bool) []netip.Prefix {

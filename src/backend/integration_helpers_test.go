@@ -14,7 +14,7 @@ func (g *RuleSet) AddSubnet(prefix netip.Prefix, until time.Time) error {
 	if !g.Enabled() || !g.ConfiguredEnabled() {
 		return nil
 	}
-	return g.addSubnet(prefix, until)
+	return g.ipset.Add(prefix, until)
 }
 
 func (g *RuleSet) DelSubnet(prefix netip.Prefix) error {

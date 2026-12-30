@@ -1429,7 +1429,7 @@ func TestRealRuleSetSyncListsWaitForEachOther(t *testing.T) {
 				g = a.subscriptionRuleSets[0]
 			}
 			g.forget()
-			if err := g.addSubnet(netip.MustParsePrefix(addr+"/32"), time.Time{}); err != nil {
+			if err := g.ipset.Add(netip.MustParsePrefix(addr+"/32"), time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 			_ = g.suspend(injected, time.Now())

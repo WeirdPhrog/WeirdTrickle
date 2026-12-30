@@ -213,8 +213,8 @@ func TestWantedAddressesOfWaitingSet(t *testing.T) {
 	check("198.51.100.1", false)
 	g.learn([]string{"site.example"}, learned, inAnHour)
 	check("198.51.100.1", true)
-	if entries, until := g.wanted(g.restoreState.Load()).find(learned); len(entries) != 1 || entries[0].Bits() != 32 || !until.Equal(inAnHour) {
-		t.Errorf("the set wants %v until %s", entries, until)
+	if until, found := g.wanted(g.restoreState.Load()).find(learned); !found || !until.Equal(inAnHour) {
+		t.Errorf("the set wants the address until %s", until)
 	}
 	check("198.51.100.2", false)
 	g.storeModel(group(domain))

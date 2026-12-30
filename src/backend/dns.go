@@ -461,11 +461,12 @@ func (g *RuleSet) learn(names []string, addr netip.Addr, until time.Time) {
 // take it for complete. Caller holds g.locker.
 func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, until time.Time) {
 	prefix := netip.PrefixFrom(addr, addr.BitLen())
-	g.wanted(state).add(prefix, until)
+	wanted := g.wanted(state)
+	wanted.add(prefix, until)
 	if g.ipset == nil {
 		return
 	}
-	if found, err := g.ipset.Contains(addr); !found || err != nil || g.addSubnet(prefix, until) != nil {
+	if found, err := g.ipset.Contains(addr); !found || err != nil || g.ipset.Add(prefix, wanted.until[prefix]) != nil {
 		g.lacking = true
 	}
 }
@@ -480,10 +481,8 @@ func (g *RuleSet) lacks(addr netip.Addr) bool {
 	if state == nil || !g.ConfiguredEnabled() {
 		return false
 	}
-	entries, until := g.wanted(state).find(addr)
-	return len(entries) != 0 && (!g.linked() || g.app.routingOrderPending.Load() || !slices.ContainsFunc(entries, func(p netip.Prefix) bool {
-		return g.ipset.Keeps(p, until)
-	}))
+	until, wanted := g.wanted(state).find(addr)
+	return wanted && (!g.linked() || g.app.routingOrderPending.Load() || !g.ipset.Keeps(addr, until))
 }
 
 // Match and add under one lock: a concurrent group edit must not add a DNS
@@ -515,7 +514,7 @@ func (g *RuleSet) addDNSAddress(names []string, addr netip.Addr, until time.Time
 				return true, err
 			}
 		}
-		err = g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), until)
+		err = g.ipset.Add(netip.PrefixFrom(addr, addr.BitLen()), until)
 	}
 	if err != nil {
 		g.lacking = true

@@ -261,4 +261,26 @@ func TestRealRoutingKnownDeadlines(t *testing.T) {
 		add(soon, soon)
 	}
 	add(time.Time{}, time.Time{})
+
+	// Nothing limits an entry without a deadline, whichever content it is in.
+	add(soon, time.Time{})
+	former, _, err := set.Replace(map[netip.Prefix]time.Time{prefix: soon}, true)
+	check(err)
+	add(soon, soon)
+	check(set.Recall(former))
+	add(late, time.Time{})
+	if !set.Keeps(prefix.Addr(), time.Time{}) {
+		t.Fatal("the set does not know that it keeps the address")
+	}
+	check(set.Flush())
+	add(soon, soon)
+
+	// A subnet may keep an address longer than its own entry does.
+	if set.Keeps(prefix.Addr(), late) || !set.Keeps(prefix.Addr(), soon) {
+		t.Fatal("the set does not know until when it keeps the address")
+	}
+	check(set.Add(netip.MustParsePrefix("192.0.2.0/25"), time.Time{}))
+	if !set.Keeps(prefix.Addr(), late) || !set.Keeps(prefix.Addr(), time.Time{}) || set.Keeps(netip.MustParseAddr("192.0.2.128"), soon) {
+		t.Fatal("the set does not know what its subnet keeps")
+	}
 }
