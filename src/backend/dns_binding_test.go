@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -195,44 +196,70 @@ func parseRecords(t *testing.T, texts ...string) (records []dns.RR) {
 	return records
 }
 
-// Some clients do not ask again over TCP. The addresses of a truncated answer belong
-// to all names that lead to them according to the answer and to what is known, but the
-// answer adds no link and removes none.
+// Some clients do not ask again over TCP. A truncated answer is therefore routed like
+// a full one, together with what is known from other answers, but the names keep the
+// links that they had before.
 func TestTruncatedAnswerIsRoutedWithoutItsLinks(t *testing.T) {
-	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-	learn := func(truncated bool, texts ...string) (names []string) {
-		t.Helper()
-		record := a.recordAnswer
-		if truncated {
-			record = a.recordTruncated
-		}
-		routes, err := record(parseRecords(t, texts...), time.Hour)
-		if err != nil || len(routes) == 0 {
-			t.Fatalf("routes %v, error %v", routes, err)
-		}
-		for _, route := range routes {
-			names = append(names, route.names...)
-		}
-		slices.Sort(names)
-		return slices.Compact(names)
+	type answer struct {
+		truncated bool
+		records   []string
 	}
-	check := func(got []string, want ...string) {
-		t.Helper()
-		if !slices.Equal(got, want) {
-			t.Fatalf("the address belongs to %v, not to %v", got, want)
+	const former, address = "www.example. 60 IN CNAME former.example.", "cdn.example. 300 IN A 192.0.2.1"
+	for _, link := range []string{"www.example. 60 IN CNAME CDN.example.", "www.example. 60 IN HTTPS 1 CDN.example.", "www.example. 60 IN SVCB 1 CDN.example."} {
+		for name, test := range map[string]struct {
+			answers []answer
+			linked  bool // the next address of the target also belongs to the name
+		}{
+			"address, link":                     {[]answer{{false, []string{address}}, {false, []string{link}}}, true},
+			"address, truncated link":           {[]answer{{false, []string{address}}, {true, []string{link}}}, false},
+			"truncated address, link":           {[]answer{{true, []string{address}}, {false, []string{link}}}, true},
+			"truncated address, truncated link": {[]answer{{true, []string{address}}, {true, []string{link}}}, false},
+			"link, truncated address":           {[]answer{{false, []string{link}}, {true, []string{address}}}, true},
+			"truncated link and address":        {[]answer{{true, []string{address, link}}}, false},
+			"link, the same truncated with another TTL": {[]answer{{false, []string{link}},
+				{true, []string{address, strings.Replace(link, " 60 ", " 600 ", 1)}}}, true},
+			"address, truncated chain": {[]answer{{false, []string{address}}, {true, []string{
+				strings.Replace(link, "CDN", "middle", 1), "middle.example. 60 IN CNAME cdn.example."}}}, false},
+			"known alias, address, truncated link": {[]answer{{false, []string{"alias.example. 60 IN CNAME www.example."}},
+				{false, []string{address}}, {true, []string{link}}}, false},
+		} {
+			for _, first := range []answer{{}, {records: []string{former}}} {
+				a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+				var routes []dnsRoute
+				for _, answer := range append([]answer{first}, test.answers...) {
+					record, before := a.recordAnswer, a.recordsCache.Links("www.example")
+					if answer.truncated {
+						record = a.recordTruncated
+					}
+					var err error
+					if routes, err = record(parseRecords(t, answer.records...), time.Hour); err != nil {
+						t.Fatal(err)
+					}
+					if answer.truncated && !reflect.DeepEqual(before, a.recordsCache.Links("www.example")) {
+						t.Errorf("%s, %s: the truncated answer changed the links", link, name)
+					}
+				}
+				until := a.recordsCache.GetAddresses("cdn.example")[0].Deadline
+				owners := []string{"www.example"}
+				if strings.HasPrefix(name, "known alias") {
+					owners = append(owners, "alias.example")
+				}
+				for _, owner := range owners {
+					if !slices.ContainsFunc(routes, func(route dnsRoute) bool {
+						return slices.Contains(route.names, owner) && route.ip.Equal(net.IPv4(192, 0, 2, 1)) && route.until.Equal(until)
+					}) {
+						t.Errorf("%s, %s: no route for %s in %v", link, name, owner, routes)
+					}
+					if known := a.recordsCache.GetAddresses(owner); len(known) != 1 || !known[0].Address.Equal(net.IPv4(192, 0, 2, 1)) || !known[0].Deadline.Equal(until) {
+						t.Errorf("%s, %s: %s loses the address when its group is rebuilt: %v", link, name, owner, known)
+					}
+				}
+				if linked := slices.Contains(a.recordsCache.GetAliases("cdn.example"), "www.example"); linked != test.linked {
+					t.Errorf("%s, %s: the next address of the target belongs to the name: %v", link, name, linked)
+				}
+			}
 		}
 	}
-	learn(false, "alias.example. 60 IN CNAME www.example.", "www.example. 60 IN CNAME cdn.example.", "cdn.example. 60 IN A 192.0.2.1")
-	check(learn(true, "WWW.example. 60 IN CNAME new.example.", "new.example. 60 IN A 192.0.2.2"), "alias.example", "new.example", "www.example")
-	for _, name := range []string{"alias.example", "new.example", "www.example"} {
-		if !slices.ContainsFunc(a.recordsCache.GetAddresses(name), func(known *recordsCache.Address) bool {
-			return known.Address.Equal(net.IPv4(192, 0, 2, 2)) && time.Until(known.Deadline) > time.Hour
-		}) {
-			t.Fatalf("%s loses the address when its group is rebuilt", name)
-		}
-	}
-	check(learn(false, "new.example. 60 IN A 192.0.2.3"), "new.example")
-	check(learn(false, "cdn.example. 60 IN A 192.0.2.4"), "alias.example", "cdn.example", "www.example")
 }
 
 func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {

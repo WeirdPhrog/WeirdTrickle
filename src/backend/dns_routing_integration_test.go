@@ -109,11 +109,23 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		t.Fatalf("the client did not get the truncated answer: %v", response)
 	}
 	answer("cut.example. 120 IN A 192.0.2.25")
+	// Its other half may come in a full answer, before or after it.
+	for i, link := range []string{"CNAME", "HTTPS 1", "SVCB 1"} {
+		for n, order := range [][2]bool{{false, true}, {true, false}, {true, true}} {
+			target := fmt.Sprintf("half%d-%d.example.", i, n)
+			for part, text := range []string{fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 30+3*i+n), "www.example. 1 IN " + link + " " + target} {
+				reply := dns.Msg{MsgHdr: dns.MsgHdr{Response: true, Truncated: order[part]}, Question: query.Question, Answer: parseRecords(t, text)}
+				_, err := a.dnsResponseHook(nil, *query, reply, "udp")
+				check(err)
+			}
+		}
+	}
 	assertIssued := func() {
 		t.Helper()
 		current, err := g.ListSubnets()
 		check(err)
-		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32", "192.0.2.24/32"} {
+		for _, host := range []string{"192.0.2.20/32", "192.0.2.21/32", "192.0.2.22/32", "192.0.2.24/32",
+			"192.0.2.30/32", "192.0.2.31/32", "192.0.2.32/32", "192.0.2.33/32", "192.0.2.34/32", "192.0.2.35/32", "192.0.2.36/32", "192.0.2.37/32", "192.0.2.38/32"} {
 			if current[netip.MustParsePrefix(host)].IsZero() {
 				t.Fatalf("missing issued address %s in %v", host, current)
 			}

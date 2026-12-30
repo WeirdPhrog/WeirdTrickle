@@ -3,6 +3,7 @@ package recordsCache
 import (
 	"bytes"
 	"context"
+	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -85,16 +86,6 @@ func (r *Records) IssueTargets(name string) ([]string, []*Address) {
 	return names, addresses
 }
 
-// Issue remembers an address for names that lead to it according to an answer whose
-// links must not be learned.
-func (r *Records) Issue(names []string, addr net.IP, deadline time.Time) {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-	for _, name := range names {
-		remember(r.issued, strings.ToLower(name), addr, deadline)
-	}
-}
-
 func (r *Records) removeReverseAlias(alias, domainName string) {
 	domains := r.reverseAliases[alias]
 	for i, d := range domains {
@@ -117,15 +108,39 @@ func (r *Records) DetachAlias(name string) {
 	r.detachAliasLocked(strings.ToLower(name))
 }
 
-// RemoveLinks removes the CNAME and all HTTPS/SVCB targets of a name that does not
-// exist any more. Like DetachAlias, it leaves the addresses that clients have got.
-func (r *Records) RemoveLinks(name string) {
+// Links are the CNAME and the HTTPS/SVCB targets of a name.
+type Links struct {
+	alias    Alias
+	bindings map[string]time.Time
+}
+
+func (r *Records) Links(name string) Links {
+	name = strings.ToLower(name)
+	r.locker.RLock()
+	defer r.locker.RUnlock()
+	links := Links{bindings: maps.Clone(r.bindings[name])}
+	if alias := r.aliases[name]; alias != nil {
+		links.alias = *alias
+	}
+	return links
+}
+
+// SetLinks replaces all links of a name. Like DetachAlias, it leaves the addresses
+// that clients have got.
+func (r *Records) SetLinks(name string, links Links) {
 	name = strings.ToLower(name)
 	r.locker.Lock()
 	defer r.locker.Unlock()
 	r.detachAliasLocked(name)
+	if links.alias.Alias != "" {
+		r.aliases[name] = &links.alias
+		r.reverseAliases[links.alias.Alias] = append(r.reverseAliases[links.alias.Alias], name)
+	}
 	for target := range r.bindings[name] {
 		r.removeBindingLocked(name, target)
+	}
+	for target, deadline := range links.bindings {
+		r.addBindingLocked(name, target, deadline)
 	}
 }
 
@@ -206,10 +221,13 @@ func (r *Records) AddBinding(owner, target string, ttl uint32) {
 	}
 	r.locker.Lock()
 	defer r.locker.Unlock()
+	r.addBindingLocked(owner, target, time.Now().Add(time.Duration(ttl)*time.Second))
+}
+
+func (r *Records) addBindingLocked(owner, target string, deadline time.Time) {
 	if r.bindings[owner] == nil {
 		r.bindings[owner] = make(map[string]time.Time)
 	}
-	deadline := time.Now().Add(time.Duration(ttl) * time.Second)
 	if deadline.After(r.bindings[owner][target]) {
 		r.bindings[owner][target] = deadline
 		if r.reverseBindings[target] == nil {

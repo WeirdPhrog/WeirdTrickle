@@ -235,7 +235,7 @@ func (a *App) forgetLinks(msg dns.Msg) {
 		}
 		for _, name := range names {
 			if !linked[strings.ToLower(name)] {
-				a.recordsCache.RemoveLinks(name)
+				a.recordsCache.SetLinks(name, recordsCache.Links{})
 			}
 		}
 	}
@@ -356,41 +356,43 @@ type dnsRoute struct {
 func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
 	a.dnsAnswerMu.Lock()
 	defer a.dnsAnswerMu.Unlock()
-	return learnAnswer(a.recordsCache, records, additional)
+	return a.recordAnswerLocked(records, additional)
 }
 
 // recordTruncated does the same for an answer that a client should ignore and ask
-// for again over TCP (RFC 2181). Some use it nevertheless, so its addresses need
-// routes too, but it must not change the known links of any name.
+// for again over TCP (RFC 2181). Some use its addresses nevertheless, so they get
+// the same routes, but the names keep the links that they had before. Nothing reads
+// the links without the lock.
 func (a *App) recordTruncated(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
-	routes, err := learnAnswer(recordsCache.New(), records, additional)
 	a.dnsAnswerMu.Lock()
 	defer a.dnsAnswerMu.Unlock()
-	for i, route := range routes {
-		var names []string
-		for _, name := range route.names {
-			names = append(names, a.recordsCache.GetAliases(name)...)
-		}
-		a.recordsCache.Issue(names, route.ip, route.until)
-		routes[i].names = names
+	former := make(map[string]recordsCache.Links)
+	for _, rr := range records {
+		name := trimFQDN(rr.Header().Name)
+		former[name] = a.recordsCache.Links(name)
 	}
-	return routes, err
+	defer func() {
+		for name, links := range former {
+			a.recordsCache.SetLinks(name, links)
+		}
+	}()
+	return a.recordAnswerLocked(records, additional)
 }
 
-func learnAnswer(cache *recordsCache.Records, records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
+func (a *App) recordAnswerLocked(records []dns.RR, additional time.Duration) ([]dnsRoute, error) {
 	// Learn the whole alias graph before any addresses, regardless of RR order.
 	for _, rr := range records {
 		switch v := rr.(type) {
 		case *dns.A, *dns.AAAA:
 			// A former target may appear before the owner's direct answer.
 			if len(records) > 1 {
-				cache.DetachAlias(trimFQDN(rr.Header().Name))
+				a.recordsCache.DetachAlias(trimFQDN(rr.Header().Name))
 			}
 		case *dns.CNAME:
-			cache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, additional))
+			a.recordsCache.AddAlias(trimFQDN(v.Hdr.Name), trimFQDN(v.Target), routingTTL(v.Hdr.Ttl, additional))
 		default:
 			if binding := serviceBinding(rr); binding != nil {
-				cache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, additional))
+				a.recordsCache.AddBinding(trimFQDN(binding.Hdr.Name), trimFQDN(binding.Target), routingTTL(binding.Hdr.Ttl, additional))
 			}
 		}
 	}
@@ -407,19 +409,19 @@ func learnAnswer(cache *recordsCache.Records, records []dns.RR, additional time.
 		// share them would have to wait for each other.
 		if ip.IsUnspecified() || ip.IsLoopback() {
 			if !hint {
-				cache.DetachAlias(name) // The same as AddAddress does.
+				a.recordsCache.DetachAlias(name) // The same as AddAddress does.
 			}
 			return
 		}
-		record := cache.AddAddress
+		record := a.recordsCache.AddAddress
 		if hint {
-			record = cache.AddHint
+			record = a.recordsCache.AddHint
 		}
 		until := record(name, ip, routingTTL(header.Ttl, additional))
-		routes = append(routes, dnsRoute{cache.GetAliases(name), ip, until})
+		routes = append(routes, dnsRoute{a.recordsCache.GetAliases(name), ip, until})
 	}
 	addTargets := func(name string) {
-		names, addresses := cache.IssueTargets(name)
+		names, addresses := a.recordsCache.IssueTargets(name)
 		for _, address := range addresses {
 			routes = append(routes, dnsRoute{names, address.Address, address.Deadline})
 		}

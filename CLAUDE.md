@@ -85,7 +85,7 @@ Key sub-packages:
 
 1. iptables `nat PREROUTING` redirects port 53 → 3553 (configurable, can be disabled)
 2. `dnsMITMProxy` forwards queries to upstream (default `127.0.0.1:53`) and intercepts responses
-3. `dnsResponseHook` first removes links that the answer denies (`forgetLinks`): direct AAAA before it is filtered, NXDOMAIN and an empty answer for A. A failed or truncated answer never changes links, but clients without TCP use the addresses of a truncated one, so they are routed (`recordTruncated`). Then it calls `handleMessage`, which processes A/AAAA/CNAME and HTTPS/SVCB bindings and address hints
+3. `dnsResponseHook` first removes links that the answer denies (`forgetLinks`): direct AAAA before it is filtered, NXDOMAIN and an empty answer for A. A failed or truncated answer never changes links, but clients without TCP use the addresses of a truncated one. `recordTruncated` therefore learns it like a full one, also for later answers that complete it, and then puts the former links back. Then it calls `handleMessage`, which processes A/AAAA/CNAME and HTTPS/SVCB bindings and address hints
 4. Matching IPs are added to the group's ipset with TTL = DNS TTL + `AdditionalTTL` (default 3600s), counted from the arrival of the answer. An edit may delay it, so `limitTTLs` lowers the TTL for the client if the route would end earlier, and an expired answer becomes SERVFAIL. Never record an answer a second time: a newer one may have replaced its CNAME
 5. iptables routes packets from the ipset through the group's configured interface
 
