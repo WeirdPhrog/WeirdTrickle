@@ -424,12 +424,7 @@ func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
 		matched, err := group.addDNSAddress(route.names, addr, route.until, rejected != nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
-			if matched {
-				if !a.suspendBlackhole(group, addr, err, exclusive) {
-					return errExclusive
-				}
-				rejected = a.checkRouting(addr)
-			}
+			rejected = a.checkRouting(addr) // A blackhole may have started to wait.
 		} else if matched && zerolog.GlobalLevel() <= zerolog.DebugLevel {
 			log.Debug().Str("address", addr.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
@@ -439,8 +434,8 @@ func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
 		rejected = a.checkRouting(addr)
 	}
 	if rejected != nil {
-		// A blackhole may lack the address since a moment ago: another answer did
-		// not find the address in the sets above.
+		// A blackhole may lack the address since a moment ago. If another answer has
+		// brought it, that did not find it in the sets above.
 		for _, group := range groups {
 			if group.lacks(addr) && !a.holdBehindAddress(group, addr, exclusive) {
 				return errExclusive
@@ -504,7 +499,8 @@ func (g *RuleSet) routes(addr netip.Addr) bool {
 // Match and add under one lock: a concurrent group edit must not add a DNS
 // address using a previous model's rules after the new model was published.
 // If DNS rejects the address because another set lacks it, a VPN set does not get
-// it, but keeps it as long as after any other answer.
+// it, but keeps it as long as after any other answer. A blackhole that cannot get
+// the address waits for recovery at once: no other set may route it until then.
 func (g *RuleSet) addDNSAddress(names []string, addr netip.Addr, until time.Time, rejected bool) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
@@ -531,6 +527,13 @@ func (g *RuleSet) addDNSAddress(names []string, addr netip.Addr, until time.Time
 		}
 		err = g.addSubnet(netip.PrefixFrom(addr, addr.BitLen()), until)
 	}
-	g.lacking = g.lacking || err != nil
+	if err != nil {
+		g.lacking = true
+		if g.RouteInterface() == netfilterTools.Blackhole {
+			// From now on no answer may return the address, whatever its name is.
+			g.recordRestoreFailure(err, time.Now())
+			g.wanted(g.restoreState.Load()).add(netip.PrefixFrom(addr, addr.BitLen()), until)
+		}
+	}
 	return true, err
 }

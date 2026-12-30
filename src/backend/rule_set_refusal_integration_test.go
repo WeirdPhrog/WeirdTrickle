@@ -317,7 +317,8 @@ func TestRealRuleSetSyncBlackholeLearnsAddress(t *testing.T) {
 
 // The kernel may refuse an address to a blackhole that is healthy otherwise. Until
 // it has the address, no VPN set may route it, whether that set had it before, gets
-// it from the same answer or from another one at the same time.
+// it from the same answer or from another one at the same time. Answers for other
+// names must not return it from the first refusal on.
 func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 	addVPNs(t)
 	const addr, site, other = "198.51.100.1", "blocked.example", "other.example"
@@ -355,8 +356,13 @@ func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 				set.lose(t)
 			}
 			t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+			refused, unrelated := false, []string{"unrelated.example"}
 			netfilterTools.FakeIPSetErrors(func(name string, added net.IP) error {
+				if refused && !a.concernsRouting([]dnsRoute{{names: unrelated, ip: ip}}) {
+					t.Error("DNS returns the address for another name after the refusal")
+				}
 				if added != nil && strings.Contains(name, "_"+set.RuntimeKey()+"_") {
+					refused = true
 					return errors.New("injected refusal")
 				}
 				if test.meanwhile && added.Equal(ip) {
@@ -373,7 +379,7 @@ func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 			if status := a.RoutingStatus(); len(status) != test.waiting {
 				t.Fatalf("%d sets wait, want %d: %+v", len(status), test.waiting, status)
 			}
-			if a.routeDNSAddress([]string{"unrelated.example"}, ip, time.Now().Add(1000*time.Second)) == nil {
+			if a.routeDNSAddress(unrelated, ip, time.Now().Add(1000*time.Second)) == nil {
 				t.Fatal("DNS returned the address for another name")
 			}
 			netfilterTools.FakeIPSetErrors(nil)
@@ -989,8 +995,29 @@ func TestRealRuleSetSyncDelayedAnswer(t *testing.T) {
 	}
 }
 
-// An answer that a client gets while an edit runs has its former route or the new
-// one. Another answer delays it, so that the edit begins when it knows the rules.
+// eventually waits for other goroutines, but not forever.
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout: %s", what)
+		}
+	}
+}
+
+func closed(ch <-chan struct{}) func() bool {
+	return func() bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// An address that a client gets while an edit begins has its former route or the
+// new one. The answer is stopped halfway, so that the edit begins beside it.
 func TestRealRuleSetSyncAnswerBesideEdit(t *testing.T) {
 	addVPNs(t)
 	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
@@ -1006,7 +1033,8 @@ func TestRealRuleSetSyncAnswerBesideEdit(t *testing.T) {
 			for _, subscriptions := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/subscriptions=%t", test.name, failure, subscriptions), func(t *testing.T) {
 					a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
-					// The set of the other answer is asked first.
+					a.publishConfigLocked() // Reading it must not need the lock.
+					// This set is asked first, and the test holds its lock.
 					busy, before := nameGroup(1, "mt-vpn1", "busy.example"), []*models.Group{old}
 					after := test.after
 					if !subscriptions {
@@ -1017,14 +1045,14 @@ func TestRealRuleSetSyncAnswerBesideEdit(t *testing.T) {
 					if err := replaceSets(a, subscriptions, before...); err != nil {
 						t.Fatal(err)
 					}
-					delayed, release := make(chan struct{}), make(chan struct{})
+					a.userRuleSets[0].locker.Lock()
+					releaseAnswer := sync.OnceFunc(a.userRuleSets[0].locker.Unlock)
+					defer releaseAnswer()
 					editing, resume := make(chan struct{}), make(chan struct{})
+					releaseEdit := sync.OnceFunc(func() { close(resume) })
+					defer releaseEdit()
 					var refused atomic.Bool
 					netfilterTools.FakeIPSetErrors(func(set string, added net.IP) error {
-						if added.String() == "203.0.113.1" {
-							close(delayed)
-							<-release
-						}
 						if refused.Load() && failure == "for long" {
 							return errors.New("injected refusal")
 						}
@@ -1039,31 +1067,46 @@ func TestRealRuleSetSyncAnswerBesideEdit(t *testing.T) {
 					})
 					// new.example gives the new set something to add in any case.
 					a.recordsCache.AddAddress("new.example", net.ParseIP("203.0.113.9").To4(), 1000)
-					var wg sync.WaitGroup
-					wg.Go(func() { ask(t, a, "busy.example. 100 IN A 203.0.113.1") })
-					<-delayed
-					var response *dns.Msg
-					answered := make(chan struct{})
-					wg.Go(func() {
-						response = ask(t, a, site+". 100 IN A "+addr)
-						close(answered)
-					})
-					time.Sleep(20 * time.Millisecond)
+					start := func(run func()) func() bool {
+						done := make(chan struct{})
+						go func() {
+							defer close(done)
+							run()
+						}()
+						return closed(done)
+					}
+					var response, unrelated *dns.Msg
 					var err error
-					wg.Go(func() { err = replaceSets(a, subscriptions, after...) })
-					select {
-					case <-editing:
-						t.Error("the edit runs beside an answer")
-					case <-time.After(20 * time.Millisecond):
+					answered := start(func() { response = ask(t, a, site+". 100 IN A "+addr) })
+					eventually(t, "the answer locks out edits", func() bool {
+						if a.stateMu.TryLock() {
+							a.stateMu.Unlock()
+							return false
+						}
+						return true
+					})
+					edited := start(func() { err = replaceSets(a, subscriptions, after...) })
+					eventually(t, "the edit waits for the answer", func() bool {
+						if a.stateMu.TryRLock() {
+							a.stateMu.RUnlock()
+							return false
+						}
+						return true
+					})
+					eventually(t, "an answer without a rule does not wait", start(func() {
+						unrelated = ask(t, a, "unrelated.example. 100 IN A 203.0.113.50")
+					}))
+					if closed(editing)() || unrelated.Rcode != dns.RcodeSuccess {
+						t.Errorf("the edit runs beside an answer: %t, an answer without a rule: %s", closed(editing)(), unrelated)
 					}
-					close(release)
-					<-answered
-					<-editing
-					if route := firewalls[0].route(t, addr); response.Rcode == dns.RcodeSuccess && route == "wan" {
-						t.Errorf("DNS has returned the address, but it goes to %s", route)
+					releaseAnswer()
+					eventually(t, "the client gets the answer", answered)
+					eventually(t, "the edit begins", closed(editing))
+					if route := firewalls[0].route(t, addr); response.Rcode != dns.RcodeSuccess || route == "wan" {
+						t.Errorf("the address goes to %s in the middle of the edit, DNS has returned %s", route, response)
 					}
-					close(resume)
-					wg.Wait()
+					releaseEdit()
+					eventually(t, "the edit ends", edited)
 					want := map[bool]string{true: "mt-vpn2", false: "mt-vpn1"}[failure == ""]
 					if failure == "for long" && len(a.RoutingStatus()) != 0 {
 						want = "nowhere"
@@ -1126,6 +1169,7 @@ func TestRealRuleSetSyncDelayedAnswerKeepsNewerCNAME(t *testing.T) {
 					t.Errorf("no route for %s: %s", host, response)
 				}
 			})
+			eventually(t, "the answer is recorded", func() bool { return len(a.recordsCache.GetAddresses(target+".example")) != 0 })
 			time.Sleep(time.Duration(800-300*i) * time.Millisecond)
 		}
 		g.locker.Unlock()

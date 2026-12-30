@@ -237,22 +237,6 @@ func (a *App) holdBehindAddress(blackhole *RuleSet, addr netip.Addr, exclusive b
 	return true
 }
 
-// suspendBlackhole makes a healthy blackhole wait for recovery because the kernel
-// has refused one of its addresses. Until then no other set may get that address.
-// It reports false if that needs the exclusive lock.
-func (a *App) suspendBlackhole(g *RuleSet, addr netip.Addr, refused error, exclusive bool) bool {
-	if !g.ConfiguredEnabled() || g.RouteInterface() != netfilterTools.Blackhole || g.restoreState.Load() != nil {
-		return true
-	}
-	if !exclusive {
-		return false
-	}
-	g.locker.Lock()
-	g.recordRestoreFailure(refused, time.Now())
-	g.locker.Unlock()
-	return a.holdBehindAddress(g, addr, exclusive)
-}
-
 // servingBehind returns the VPN sets that have an address which a waiting
 // blackhole should have.
 func (a *App) servingBehind(blackhole *RuleSet, addr netip.Addr) []*RuleSet {
