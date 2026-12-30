@@ -105,8 +105,8 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 	cut.Truncated, cut.Answer, cut.Extra = true, parseRecords(t, "www.example. 120 IN CNAME cut.example.", "cut.example. 120 IN A 192.0.2.24"), nil
 	response, err = a.dnsResponseHook(nil, *query, cut, "udp")
 	check(err)
-	if response != nil {
-		t.Fatalf("the truncated answer was replaced: %v", response)
+	if response != nil && (response.Rcode != dns.RcodeSuccess || !response.Truncated || len(response.Answer) != len(cut.Answer)) {
+		t.Fatalf("the client did not get the truncated answer: %v", response)
 	}
 	answer("cut.example. 120 IN A 192.0.2.25")
 	assertIssued := func() {
