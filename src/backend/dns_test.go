@@ -82,3 +82,28 @@ func TestAnswerDoesNotOutliveItsRoutes(t *testing.T) {
 		}
 	}
 }
+
+// Nearly every answer stays as it is, so the check must not cost memory.
+func TestUnchangedAnswerIsNotCopied(t *testing.T) {
+	var msg dns.Msg
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} {
+		rr, err := dns.NewRR("site.example. 60 IN A " + ip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg.Answer = append(msg.Answer, rr)
+	}
+	msg.SetEdns0(1232, false)
+	if allocations := testing.AllocsPerRun(100, func() {
+		if limited, err := limitTTLs(msg, time.Hour, time.Millisecond); limited != nil || err != nil {
+			t.Fatalf("%s, %v", limited, err)
+		}
+	}); allocations != 0 {
+		t.Errorf("%v allocations", allocations)
+	}
+	// Only the section with a shorter TTL is copied.
+	limited, err := limitTTLs(msg, 0, time.Millisecond)
+	if err != nil || limited == nil || &limited.Answer[0] == &msg.Answer[0] || &limited.Extra[0] != &msg.Extra[0] {
+		t.Errorf("%s, %v", limited, err)
+	}
+}

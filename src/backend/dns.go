@@ -47,9 +47,10 @@ func routingTTL(ttl uint32, additional time.Duration) uint32 {
 // exist: they count from the arrival of the answer, but the client starts now, and
 // an edit may have delayed the answer. It returns nil if the answer may stay as it is.
 func limitTTLs(msg dns.Msg, additional, elapsed time.Duration) (*dns.Msg, error) {
-	changed := false
-	for _, section := range []*[]dns.RR{&msg.Answer, &msg.Ns, &msg.Extra} {
-		records := slices.Clone(*section)
+	// Most answers stay as they are, so copy a section only for its first change.
+	sections, changed := [...][]dns.RR{msg.Answer, msg.Ns, msg.Extra}, false
+	for n, records := range sections {
+		copied := false
 		for i, rr := range records {
 			if rr == nil || rr.Header().Rrtype == dns.TypeOPT {
 				continue // The TTL of OPT holds flags.
@@ -62,18 +63,25 @@ func limitTTLs(msg dns.Msg, additional, elapsed time.Duration) (*dns.Msg, error)
 					return nil, fmt.Errorf("the answer for %s has expired while it waited for routing", trimFQDN(rr.Header().Name))
 				}
 			}
-			if limit := uint32(max(left, 0) / time.Second); limit < ttl {
-				records[i] = dns.Copy(rr)
-				records[i].Header().Ttl = limit
-				changed = true
+			limit := uint32(max(left, 0) / time.Second)
+			if limit >= ttl {
+				continue
 			}
+			if !copied {
+				sections[n] = slices.Clone(records)
+				copied, changed = true, true
+			}
+			rr = dns.Copy(rr)
+			rr.Header().Ttl = limit
+			sections[n][i] = rr
 		}
-		*section = records
 	}
 	if !changed {
 		return nil, nil
 	}
-	return &msg, nil
+	limited := msg
+	limited.Answer, limited.Ns, limited.Extra = sections[0], sections[1], sections[2]
+	return &limited, nil
 }
 
 func formatID(id uint16) string {
