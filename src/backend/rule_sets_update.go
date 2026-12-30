@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"time"
@@ -135,20 +134,14 @@ func tierKeys(sets []*RuleSet) []string {
 // edit: a set with this address waits for recovery, or the address belongs to
 // several sets of a tier, whose last one decides, and their order in the kernel
 // is uncertain. Names do not matter, because subnets apply to every address.
-func (a *App) checkRouting(ip net.IP) error {
+// Caller holds stateMu.
+func (a *App) checkRouting(addr netip.Addr) error {
 	ordered := !a.routingOrderPending.Load()
 	if ordered && !a.routingRestoresPending.Load() {
 		return nil
 	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return fmt.Errorf("invalid address %s", ip)
-	}
-	a.stateMu.RLock()
-	sets := append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...)
-	a.stateMu.RUnlock()
 	groups, subscriptions := 0, 0
-	for _, g := range sets {
+	for _, g := range append(a.ruleSetSnapshotLocked(), a.droppedRuleSets...) {
 		pending := g.restoreState.Load() != nil
 		if ordered && !pending {
 			continue // Healthy sets are read only to compare their order.
@@ -282,11 +275,6 @@ func (a *App) applyChanges(changes []ruleSetChange, order []*RuleSet, subscripti
 // Those that cannot be restored now are suspended and retried later.
 func (a *App) restore(changes []ruleSetChange, order []*RuleSet, subscription, reordered bool, now time.Time, backoff bool) error {
 	a.routingOrderPending.Store(true) // until the order is committed
-	for _, c := range changes {
-		c.set.locker.Lock()
-		c.set.suspendAfter(errors.New("routing is being restored"))
-		c.set.locker.Unlock()
-	}
 	failed, uncommitted := a.applyChanges(changes, order, subscription, reordered, true)
 	var errs []error
 	for _, c := range changes {

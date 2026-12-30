@@ -373,16 +373,12 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 					calls, from, count, partial = 0, start, length, i/3%2 == 1
 					ask = func() {
 						t.Helper()
-						for _, g := range a.userRuleSets {
-							if !g.locker.TryLock() {
-								continue // An answer would have to wait.
-							}
-							g.locker.Unlock()
-							matched, err := g.addDNSAddress([]string{g.Model().Rules[0].Rule}, netip.MustParseAddr("203.0.113.9"), time.Now().Add(time.Minute), false)
-							for _, f := range firewalls {
-								if matched && err == nil && !f.links(g) {
-									t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s passed without its rules", start, length, partial, calls+1, g.IDValue())
-								}
+						if a.stateMu.TryRLock() {
+							t.Fatalf("commits %d+%d failed (partial=%t): commit %d does not exclude DNS answers", start, length, partial, calls+1)
+						}
+						for _, g := range slices.Concat(before, edit.after) {
+							if g.Enable && !a.concernsRouting([]dnsRoute{{names: []string{g.Rules[0].Rule}}}) {
+								t.Fatalf("commits %d+%d failed (partial=%t): during commit %d a DNS answer for group %s does not wait", start, length, partial, calls+1, g.ID)
 							}
 						}
 					}
@@ -1152,6 +1148,10 @@ func (g *RuleSet) lose(t *testing.T, kept ...addresses) {
 }
 
 // nameGroup has a domain rule for each name.
+func (a *App) routeDNSAddress(names []string, ip net.IP, until time.Time) error {
+	return a.routeAnswer([]dnsRoute{{names, ip, until}})
+}
+
 func nameGroup(id byte, iface string, names ...string) *models.Group {
 	g := &models.Group{ID: intID.ID{id}, Interface: iface, Enable: true}
 	for i, name := range names {

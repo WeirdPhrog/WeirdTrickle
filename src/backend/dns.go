@@ -271,15 +271,13 @@ func (a *App) handleMessage(msg dns.Msg, clientAddr net.Addr, network string) (*
 	}
 	received, additional := time.Now(), a.Config().Netfilter.IPSet.AdditionalTTL
 	routes, err := a.recordAnswer(append(append([]dns.RR(nil), msg.Answer...), msg.Extra...), additional)
-	errs := []error{err}
 	for _, route := range routes {
 		if event := log.Debug(); event.Enabled() {
 			event.Str("id", idStr).Str("name", route.names[0]).Str("address", route.ip.String()).
 				Str("clientAddr", client).Str("network", network).Msg("processing DNS address")
 		}
-		errs = append(errs, a.routeDNSAddress(route.names, route.ip, route.until))
 	}
-	if err := errors.Join(errs...); err != nil {
+	if err := errors.Join(err, a.routeAnswer(routes)); err != nil {
 		return nil, err
 	}
 	// Do not record the answer again instead: a newer one may have replaced its
@@ -370,38 +368,82 @@ func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRou
 	return routes, errors.Join(errs...)
 }
 
-func (a *App) routeDNSAddress(names []string, ip net.IP, until time.Time) error {
-	addr, _ := netip.AddrFromSlice(ip)
-	groups := a.dnsRuleSetSnapshot(names)
+// errExclusive tells that an answer needs the exclusive lock, because other sets
+// have to be held before the client gets it.
+var errExclusive = errors.New("exclusive lock needed")
+
+// routeAnswer installs the routes of an answer. No edit may run meanwhile: the
+// former set of an address could already have given it up before the next one has
+// it. Only answers that no old or new rule concerns do not wait for an edit.
+func (a *App) routeAnswer(routes []dnsRoute) error {
+	if len(routes) == 0 {
+		return nil
+	}
+	if !a.stateMu.TryRLock() {
+		if !a.concernsRouting(routes) {
+			return nil
+		}
+		a.stateMu.RLock()
+	}
+	err := a.routeAnswerLocked(routes, false)
+	a.stateMu.RUnlock()
+	if errors.Is(err, errExclusive) {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return a.routeAnswerLocked(routes, true) // Everything again: an edit may have run.
+	}
+	return err
+}
+
+func (a *App) routeAnswerLocked(routes []dnsRoute, exclusive bool) error {
+	var errs []error
+	for _, route := range routes {
+		err := a.routeAddress(route, exclusive)
+		if errors.Is(err, errExclusive) {
+			return err
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
+	addr, ok := netip.AddrFromSlice(route.ip)
+	if !ok {
+		return fmt.Errorf("invalid address %s", route.ip)
+	}
+	groups := a.ruleSetSnapshotLocked()
 	for _, group := range groups {
-		if group.learn(names, addr, until) {
-			a.holdBehindAddress(group, addr)
+		if group.learn(route.names, addr, route.until) && !a.holdBehindAddress(group, addr, exclusive) {
+			return errExclusive
 		}
 	}
-	rejected := a.checkRouting(ip)
+	rejected := a.checkRouting(addr)
 	var errs []error
 	for _, group := range groups {
-		matched, err := group.addDNSAddress(names, addr, until, rejected != nil)
+		matched, err := group.addDNSAddress(route.names, addr, route.until, rejected != nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("group %s: %w", group.IDValue(), err))
 			if matched {
-				a.suspendBlackhole(group, addr, err)
-				rejected = a.checkRouting(ip)
+				if !a.suspendBlackhole(group, addr, err, exclusive) {
+					return errExclusive
+				}
+				rejected = a.checkRouting(addr)
 			}
 		} else if matched && zerolog.GlobalLevel() <= zerolog.DebugLevel {
-			log.Debug().Str("address", ip.String()).Str("group", group.DisplayName()).
+			log.Debug().Str("address", addr.String()).Str("group", group.DisplayName()).
 				Str("groupId", group.IDValue().String()).Msg("added to routing")
 		}
 	}
 	if rejected == nil {
-		rejected = a.checkRouting(ip)
+		rejected = a.checkRouting(addr)
 	}
 	if rejected != nil {
-		// A blackhole may lack the address since a moment ago: its edit has failed,
-		// or another answer did not find the address in the sets above.
+		// A blackhole may lack the address since a moment ago: another answer did
+		// not find the address in the sets above.
 		for _, group := range groups {
-			if group.lacks(addr) {
-				a.holdBehindAddress(group, addr)
+			if group.lacks(addr) && !a.holdBehindAddress(group, addr, exclusive) {
+				return errExclusive
 			}
 		}
 	}
@@ -466,7 +508,6 @@ func (g *RuleSet) routes(addr netip.Addr) bool {
 func (g *RuleSet) addDNSAddress(names []string, addr netip.Addr, until time.Time, rejected bool) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	g.answered = g.edited
 	// A set that could not be restored may be stopped, but still owns its domains.
 	if !g.ConfiguredEnabled() || !g.Enabled() && g.restoreState.Load() == nil {
 		return false, nil

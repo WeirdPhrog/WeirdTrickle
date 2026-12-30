@@ -1,13 +1,15 @@
 package magitrickle
 
 import (
+	"slices"
+
 	"magitrickle/models"
 	"magitrickle/rulesets"
 )
 
 // A conservative, immutable filter lets unrelated DNS answers bypass stateMu
-// while a large routing update is in progress. Matching answers still use the
-// locked live state, so they cannot escape before their routes are installed.
+// while a large routing update is in progress. Matching answers wait for its end,
+// so they cannot escape before their routes are installed.
 type dnsRuleSnapshot struct {
 	indexes []models.DomainIndex
 }
@@ -22,15 +24,12 @@ func (a *App) beginConfigDNSRulesLocked(pending []rulesets.Spec) {
 	a.publishDNSRulesLocked(nil)
 }
 
-func (a *App) dnsRuleSetSnapshot(names []string) []*RuleSet {
-	if a.stateMu.TryRLock() {
-		defer a.stateMu.RUnlock()
-		return a.ruleSetSnapshotLocked()
-	}
-	if snapshot := a.dnsRules.Load(); snapshot != nil && !snapshot.matches(names) {
-		return nil
-	}
-	return a.ruleSetSnapshot()
+// concernsRouting reports whether an answer has to wait for a running edit: its
+// domain has a rule, or some set may not be able to route its addresses.
+func (a *App) concernsRouting(routes []dnsRoute) bool {
+	snapshot := a.dnsRules.Load()
+	return snapshot == nil || a.routingRestoresPending.Load() || a.routingOrderPending.Load() ||
+		slices.ContainsFunc(routes, func(route dnsRoute) bool { return snapshot.matches(route.names) })
 }
 
 func (s *dnsRuleSnapshot) matches(names []string) bool {

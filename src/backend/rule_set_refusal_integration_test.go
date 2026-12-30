@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -433,9 +434,10 @@ func TestRealRuleSetSyncRefusalOfOneAddress(t *testing.T) {
 	}
 }
 
-// DNS may bring an address while an edit runs. If the edit fails, the rollback
-// must not forget it, although the former ipset does not have it. Even if the
-// kernel takes no address from then on, those that the set had do not go to WAN.
+// DNS may bring an address while an edit runs, and its answer waits for the end.
+// If the edit fails, DNS returns the address only if the restored set routes it.
+// Even if the kernel takes no address from then on, those that the set had do not
+// go to WAN.
 func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 	addVPNs(t)
 	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
@@ -460,7 +462,6 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 				failed := true
 				for from := 1; failed; from++ {
 					failed = false
-					answered := false // DNS has returned the address during the edit
 					var a *App
 					step, refusing := 1<<30, false
 					var firewalls []*strictFirewall
@@ -485,7 +486,7 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 							t.Errorf("after step %d of %d %s goes to %s, although no group has it", step, from, extra, route)
 						}
 					}
-					fails := func(mayAnswer bool) bool {
+					fails := func() bool {
 						if step < 1<<30 && after == &more && firewalls[0].route(t, moved) == "wan" {
 							t.Errorf("step %d of %d: %s goes to WAN, although one of the groups has it all the time", step+1, from, moved)
 						}
@@ -493,22 +494,16 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 						if step++; step != from {
 							return refusing && step > from
 						}
-						failed = true
+						failed, refusing = true, refuse
 						a.recordsCache.AddAddress(site, net.ParseIP(learned).To4(), 1000)
-						if g := edited(); mayAnswer && g.model.Load().domains.Matches([]string{site}) {
-							step = 1 << 30
-							answered = g.addSubnet(netip.MustParsePrefix(learned+"/32"), time.Now().Add(1000*time.Second)) == nil
-							step = from
-						}
-						refusing = refuse
 						return true
 					}
 					a, firewalls = newStrictApp(t, func() (bool, bool) {
 						wasRefusing := refusing
-						return fails(true) && !wasRefusing, false
+						return fails() && !wasRefusing, false
 					})
 					netfilterTools.FakeIPSetErrors(func(name string, added net.IP) error {
-						if added != nil && fails(strings.Contains(name, "_02000000_")) { // The other set is not locked.
+						if added != nil && fails() {
 							return errors.New("injected refusal")
 						}
 						checkExtra()
@@ -540,10 +535,8 @@ func TestRealRuleSetSyncUndoLearnsAddress(t *testing.T) {
 					if !failed {
 						step = 1 << 30
 					}
-					for _, addr := range []string{known, learned} {
-						if route := firewalls[0].route(t, addr); failed && route != "mt-vpn1" && (route != "nowhere" || !refuse) && (addr == known || answered) {
-							t.Fatalf("step %d fails: %s goes to %s", from, addr, route)
-						}
+					if route := firewalls[0].route(t, known); failed && route != "mt-vpn1" && (route != "nowhere" || !refuse) {
+						t.Fatalf("step %d fails: %s goes to %s", from, known, route)
 					}
 					ask := func() error {
 						ip := net.ParseIP(learned).To4()
@@ -653,7 +646,7 @@ func TestRealRuleSetSyncRetryNeedsLearnedAddress(t *testing.T) {
 		iface         string
 		subscriptions bool // the list of the other set
 		kept          bool // the waiting set has the address, but not for as long
-		meanwhile     bool // the set starts to wait during the answer
+		meanwhile     bool // another answer brings the address for the waiting set
 		waiting       int
 		want          string
 	}{
@@ -671,7 +664,7 @@ func TestRealRuleSetSyncRetryNeedsLearnedAddress(t *testing.T) {
 			other, less := subnetGroup(1, "mt-vpn2", addr, behind), subnetGroup(1, "mt-vpn2", behind)
 			groups := []*models.Group{waiting}
 			if test.meanwhile {
-				groups = slices.Insert(groups, 0, nameGroup(2, "mt-vpn1", site))
+				groups = slices.Insert(groups, 0, nameGroup(2, "mt-vpn1", "late.example"))
 			}
 			replace := func(other *models.Group) error {
 				if test.subscriptions {
@@ -683,18 +676,19 @@ func TestRealRuleSetSyncRetryNeedsLearnedAddress(t *testing.T) {
 				t.Fatal(err)
 			}
 			set := a.userRuleSets[len(a.userRuleSets)-1]
+			name := site
+			if test.meanwhile {
+				name = "late.example"
+			}
 			ask := func(ttl uint32) error {
-				return a.routeDNSAddress([]string{site}, ip, a.recordsCache.AddAddress(site, ip, ttl))
+				return a.routeDNSAddress([]string{name}, ip, a.recordsCache.AddAddress(name, ip, ttl))
 			}
 			if test.kept {
 				if err := ask(100); err != nil {
 					t.Fatal(err)
 				}
 			}
-			suspend := func() { _ = set.suspend(errors.New("the firewall fails"), time.Now()) }
-			if !test.meanwhile {
-				suspend()
-			}
+			_ = set.suspend(errors.New("the firewall fails"), time.Now())
 			answered, refused := false, 0
 			netfilterTools.FakeIPSetErrors(func(name string, added net.IP) error {
 				if answered && test.want == "nowhere" && firewalls[0].route(t, addr) != "nowhere" {
@@ -705,7 +699,7 @@ func TestRealRuleSetSyncRetryNeedsLearnedAddress(t *testing.T) {
 				}
 				if !strings.Contains(name, "_"+set.RuntimeKey()+"_") {
 					if test.meanwhile && !answered {
-						suspend()
+						set.learn([]string{site}, netip.MustParseAddr(addr), a.recordsCache.AddAddress(site, ip, 1000))
 					}
 					return nil
 				}
@@ -995,54 +989,95 @@ func TestRealRuleSetSyncDelayedAnswer(t *testing.T) {
 	}
 }
 
-// An answer that has begun before an edit may get its route while the edit runs, by
-// the rules of that moment. If the edit fails, the former route must have the
-// address too, although it has kept everything else.
-func TestRealRuleSetSyncAnswerDuringFailedEdit(t *testing.T) {
+// An answer that a client gets while an edit runs has its former route or the new
+// one. Another answer delays it, so that the edit begins when it knows the rules.
+func TestRealRuleSetSyncAnswerBesideEdit(t *testing.T) {
 	addVPNs(t)
 	t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
 	const site, addr = "site.example", "198.51.100.1"
-	other := func(hosts ...string) *models.Group { return subnetGroup(2, "mt-vpn2", hosts...) }
-	exempt, vpn, off := nameGroup(1, netfilterTools.Direct, site), nameGroup(1, "mt-vpn1", site), nameGroup(1, "mt-vpn1", site)
+	old, off := nameGroup(2, "mt-vpn1", site), nameGroup(2, "mt-vpn1", site)
 	off.Enable = false
+	moved, other := nameGroup(3, "mt-vpn2", site, "new.example"), nameGroup(2, "mt-vpn1", "old.example")
 	for _, test := range []struct {
-		name          string
-		before, after []*models.Group
-		want          string // the route of the address
-	}{
-		{"to direct", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9"), exempt}, "mt-vpn1"},
-		{"from direct", []*models.Group{other(addr), exempt}, []*models.Group{other(addr, "198.51.100.9"), vpn}, "wan"},
-		{"disable", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9"), off}, "mt-vpn1"},
-		{"remove", []*models.Group{other("198.51.100.8"), vpn}, []*models.Group{other("198.51.100.9")}, "mt-vpn1"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
-			if err := a.ReplaceGroups(test.before); err != nil {
-				t.Fatal(err)
+		name  string
+		after []*models.Group
+	}{{"replace", []*models.Group{moved}}, {"disable", []*models.Group{moved, off}}, {"move the rule", []*models.Group{moved, other}}} {
+		for _, failure := range []string{"", "once", "for long"} {
+			for _, subscriptions := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/subscriptions=%t", test.name, failure, subscriptions), func(t *testing.T) {
+					a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+					// The set of the other answer is asked first.
+					busy, before := nameGroup(1, "mt-vpn1", "busy.example"), []*models.Group{old}
+					after := test.after
+					if !subscriptions {
+						before, after = append([]*models.Group{busy}, before...), append([]*models.Group{busy}, after...)
+					} else if err := a.ReplaceGroups([]*models.Group{busy}); err != nil {
+						t.Fatal(err)
+					}
+					if err := replaceSets(a, subscriptions, before...); err != nil {
+						t.Fatal(err)
+					}
+					delayed, release := make(chan struct{}), make(chan struct{})
+					editing, resume := make(chan struct{}), make(chan struct{})
+					var refused atomic.Bool
+					netfilterTools.FakeIPSetErrors(func(set string, added net.IP) error {
+						if added.String() == "203.0.113.1" {
+							close(delayed)
+							<-release
+						}
+						if refused.Load() && failure == "for long" {
+							return errors.New("injected refusal")
+						}
+						if strings.Contains(set, "03000000_") && added != nil && !refused.Swap(true) {
+							close(editing)
+							<-resume
+							if failure != "" {
+								return errors.New("injected refusal")
+							}
+						}
+						return nil
+					})
+					// new.example gives the new set something to add in any case.
+					a.recordsCache.AddAddress("new.example", net.ParseIP("203.0.113.9").To4(), 1000)
+					var wg sync.WaitGroup
+					wg.Go(func() { ask(t, a, "busy.example. 100 IN A 203.0.113.1") })
+					<-delayed
+					var response *dns.Msg
+					answered := make(chan struct{})
+					wg.Go(func() {
+						response = ask(t, a, site+". 100 IN A "+addr)
+						close(answered)
+					})
+					time.Sleep(20 * time.Millisecond)
+					var err error
+					wg.Go(func() { err = replaceSets(a, subscriptions, after...) })
+					select {
+					case <-editing:
+						t.Error("the edit runs beside an answer")
+					case <-time.After(20 * time.Millisecond):
+					}
+					close(release)
+					<-answered
+					<-editing
+					if route := firewalls[0].route(t, addr); response.Rcode == dns.RcodeSuccess && route == "wan" {
+						t.Errorf("DNS has returned the address, but it goes to %s", route)
+					}
+					close(resume)
+					wg.Wait()
+					want := map[bool]string{true: "mt-vpn2", false: "mt-vpn1"}[failure == ""]
+					if failure == "for long" && len(a.RoutingStatus()) != 0 {
+						want = "nowhere"
+					}
+					if route := firewalls[0].route(t, addr); (err != nil) != (failure != "") || route != want {
+						t.Errorf("the address goes to %s after the edit, want %s: %v", route, want, err)
+					}
+					netfilterTools.FakeIPSetErrors(nil)
+					if err := errors.Join(replaceSets(a, true), a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
+						t.Fatal(err)
+					}
+				})
 			}
-			g, answered := a.userRuleSets[1], false
-			netfilterTools.FakeIPSetErrors(func(set string, added net.IP) error {
-				if answered || added == nil || !strings.Contains(set, "_02000000_") {
-					return nil
-				}
-				answered = true
-				until := a.recordsCache.AddAddress(site, net.ParseIP(addr).To4(), 1000)
-				if _, err := g.addDNSAddress([]string{site}, netip.MustParseAddr(addr), until, false); err != nil {
-					t.Errorf("the answer is rejected: %v", err)
-				}
-				return errors.New("injected refusal")
-			})
-			if err := a.ReplaceGroups(test.after); err == nil || !answered {
-				t.Fatalf("test setup: the edit has not failed: %v", err)
-			}
-			netfilterTools.FakeIPSetErrors(nil)
-			if route := firewalls[0].route(t, addr); route != test.want || len(a.RoutingStatus()) != 0 {
-				t.Errorf("the address goes to %s, want %s: %+v", route, test.want, a.RoutingStatus())
-			}
-			if err := errors.Join(a.ReplaceGroups(nil), checkLeftovers(a)); err != nil {
-				t.Fatal(err)
-			}
-		})
+		}
 	}
 }
 

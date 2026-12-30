@@ -33,9 +33,8 @@ type RuleSet struct {
 	restoreState atomic.Pointer[routingRestoreState]
 
 	// Until an edit ends, the routes keep their former ipsets, so that a rollback
-	// needs no additions. A DNS answer that comes meanwhile follows the new model,
-	// so its address may be missing there.
-	edited, answered bool
+	// needs no additions.
+	edited bool
 }
 
 // setRoute is the ipset of a rule set and its link to the firewall. Direct and
@@ -113,9 +112,7 @@ type ruleSetModel struct {
 // return it. A blackhole must have it: clients may know it by another name. A set
 // that waits for recovery is not restored without it either.
 func (g *RuleSet) has(model *models.Group) bool {
-	state := g.restoreState.Load()
-	waits := state != nil && state.delay != 0
-	return g.filled(model) && (!g.lacking || !waits && model.Interface != netfilterTools.Blackhole)
+	return g.filled(model) && (!g.lacking || g.restoreState.Load() == nil && model.Interface != netfilterTools.Blackhole)
 }
 
 func newRuleSetModel(group *models.Group) *ruleSetModel {
@@ -415,7 +412,8 @@ func (r *setRoute) discardFormer(from int) {
 	r.former, r.retained = slices.Delete(r.former, from, len(r.former)), from
 }
 
-// completeFormer adds the addresses that DNS answers have brought during the edit.
+// completeFormer adds the addresses that DNS has brought during the edit. Their
+// answers wait until it has ended.
 func (g *RuleSet) completeFormer(former formerContent, had, wanted addresses) error {
 	for prefix, until := range wanted {
 		if !had.keep(prefix, until) {
@@ -474,10 +472,9 @@ func subnetPrefixes(rule string, ipv6 bool) []netip.Prefix {
 // failed attempt has left. keepOld tells that other sets change too, block that
 // the traffic of a set with other rules must be held until finish. While an edit
 // is undone, a failure does not end the preparation.
-func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (err error) {
+func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	defer func() { g.suspendAfter(err) }()
 	g.storeModel(model)
 	g.enabled.Store(true)
 
@@ -494,9 +491,6 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) (
 	}
 	if g.ipset == nil {
 		g.setRoute = g.newRoute(model.Interface)
-	}
-	if restoring && g.answered {
-		g.content = nil
 	}
 	if err := g.ipset.Enable(); err != nil {
 		return fmt.Errorf("failed to initialize ipset: %w", err)
@@ -572,10 +566,9 @@ func (g *RuleSet) mustWait(exposed bool) bool {
 // When it succeeds for both, the set works according to its model. The ipset of a
 // route that an edit removes stays for a rollback. While an edit is undone, a
 // route that must go does nothing even if it cannot be removed: it is emptied.
-func (g *RuleSet) finish(direct, restoring bool) (err error) {
+func (g *RuleSet) finish(direct, restoring bool) error {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	defer func() { g.suspendAfter(err) }()
 	model := g.Model()
 	routes := []*setRoute{&g.stale}
 	if !model.Enable {
@@ -605,8 +598,7 @@ func (g *RuleSet) finish(direct, restoring bool) (err error) {
 			return err // Not prepared.
 		}
 	}
-	state := g.restoreState.Load()
-	if (g.extra || !g.has(model) || state != nil && state.delay != 0) && !(restoring && g.recallExact()) {
+	if (g.extra || !g.has(model) || g.restoreState.Load() != nil) && !(restoring && g.recallExact()) {
 		if err := g.sync(false, restoring); err != nil {
 			return err
 		}
@@ -624,7 +616,7 @@ func (g *RuleSet) beginEdit() {
 func (g *RuleSet) endEdit() {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	g.edited, g.answered = false, false
+	g.edited = false
 	g.releaseFormer()
 	for _, r := range []*setRoute{&g.setRoute, &g.stale} {
 		if r.ipset != nil && !r.ipsetToLink.Enabled() && (r == &g.stale || !g.ConfiguredEnabled()) {
@@ -695,7 +687,7 @@ func (g *RuleSet) suspend(err error, now time.Time) error {
 	}
 	previous := g.restoreState.Load()
 	g.recordRestoreFailure(err, now)
-	if previous != nil && previous.delay != 0 && now.Before(previous.next) {
+	if previous != nil && now.Before(previous.next) {
 		state := *g.restoreState.Load()
 		state.delay, state.next = previous.delay, previous.next
 		g.restoreState.Store(&state)

@@ -3,6 +3,7 @@ package magitrickle
 import (
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,7 +105,10 @@ func testPendingDNSSnapshotRollback(t *testing.T, pending rulesets.Spec) {
 		}
 	}
 	done := make(chan struct{})
-	go func() { a.dnsRuleSetSnapshot([]string{"www.new.example"}); close(done) }()
+	go func() {
+		_ = a.routeAnswer([]dnsRoute{{names: []string{"www.new.example"}, ip: net.IPv4(192, 0, 2, 1).To4()}})
+		close(done)
+	}()
 	select {
 	case <-done:
 		t.Error("a pending routing rule was bypassed")
@@ -213,5 +217,22 @@ func TestIncompleteRuleSetOnlyFailsMatchingDNSAndDoesNotPanic(t *testing.T) {
 	}
 	if err := g.refreshRoutes(nil, nil); err == nil {
 		t.Fatal("incomplete routing state should be reported")
+	}
+}
+
+// The address of an answer without a rule may belong to a set that is not restored.
+func TestAnswerWithoutRuleWaitsOnlyWhileRoutingIsUncertain(t *testing.T) {
+	a := &App{}
+	a.publishDNSRulesLocked(nil)
+	answer := []dnsRoute{{names: []string{"unrelated.example"}}}
+	if a.concernsRouting(answer) {
+		t.Fatal("an unrelated answer waits for an edit")
+	}
+	for name, uncertain := range map[string]*atomic.Bool{"recovery": &a.routingRestoresPending, "order": &a.routingOrderPending} {
+		uncertain.Store(true)
+		if !a.concernsRouting(answer) {
+			t.Errorf("an answer does not wait in spite of a pending %s", name)
+		}
+		uncertain.Store(false)
 	}
 }
