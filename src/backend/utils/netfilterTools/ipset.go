@@ -25,8 +25,8 @@ type IPSet struct {
 	locker  sync.Mutex
 
 	nh         *Helper
-	linked     atomic.Bool // firewall rules refer to the kernel sets or have done so
-	incomplete bool        // a kernel set may be missing; ensure creates it
+	linked     bool // firewall rules refer to the kernel sets or have done so
+	incomplete bool // a kernel set may be missing; ensure creates it
 
 	ipsetName string
 	families  []ipsetFamily // address families with a working iptables
@@ -372,7 +372,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]time.Time, keep bool) (former *
 		}
 	}()
 	for _, f := range r.families {
-		if r.linked.Load() || !r.destroyLive(f) {
+		if r.linked || !r.destroyLive(f) {
 			if err := r.nh.destroyIPSet(r.ipsetName + f.spare(spare)); err != nil {
 				return nil, intact, err
 			}
@@ -409,7 +409,7 @@ func (r *IPSet) Replace(entries map[netip.Prefix]time.Time, keep bool) (former *
 		intact = intact && len(next.families) == 0
 		break
 	}
-	if keep && r.linked.Load() && len(next.families) != 0 {
+	if keep && r.linked && len(next.families) != 0 {
 		former = next
 	}
 	return former, intact || err == nil, err
@@ -509,7 +509,7 @@ func (r *IPSet) link() error {
 	if err := r.ensure(); err != nil {
 		return err
 	}
-	r.linked.Store(true)
+	r.linked = true
 	return nil
 }
 

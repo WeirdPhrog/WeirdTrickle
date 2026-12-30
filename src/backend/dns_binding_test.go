@@ -69,6 +69,28 @@ func TestServiceBindingAddressesAndIPv6Filtering(t *testing.T) {
 	assertAddresses(4)
 }
 
+// An upstream blocklist gives the same address to names of many groups, which would
+// have to wait for each other after a failure.
+func TestBlockedAnswersAreNotRouted(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+	var records []dns.RR
+	for _, text := range []string{
+		"ads.example. 60 IN A 0.0.0.0", "ads.example. 60 IN A 127.0.0.1", "ads.example. 60 IN A 192.0.2.1",
+		"ads.example. 60 IN AAAA ::", "ads.example. 60 IN AAAA ::1", "ads.example. 60 IN HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::",
+	} {
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, rr)
+	}
+	routes, err := a.recordAnswer(records, time.Hour)
+	if known := a.recordsCache.GetAddresses("ads.example"); err != nil || len(known) != 1 || len(routes) == 0 ||
+		slices.ContainsFunc(routes, func(r dnsRoute) bool { return !r.ip.Equal(net.IPv4(192, 0, 2, 1)) }) {
+		t.Fatalf("%v, routes %v, known addresses %v", err, routes, known)
+	}
+}
+
 func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
 	address, _ := dns.NewRR("target.example. 60 IN A 192.0.2.1")

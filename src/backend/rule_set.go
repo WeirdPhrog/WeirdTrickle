@@ -192,10 +192,6 @@ func sameRules(a, b []*models.Rule) bool {
 func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	state := g.restoreState.Load()
-	if !g.ConfiguredEnabled() && state == nil {
-		return false, nil
-	}
 	for _, ipset := range []*netfilterTools.IPSet{g.ipset, g.stale.ipset} {
 		if ipset != nil {
 			if found, err := ipset.Contains(addr); found || err != nil {
@@ -203,6 +199,7 @@ func (g *RuleSet) covers(addr netip.Addr) (bool, error) {
 			}
 		}
 	}
+	state := g.restoreState.Load()
 	return g.ConfiguredEnabled() && state != nil && g.wanted(state).contain(addr), nil
 }
 
@@ -501,10 +498,6 @@ func (g *RuleSet) prepare(model *models.Group, keepOld, block, restoring bool) e
 		// Without an exemption the set routes nothing and may lose addresses.
 		used = link.Linked() && link.Interface() == netfilterTools.Direct
 	} else if !used {
-		// The other mode owns no chains; clear leftovers of the name.
-		if err := link.ClearIfDisabled(); err != nil {
-			errs = append(errs, fmt.Errorf("failed to clear iptables: %w", err))
-		}
 		if block {
 			iface = netfilterTools.Blackhole
 		}
@@ -583,9 +576,6 @@ func (g *RuleSet) finish(direct, restoring bool) error {
 	}
 	if err := errors.Join(errs...); err != nil || !model.Enable || isDirect(model.Interface) != direct {
 		return err
-	}
-	if g.ipset == nil {
-		return errors.New("routing is not prepared")
 	}
 	link := g.ipsetToLink
 	if iface := link.Interface(); !direct && iface != model.Interface && iface != netfilterTools.Blackhole {

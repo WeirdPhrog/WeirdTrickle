@@ -171,7 +171,7 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, order []*RuleSet) error {
 	if len(gaps) == 0 {
 		return nil
 	}
-	lost, err := c.set.contents()
+	present, err := c.set.contents()
 	if err != nil {
 		return err
 	}
@@ -180,13 +180,12 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, order []*RuleSet) error {
 		wanted = c.set.entries(newRuleSetModel(c.model))
 	}
 	keep := wanted.keeper()
-	maps.DeleteFunc(lost, keep)
 	for _, gap := range gaps {
 		if gap.set == c.set {
 			continue
 		}
-		touched := common(lost, gap.missing)
-		maps.DeleteFunc(touched, keep) // The set may lose only the rest of a subnet.
+		touched := common(present, gap.missing)
+		maps.DeleteFunc(touched, keep) // The set does not lose these.
 		if c.model.Interface != netfilterTools.Blackhole && !c.decidesBefore(gap.set, order) {
 			maps.Copy(touched, common(wanted, gap.missing))
 		}

@@ -59,7 +59,7 @@ func TestRealRoutingStaleCleanup(t *testing.T) {
 	set := nh.IPSet("stale")
 	check(set.Enable())
 	link := nh.IPSetToLink("stale", "mt-stale", set, false)
-	check(link.Enable())
+	check(link.Link("mt-stale"))
 	staleTable := strconv.Itoa(link.table)
 
 	// Lookalikes: another metric above StartIdx, and our metric below it.

@@ -198,7 +198,7 @@ func TestDirectRoutingExemption(t *testing.T) {
 			sub.mark, group.mark = 101, 201
 			must(t, sub.insertIPTablesRules(ipt))
 			must(t, group.insertIPTablesRules(ipt))
-			must(t, direct.Enable())
+			must(t, direct.Link(Direct))
 			must(t, nh.SetRoutingOrder([]string{"group"}, false))
 			if fake.ChainExists("mangle", direct.chainName) || fake.ChainExists("filter", direct.chainName) || fake.ChainExists("nat", direct.chainName) {
 				t.Fatal("direct rule set created marking, filter or NAT rules")
@@ -283,7 +283,7 @@ func TestDirectExemptionRecoversFromPartialFailure(t *testing.T) {
 	restores4 = 0
 	failing = true
 	direct := nh.IPSetToLink("direct", Direct, nh.IPSet("direct"), false)
-	if direct.Enable() == nil {
+	if direct.Link(Direct) == nil {
 		t.Fatal("injected failure was not reported")
 	}
 	if got := len(fake4.GetRules("mangle", "MT_ROUTE")); got != 4 {

@@ -106,10 +106,10 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 		}
 	}
 	link := nh.IPSetToLink("vpn", "eg-vpn", set, false)
-	check(link.Enable())
+	check(link.Link("eg-vpn"))
 	defer link.Disable()
 	exemption := nh.IPSetToLink("direct", Direct, direct, false)
-	check(exemption.Enable())
+	check(exemption.Link(Direct))
 	defer exemption.Disable()
 
 	for _, f := range []struct {

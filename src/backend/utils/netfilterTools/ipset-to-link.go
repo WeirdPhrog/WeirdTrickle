@@ -423,6 +423,7 @@ func (r *IPSetToLink) enable() error {
 		return err
 	}
 	r.mark, r.table = idx, int(idx)
+	log.Debug().Int("table", r.table).Uint32("mark", r.mark).Msg("using ip table and mark")
 	r.enabled.Store(true)
 	r.unstaged = true
 	return r.install()
@@ -450,26 +451,9 @@ func (r *IPSetToLink) install() error {
 	return nil
 }
 
-func (r *IPSetToLink) Enable() error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	err := r.enable()
-	if err != nil {
-		r.disable()
-	} else {
-		log.Debug().
-			Int("table", r.table).
-			Int("mark", int(r.mark)).
-			Msg("using ip table and mark")
-	}
-
-	return err
-}
-
-// Link enables the link with this interface or gives it to an enabled one.
-// Unlike Enable, it does not undo a failed attempt: whatever is staged takes
-// effect as soon as a commit succeeds.
+// Link enables the link with this interface or gives it to an enabled one. It
+// does not undo a failed attempt: whatever is staged takes effect as soon as a
+// commit succeeds.
 func (r *IPSetToLink) Link(name string) error {
 	r.locker.Lock()
 	defer r.locker.Unlock()
@@ -605,21 +589,6 @@ func (r *IPSetToLink) Disable() error {
 	defer r.locker.Unlock()
 
 	return r.disable()
-}
-
-func (r *IPSetToLink) ClearIfDisabled() error {
-	r.locker.Lock()
-	defer r.locker.Unlock()
-
-	if r.enabled.Load() {
-		return nil
-	}
-
-	var errs []error
-	errs = append(errs, r.deleteIPRoute())
-	errs = append(errs, r.deleteIPRule())
-	errs = append(errs, r.nh.apply(r.stageRemoval))
-	return errors.Join(errs...)
 }
 
 func (nh *Helper) IPSetToLink(name string, ifaceName string, ipset *IPSet, subscription bool) *IPSetToLink {
