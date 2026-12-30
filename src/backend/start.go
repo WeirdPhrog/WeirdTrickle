@@ -298,6 +298,9 @@ func (a *App) cleanupRouting(stopDNS func()) {
 	for _, group := range sets {
 		_ = group.Disable()
 	}
+	if err := a.nfHelper.DestroyUnusedIPSets(); err != nil {
+		log.Warn().Err(err).Msg("some ipsets are busy; the next start removes them")
+	}
 }
 
 func (a *App) ForceCommitIPTables() error {
