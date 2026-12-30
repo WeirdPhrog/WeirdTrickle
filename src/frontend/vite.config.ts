@@ -1,6 +1,5 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { ViteMinifyPlugin  } from "vite-plugin-minify";
 
 export default defineConfig(() => ({
   publicDir: "static",
@@ -14,7 +13,6 @@ export default defineConfig(() => ({
         defaultHandler(warning);
       },
     }),
-    ViteMinifyPlugin(),
   ],
   build: {
     cssTarget: "firefox115",
