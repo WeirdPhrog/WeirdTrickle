@@ -109,15 +109,24 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 		t.Fatalf("the client did not get the truncated answer: %v", response)
 	}
 	answer("cut.example. 120 IN A 192.0.2.25")
-	// Its other half may come in a full answer, before or after it.
+	// Its other half may come in a full answer. Only a link that comes first in a
+	// truncated answer is not remembered for the address.
+	half := func(truncated bool, text string) {
+		t.Helper()
+		reply := dns.Msg{MsgHdr: dns.MsgHdr{Response: true, Truncated: truncated}, Question: query.Question, Answer: parseRecords(t, text)}
+		_, err := a.dnsResponseHook(nil, *query, reply, "udp")
+		check(err)
+	}
 	for i, link := range []string{"CNAME", "HTTPS 1", "SVCB 1"} {
-		for n, order := range [][2]bool{{false, true}, {true, false}, {true, true}} {
+		for n, truncated := range []struct{ address, link bool }{{false, true}, {true, false}, {true, true}} {
 			target := fmt.Sprintf("half%d-%d.example.", i, n)
-			for part, text := range []string{fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 30+3*i+n), "www.example. 1 IN " + link + " " + target} {
-				reply := dns.Msg{MsgHdr: dns.MsgHdr{Response: true, Truncated: order[part]}, Question: query.Question, Answer: parseRecords(t, text)}
-				_, err := a.dnsResponseHook(nil, *query, reply, "udp")
-				check(err)
-			}
+			half(truncated.address, fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 30+3*i+n))
+			half(truncated.link, "www.example. 1 IN "+link+" "+target)
+		}
+		for n, truncated := range []bool{false, true} {
+			target := fmt.Sprintf("later%d-%d.example.", i, n)
+			half(true, "www.example. 120 IN "+link+" "+target)
+			half(truncated, fmt.Sprintf("%s 120 IN A 192.0.2.%d", target, 40+2*i+n))
 		}
 	}
 	assertIssued := func() {
@@ -130,7 +139,8 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 				t.Fatalf("missing issued address %s in %v", host, current)
 			}
 		}
-		for _, host := range []string{"192.0.2.23/32", "192.0.2.25/32"} {
+		for _, host := range []string{"192.0.2.23/32", "192.0.2.25/32",
+			"192.0.2.40/32", "192.0.2.41/32", "192.0.2.42/32", "192.0.2.43/32", "192.0.2.44/32", "192.0.2.45/32"} {
 			if _, ok := current[netip.MustParsePrefix(host)]; ok {
 				t.Fatalf("unexpected address %s, to which the name does not lead, in %v", host, current)
 			}
