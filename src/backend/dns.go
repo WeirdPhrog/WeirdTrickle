@@ -414,9 +414,7 @@ func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
 	}
 	groups := a.ruleSetSnapshotLocked()
 	for _, group := range groups {
-		if group.learn(route.names, addr, route.until) && !a.holdBehindAddress(group, addr, exclusive) {
-			return errExclusive
-		}
+		group.learn(route.names, addr, route.until)
 	}
 	rejected := a.checkRouting(addr)
 	var errs []error
@@ -434,8 +432,8 @@ func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
 		rejected = a.checkRouting(addr)
 	}
 	if rejected != nil {
-		// A blackhole may lack the address since a moment ago. If another answer has
-		// brought it, that did not find it in the sets above.
+		// A blackhole may lack the address since a moment ago, or lose it too early.
+		// If another answer has brought it, that did not find it in the sets above.
 		for _, group := range groups {
 			if group.lacks(addr) && !a.holdBehindAddress(group, addr, exclusive) {
 				return errExclusive
@@ -446,54 +444,44 @@ func (a *App) routeAddress(route dnsRoute, exclusive bool) error {
 }
 
 // learn takes note of an address for the domains of a set that waits for
-// recovery. It reports whether the set lacks the address.
-func (g *RuleSet) learn(names []string, addr netip.Addr, until time.Time) bool {
+// recovery.
+func (g *RuleSet) learn(names []string, addr netip.Addr, until time.Time) {
 	if g.restoreState.Load() == nil {
-		return false
+		return
 	}
 	g.locker.Lock()
 	defer g.locker.Unlock()
-	state := g.restoreState.Load()
-	if state == nil || !g.model.Load().domains.Matches(names) {
-		return false
+	if state := g.restoreState.Load(); state != nil && g.model.Load().domains.Matches(names) {
+		g.expect(state, addr, until)
 	}
-	return !g.expect(state, addr, until)
 }
 
 // expect notes that a set that waits for recovery should have an address until some
-// time. It reports whether the set routes the address so long. Otherwise the
-// next attempt to restore the set must not take it for complete. Caller holds
-// g.locker.
-func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, until time.Time) bool {
+// time. If the kernel refuses that, the next attempt to restore the set must not
+// take it for complete. Caller holds g.locker.
+func (g *RuleSet) expect(state *routingRestoreState, addr netip.Addr, until time.Time) {
 	prefix := netip.PrefixFrom(addr, addr.BitLen())
 	g.wanted(state).add(prefix, until)
 	if g.ipset == nil {
-		return false
+		return
 	}
 	if found, err := g.ipset.Contains(addr); !found || err != nil || g.addSubnet(prefix, until) != nil {
 		g.lacking = true
-		return false
 	}
-	return g.linked() && !g.app.routingOrderPending.Load()
 }
 
 // lacks reports whether a set that waits for recovery does not route an address
-// that its rules ask for.
+// for as long as its rules ask for: an entry that the kernel did not extend expires
+// before the next attempt to restore the set.
 func (g *RuleSet) lacks(addr netip.Addr) bool {
 	g.locker.Lock()
 	defer g.locker.Unlock()
 	state := g.restoreState.Load()
-	return state != nil && g.ConfiguredEnabled() && !g.routes(addr) && g.wanted(state).contain(addr)
-}
-
-// routes reports whether the kernel surely has the address and the rules of the
-// set in their place. Caller holds g.locker.
-func (g *RuleSet) routes(addr netip.Addr) bool {
-	if !g.linked() || g.app.routingOrderPending.Load() {
+	if state == nil || !g.ConfiguredEnabled() {
 		return false
 	}
-	found, err := g.ipset.Contains(addr)
-	return found && err == nil
+	prefix, until, wanted := g.wanted(state).find(addr)
+	return wanted && (!g.linked() || g.app.routingOrderPending.Load() || !g.ipset.Keeps(prefix, until))
 }
 
 // Match and add under one lock: a concurrent group edit must not add a DNS

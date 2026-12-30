@@ -300,14 +300,26 @@ func (w *wantedAddresses) add(p netip.Prefix, until time.Time) {
 }
 
 func (w *wantedAddresses) contain(addr netip.Addr) bool {
+	_, _, found := w.find(addr)
+	return found
+}
+
+// find returns the entry that has the address for the longest time.
+func (w *wantedAddresses) find(addr netip.Addr) (prefix netip.Prefix, until time.Time, found bool) {
 	for _, bits := range w.lengths {
-		if p, err := addr.Prefix(bits); err == nil {
-			if until, found := w.until[p]; found && (until.IsZero() || time.Now().Before(until)) {
-				return true
-			}
+		p, err := addr.Prefix(bits)
+		if err != nil {
+			continue
+		}
+		end, ok := w.until[p]
+		if end.IsZero() && ok {
+			return p, end, true
+		}
+		if ok && time.Now().Before(end) && end.After(until) {
+			prefix, until, found = p, end, true
 		}
 	}
-	return false
+	return prefix, until, found
 }
 
 // checkEdit rejects an edit of the routing that depends on a set that cannot be

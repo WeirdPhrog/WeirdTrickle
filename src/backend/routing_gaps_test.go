@@ -105,10 +105,13 @@ func TestWantedAddressesOfWaitingSet(t *testing.T) {
 	check("192.0.2.1", true)
 	check("198.51.100.1", false)
 	learned, inAnHour := netip.MustParseAddr("198.51.100.1"), time.Now().Add(time.Hour)
-	if g.learn([]string{"other.example"}, learned, inAnHour) || !g.learn([]string{"site.example"}, learned, inAnHour) {
-		t.Error("the set must learn the addresses of its domains only")
-	}
+	g.learn([]string{"other.example"}, learned, inAnHour)
+	check("198.51.100.1", false)
+	g.learn([]string{"site.example"}, learned, inAnHour)
 	check("198.51.100.1", true)
+	if prefix, until, _ := g.wanted(g.restoreState.Load()).find(learned); prefix.Bits() != 32 || !until.Equal(inAnHour) {
+		t.Errorf("the set wants %s until %s", prefix, until)
+	}
 	check("198.51.100.2", false)
 	g.storeModel(group(domain))
 	check("192.0.2.1", false)

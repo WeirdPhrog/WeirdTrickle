@@ -182,7 +182,24 @@ func (r *IPSet) Contains(addr netip.Addr) (bool, error) {
 	r.locker.Lock()
 	defer r.locker.Unlock()
 
-	prefix := netip.PrefixFrom(addr, addr.BitLen())
+	return r.test(netip.PrefixFrom(addr, addr.BitLen()))
+}
+
+// Keeps reports whether the set surely has an entry until the given time, or for
+// good if that is zero.
+func (r *IPSet) Keeps(prefix netip.Prefix, until time.Time) bool {
+	r.locker.Lock()
+	defer r.locker.Unlock()
+
+	if found, err := r.test(prefix); !found || err != nil {
+		return false
+	}
+	deadline, temporary := r.deadlines[r.familyOf(prefix).index][prefix]
+	return !temporary || !until.IsZero() && !deadline.Before(until)
+}
+
+// test looks for an entry, or for any that matches if the prefix is an address.
+func (r *IPSet) test(prefix netip.Prefix) (bool, error) {
 	f := r.familyOf(prefix)
 	if !r.enabled.Load() || f == nil {
 		return false, nil

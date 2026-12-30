@@ -396,6 +396,93 @@ func TestRealRuleSetSyncBlackholeRefusesAddress(t *testing.T) {
 	}
 }
 
+// The kernel may also refuse to extend an address that a blackhole has. The address
+// must not go to a VPN when the former time is over, long before the next attempt to
+// restore the blackhole.
+func TestRealRuleSetSyncBlackholeRefusesExtension(t *testing.T) {
+	addVPNs(t)
+	const addr, site, other = "198.51.100.1", "blocked.example", "other.example"
+	ip := net.ParseIP(addr).To4()
+	both := nameGroup(9, netfilterTools.Blackhole, site)
+	both.Rules = append(both.Rules, &models.Rule{ID: intID.ID{99}, Type: models.RuleTypeSubnet, Rule: "198.51.100.0/24", Enable: true})
+	for _, test := range []struct {
+		name           string
+		vpn, blackhole *models.Group
+		ask            string // the name in the last answer
+		subscription   bool   // the VPN set
+		wait, extended bool   // the blackhole waits before the answer, which extends the address
+		waiting        int
+	}{
+		{"healthy", subnetGroup(1, "mt-vpn2", addr), nil, site, true, false, false, 2},
+		{"waiting", subnetGroup(1, "mt-vpn2", addr), nil, site, false, true, false, 2},
+		{"extended", subnetGroup(1, "mt-vpn2", addr), nil, site, true, true, true, 1},
+		{"VPN gets it meanwhile", nameGroup(1, "mt-vpn2", other), nil, other, false, false, false, 2},
+		{"has it for good", subnetGroup(1, "mt-vpn2", addr), both, site, true, false, false, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Cleanup(func() { netfilterTools.FakeIPSetErrors(nil) })
+			a, firewalls := newStrictApp(t, func() (bool, bool) { return false, false })
+			blackhole := test.blackhole
+			if blackhole == nil {
+				blackhole = nameGroup(9, netfilterTools.Blackhole, site)
+			}
+			groups := []*models.Group{test.vpn, blackhole}
+			if test.subscription {
+				groups = groups[1:]
+				if err := replaceSets(a, true, test.vpn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.ReplaceGroups(groups); err != nil {
+				t.Fatal(err)
+			}
+			set := a.userRuleSets[len(groups)-1]
+			expiry := a.recordsCache.AddAddress(site, ip, 2)
+			if err := a.routeDNSAddress([]string{site}, ip, expiry); err != nil {
+				t.Fatal(err)
+			}
+			if test.wait {
+				set.locker.Lock()
+				set.recordRestoreFailure(errors.New("not enough memory"), time.Now())
+				set.locker.Unlock()
+			}
+			netfilterTools.FakeIPSetErrors(func(name string, added net.IP) error {
+				switch {
+				case added == nil:
+				case strings.Contains(name, "_"+set.RuntimeKey()+"_"):
+					if !test.extended {
+						return errors.New("injected refusal")
+					}
+				case test.ask == other:
+					// Another answer brings the address for the blackhole.
+					_, _ = set.addDNSAddress([]string{site}, netip.AddrFrom4([4]byte(ip)), a.recordsCache.AddAddress(site, ip, 1000), false)
+				}
+				return nil
+			})
+			if a.routeDNSAddress([]string{test.ask}, ip, a.recordsCache.AddAddress(test.ask, ip, 1000)) == nil {
+				t.Fatal("DNS returned an address that is not blocked for long enough")
+			}
+			check := func(waiting int) {
+				t.Helper()
+				if route, status := firewalls[0].route(t, addr), a.RoutingStatus(); route != "nowhere" || len(status) != waiting {
+					t.Fatalf("the address goes to %s, %d sets wait, want %d: %+v", route, len(status), waiting, status)
+				}
+			}
+			check(test.waiting)
+			time.Sleep(time.Until(expiry.Add(200 * time.Millisecond)))
+			check(test.waiting)
+			netfilterTools.FakeIPSetErrors(nil)
+			if err := a.retryRoutingRestores(time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			check(0)
+			if err := errors.Join(a.ReplaceGroups(nil), a.ReplaceSubscriptions(nil), checkLeftovers(a)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // A VPN set that lacks a refused address goes on working, and a blackhole takes
 // an address even if DNS has to refuse it because of another set.
 func TestRealRuleSetSyncRefusalOfOneAddress(t *testing.T) {
