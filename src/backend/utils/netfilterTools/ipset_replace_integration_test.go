@@ -217,7 +217,17 @@ func TestRealRoutingLastSecond(t *testing.T) {
 // The set knows without asking the kernel until when it has an address. That must
 // be true after each change.
 func TestRealRoutingKnownDeadlines(t *testing.T) {
-	nh := &Helper{IpsetPrefix: "kd_", IPTables4: iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))}
+	t.Run("IPv4", func(t *testing.T) { testKnownDeadlines(t, "192.0.2.1", "192.0.2.128", 25) })
+	t.Run("IPv6", func(t *testing.T) { testKnownDeadlines(t, "2001:db8::1", "2001:db8:0:1::", 64) })
+}
+
+// testKnownDeadlines uses an address and one that is not in the same subnet.
+func testKnownDeadlines(t *testing.T, address, outside string, bits int) {
+	nh := &Helper{
+		IpsetPrefix: "kd_",
+		IPTables4:   iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4)),
+		IPTables6:   iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv6)),
+	}
 	set := nh.IPSet("x")
 	check := func(err error) {
 		t.Helper()
@@ -227,7 +237,8 @@ func TestRealRoutingKnownDeadlines(t *testing.T) {
 	}
 	check(set.Enable())
 	defer set.Disable()
-	prefix := netip.MustParsePrefix("192.0.2.1/32")
+	addr := netip.MustParseAddr(address)
+	prefix := netip.PrefixFrom(addr, addr.BitLen())
 	soon, late := time.Now().Add(time.Minute), time.Now().Add(time.Hour)
 	add := func(until, want time.Time) {
 		t.Helper()
@@ -269,18 +280,30 @@ func TestRealRoutingKnownDeadlines(t *testing.T) {
 	add(soon, soon)
 	check(set.Recall(former))
 	add(late, time.Time{})
-	if !set.Keeps(prefix.Addr(), time.Time{}) {
+	if !set.Keeps(addr, time.Time{}) {
 		t.Fatal("the set does not know that it keeps the address")
 	}
 	check(set.Flush())
 	add(soon, soon)
 
 	// A subnet may keep an address longer than its own entry does.
-	if set.Keeps(prefix.Addr(), late) || !set.Keeps(prefix.Addr(), soon) {
+	if set.Keeps(addr, late) || !set.Keeps(addr, soon) {
 		t.Fatal("the set does not know until when it keeps the address")
 	}
-	check(set.Add(netip.MustParsePrefix("192.0.2.0/25"), time.Time{}))
-	if !set.Keeps(prefix.Addr(), late) || !set.Keeps(prefix.Addr(), time.Time{}) || set.Keeps(netip.MustParseAddr("192.0.2.128"), soon) {
+	subnet, _ := addr.Prefix(bits)
+	check(set.Add(subnet, time.Time{}))
+	if !set.Keeps(addr, late) || !set.Keeps(addr, time.Time{}) || set.Keeps(netip.MustParseAddr(outside), soon) {
 		t.Fatal("the set does not know what its subnet keeps")
+	}
+
+	// It does not ask the kernel about prefix lengths that it does not have.
+	asked := 0
+	ipsetTest = func(name string, entry *netlink.IPSetEntry) (bool, error) {
+		asked++
+		return netlink.IpsetTest(name, entry)
+	}
+	defer func() { ipsetTest = netlink.IpsetTest }()
+	if !set.Keeps(addr, late) || asked != 2 {
+		t.Fatalf("%d requests for one prefix length", asked)
 	}
 }

@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Tests replace these to make single operations fail.
-var ipsetAdd, ipsetList, ipsetSwap = netlink.IpsetAdd, netlink.IpsetList, netlink.IpsetSwap
+// Tests replace these to make single operations fail or to count them.
+var ipsetAdd, ipsetList, ipsetSwap, ipsetTest = netlink.IpsetAdd, netlink.IpsetList, netlink.IpsetSwap, netlink.IpsetTest
 
 type IPSet struct {
 	enabled atomic.Bool
@@ -54,7 +54,46 @@ type ipsetTimes [2]familyTimes
 // timeouts to seconds, and up to version 4.15 lists the last one like none at all.
 type familyTimes struct {
 	until   map[netip.Prefix]time.Time // temporary entries
-	forGood map[netip.Prefix]struct{}  // other single addresses, which no DNS answer may limit
+	forGood addressSet                 // other single addresses, which no DNS answer may limit
+	subnets [129]bool                  // prefix lengths that other subnets have or have had
+}
+
+// addressSet has the addresses of one family. Lists may contain many thousands, and
+// a netip.Addr or netip.Prefix as the key would take several times the memory.
+type addressSet struct {
+	v4 map[[4]byte]struct{}
+	v6 map[[16]byte]struct{}
+}
+
+func (s *addressSet) has(addr netip.Addr) (found bool) {
+	if addr.Is4() {
+		_, found = s.v4[addr.As4()]
+	} else {
+		_, found = s.v6[addr.As16()]
+	}
+	return found
+}
+
+func (s *addressSet) add(addr netip.Addr) {
+	if addr.Is4() {
+		if s.v4 == nil {
+			s.v4 = make(map[[4]byte]struct{})
+		}
+		s.v4[addr.As4()] = struct{}{}
+		return
+	}
+	if s.v6 == nil {
+		s.v6 = make(map[[16]byte]struct{})
+	}
+	s.v6[addr.As16()] = struct{}{}
+}
+
+func (s *addressSet) remove(addr netip.Addr) {
+	if addr.Is4() {
+		delete(s.v4, addr.As4())
+	} else {
+		delete(s.v6, addr.As16())
+	}
 }
 
 type ipsetFamily struct {
@@ -122,9 +161,8 @@ func (r *IPSet) lastsUntil(f ipsetFamily, prefix netip.Prefix, until time.Time) 
 		}
 		r.nextSweep = now.Add(time.Minute)
 	}
-	times := r.times[f.index]
-	_, forGood := times.forGood[prefix]
-	return forGood || !until.IsZero() && !times.until[prefix].Before(until)
+	times := &r.times[f.index]
+	return prefix.IsSingleIP() && times.forGood.has(prefix.Addr()) || !until.IsZero() && !times.until[prefix].Before(until)
 }
 
 // add adds an entry to the set of its family or changes the time there.
@@ -140,16 +178,18 @@ func (r *IPSet) add(prefix netip.Prefix, until time.Time, former *FormerIPSet) e
 	if err := ipsetAdd(name, entry); err != nil {
 		return fmt.Errorf("failed to add address: %w", err)
 	}
-	if times.until == nil {
-		*times = familyTimes{make(map[netip.Prefix]time.Time), make(map[netip.Prefix]struct{})}
-	}
 	if !until.IsZero() {
+		if times.until == nil {
+			times.until = make(map[netip.Prefix]time.Time)
+		}
 		times.until[prefix] = until
 		return nil
 	}
 	delete(times.until, prefix)
 	if prefix.IsSingleIP() {
-		times.forGood[prefix] = struct{}{}
+		times.forGood.add(prefix.Addr())
+	} else {
+		times.subnets[prefix.Bits()] = true
 	}
 	return nil
 }
@@ -185,7 +225,9 @@ func (r *IPSet) Del(prefix netip.Prefix) error {
 	}
 
 	delete(times.until, prefix)
-	delete(times.forGood, prefix)
+	if prefix.IsSingleIP() {
+		times.forGood.remove(prefix.Addr())
+	}
 	return nil
 }
 
@@ -207,12 +249,16 @@ func (r *IPSet) Keeps(addr netip.Addr, until time.Time) bool {
 	if found, err := r.test(prefix); !found || err != nil {
 		return false
 	}
-	deadline, temporary := r.times[r.familyOf(prefix).index].until[prefix]
+	times := &r.times[r.familyOf(prefix).index]
+	deadline, temporary := times.until[prefix]
 	if !temporary || !until.IsZero() && !deadline.Before(until) {
 		return true
 	}
 	// The entry of the address does not stay, but there may be a subnet as well.
-	for bits := addr.BitLen() - 1; bits > 0; bits-- {
+	for bits, used := range times.subnets {
+		if !used {
+			continue
+		}
 		subnet, _ := addr.Prefix(bits)
 		if found, err := r.test(subnet); found && err == nil {
 			return true
@@ -227,7 +273,7 @@ func (r *IPSet) test(prefix netip.Prefix) (bool, error) {
 	if !r.enabled.Load() || f == nil {
 		return false, nil
 	}
-	found, err := netlink.IpsetTest(r.ipsetName+f.suffix, ipsetEntry(prefix, nil))
+	found, err := ipsetTest(r.ipsetName+f.suffix, ipsetEntry(prefix, nil))
 	if err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("failed to look up address: %w", err)
 	}
