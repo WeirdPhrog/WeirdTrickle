@@ -15,6 +15,7 @@ import (
 	"magitrickle/utils/iptables"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func TestRealRoutingLargeIPSetReplacement(t *testing.T) {
@@ -128,6 +129,57 @@ func TestRealRoutingDisableDestroysOwnSetsOnly(t *testing.T) {
 				t.Fatalf("%s is left", s.SetName)
 			}
 		}
+	}
+}
+
+// A set of a previous instance may be busy at the start. No rule set gives it up
+// later, not even one with the same name if it is a spare set.
+func TestRealRoutingBusyStaleSetIsDestroyedLater(t *testing.T) {
+	defer func() { ipsetDestroy = netlink.IpsetDestroy }()
+	stale := []string{"st_gone_4", "st_x_4", "st_x_t4"}
+	for _, name := range stale {
+		if err := netlink.IpsetCreate(name, "hash:net", netlink.IpsetCreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		defer netlink.IpsetDestroy(name)
+	}
+	left := func() (names []string) {
+		t.Helper()
+		sets, err := listIPSets()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, set := range sets {
+			if strings.HasPrefix(set.SetName, "st_") {
+				names = append(names, set.SetName)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	nh := &Helper{IpsetPrefix: "st_"}
+	nh.IPTables4 = iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))
+	ipsetDestroy = func(string) error { return unix.EBUSY }
+	if err := nh.CleanIPSets(); !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("busy sets were not reported: %v", err)
+	}
+	set := nh.IPSet("x")
+	if err := set.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	ipsetDestroy = netlink.IpsetDestroy
+	if names := left(); !slices.Equal(names, stale) {
+		t.Fatalf("the test has %v, want %v", names, stale)
+	}
+	// The rule set has taken over the set with its name.
+	if err := nh.DestroyUnusedIPSets(); err != nil {
+		t.Fatal(err)
+	}
+	if names := left(); !slices.Equal(names, []string{"st_x_4"}) {
+		t.Fatalf("%v are left, want only the set in use", names)
+	}
+	if err := set.Disable(); err != nil || len(left()) != 0 {
+		t.Fatalf("%v are left: %v", left(), err)
 	}
 }
 
