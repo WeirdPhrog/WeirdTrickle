@@ -25,16 +25,34 @@ type routingGap struct {
 // addresses tells until when each prefix stays. The time is zero for good.
 type addresses map[netip.Prefix]time.Time
 
-// keep reports whether a prefix stays until the given time.
-func (a addresses) keep(p netip.Prefix, until time.Time) bool {
+// has reports whether there is an entry for this very prefix until the given time.
+func (a addresses) has(p netip.Prefix, until time.Time) bool {
 	own, found := a[p]
 	return found && (own.IsZero() || !until.IsZero() && !own.Before(until))
 }
 
+// keeper returns a function that reports whether a prefix stays until the given
+// time, also as part of a wider one: a subnet rule may have an address of a domain.
+func (a addresses) keeper() func(netip.Prefix, time.Time) bool {
+	var lengths []int
+	for p := range a {
+		if !slices.Contains(lengths, p.Bits()) {
+			lengths = append(lengths, p.Bits())
+		}
+	}
+	return func(p netip.Prefix, until time.Time) bool {
+		return a.has(p, until) || slices.ContainsFunc(lengths, func(bits int) bool {
+			wider, err := p.Addr().Prefix(bits)
+			return bits < p.Bits() && err == nil && a.has(wider, until)
+		})
+	}
+}
+
 // include reports whether every prefix of the others stays as long as there.
 func (a addresses) include(others addresses) bool {
+	keep := a.keeper()
 	for p, until := range others {
-		if !a.keep(p, until) {
+		if !keep(p, until) {
 			return false
 		}
 	}
@@ -42,7 +60,7 @@ func (a addresses) include(others addresses) bool {
 }
 
 func (a addresses) extend(p netip.Prefix, until time.Time) {
-	if !a.keep(p, until) {
+	if !a.has(p, until) {
 		a[p] = until
 	}
 }
@@ -98,7 +116,7 @@ func (g *RuleSet) missing(committed bool) addresses {
 		present, _ = g.ipset.List()
 	}
 	missing := g.entries(g.model.Load())
-	maps.DeleteFunc(missing, present.keep)
+	maps.DeleteFunc(missing, present.keeper())
 	return missing
 }
 
@@ -136,7 +154,7 @@ func (c ruleSetChange) checkGaps(gaps []routingGap, order []*RuleSet) error {
 	if c.model.Enable {
 		wanted = c.set.entries(newRuleSetModel(c.model))
 	}
-	maps.DeleteFunc(lost, wanted.keep)
+	maps.DeleteFunc(lost, wanted.keeper())
 	for _, gap := range gaps {
 		if gap.set == c.set {
 			continue

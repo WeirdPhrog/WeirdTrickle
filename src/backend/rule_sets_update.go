@@ -43,11 +43,11 @@ func (a *App) restoreRuleSetsLocked(now time.Time, backoff bool) error {
 	return a.restoreTiersLocked(now, backoff, func(*routingRestoreState) bool { return true })
 }
 
-// restoreTiersLocked restores each tier that has a due set. After a success the
-// other tier is due as well, because its sets may have waited for that.
+// restoreTiersLocked restores each tier that has a due set. Whenever a set has
+// recovered, all others are due as well, because they may have waited for that.
 func (a *App) restoreTiersLocked(now time.Time, backoff bool, due func(*routingRestoreState) bool) error {
 	var errs [2]error
-	restore := func(subscription bool, due func(*routingRestoreState) bool) (restored bool) {
+	restore := func(subscription bool) (restored bool) {
 		sets, err := a.userRuleSets, &errs[0]
 		if subscription {
 			sets, err = a.subscriptionRuleSets, &errs[1]
@@ -58,14 +58,14 @@ func (a *App) restoreTiersLocked(now time.Time, backoff bool, due func(*routingR
 		}) {
 			return false
 		}
-		*err = a.restorePending(sets, subscription, now, backoff)
-		return *err == nil
+		restored, *err = a.restorePending(sets, subscription, now, backoff)
+		return restored
 	}
-	always := func(*routingRestoreState) bool { return true }
-	if restore(false, due) {
-		restore(true, always)
-	} else if restore(true, due) {
-		restore(false, always)
+	// The limit is only a precaution against sets that succeed and fail in turn.
+	for i, idle := 0, 0; idle < 2 && i < 10; i++ {
+		if idle++; restore(i%2 != 0) {
+			due, idle = func(*routingRestoreState) bool { return true }, 0
+		}
 	}
 	a.updateRestoresPending()
 	return errors.Join(errs[:]...)
@@ -78,8 +78,8 @@ func (a *App) updateRestoresPending() {
 }
 
 // restorePending restores the sets of a tier that wait for it, and removes what
-// is left of dropped ones.
-func (a *App) restorePending(sets []*RuleSet, subscription bool, now time.Time, backoff bool) error {
+// is left of dropped ones. It reports whether that has worked for any of them.
+func (a *App) restorePending(sets []*RuleSet, subscription bool, now time.Time, backoff bool) (restored bool, err error) {
 	var changes []ruleSetChange
 	for _, g := range slices.Concat(sets, a.droppedRuleSets) {
 		if g.subscription != subscription || g.restoreState.Load() == nil {
@@ -91,12 +91,12 @@ func (a *App) restorePending(sets []*RuleSet, subscription bool, now time.Time, 
 		}
 		changes = append(changes, ruleSetChange{g, g.Model()})
 	}
-	var err error
 	if len(changes) != 0 {
 		err = a.restore(changes, sets, subscription, false, now, backoff)
 	}
+	restored = slices.ContainsFunc(changes, func(c ruleSetChange) bool { return c.set.restoreState.Load() == nil })
 	a.droppedRuleSets = slices.DeleteFunc(a.droppedRuleSets, func(g *RuleSet) bool { return g.restoreState.Load() == nil })
-	return err
+	return restored, err
 }
 
 // createRuleSet builds a set for a new group or subscription. Its chains and

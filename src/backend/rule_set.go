@@ -353,9 +353,9 @@ func (g *RuleSet) recall() error {
 	had, unread := g.ipset.ListFormer(last.FormerIPSet)
 	wanted := g.entries(g.model.Load())
 	if err = errors.Join(err, unread); err == nil {
-		useful := false
+		useful, inPresent, inFormer := false, present.keeper(), had.keeper()
 		for prefix, until := range wanted {
-			useful = useful || !present.keep(prefix, until) && had.keep(prefix, until)
+			useful = useful || !inPresent(prefix, until) && inFormer(prefix, until)
 		}
 		if !useful {
 			return nil
@@ -415,8 +415,9 @@ func (r *setRoute) discardFormer(from int) {
 // completeFormer adds the addresses that DNS has brought during the edit. Their
 // answers wait until it has ended.
 func (g *RuleSet) completeFormer(former formerContent, had, wanted addresses) error {
+	keep := had.keeper()
 	for prefix, until := range wanted {
-		if !had.keep(prefix, until) {
+		if !keep(prefix, until) {
 			if err := g.ipset.AddFormer(former.FormerIPSet, prefix, until); err != nil {
 				return err
 			}

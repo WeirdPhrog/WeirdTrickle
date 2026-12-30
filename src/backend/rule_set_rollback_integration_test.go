@@ -1383,7 +1383,7 @@ func TestRealRuleSetSyncDNSOfLackingGroup(t *testing.T) {
 	if err := a.routeDNSAddress([]string{"held.example"}, known, until); err == nil {
 		t.Fatal("an address without a route has passed")
 	}
-	if present, err := a.userRuleSets[0].contents(); err != nil || !present.keep(held, until) {
+	if present, err := a.userRuleSets[0].contents(); err != nil || !present.has(held, until) {
 		t.Fatalf("a DNS answer did not extend the time of an address that has to be held: %v %v", present, err)
 	}
 	if err := errors.Join(ask(other, free), ask(shared, free)); err != nil {

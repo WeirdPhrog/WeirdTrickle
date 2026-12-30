@@ -54,6 +54,50 @@ func TestWantedAddresses(t *testing.T) {
 	}
 }
 
+// A subnet has its addresses for as long as it stays, but an entry for the subnet
+// needs all of it.
+func TestAddressesInSubnets(t *testing.T) {
+	soon, later := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
+	a := addresses{
+		netip.MustParsePrefix("192.0.2.0/24"):    {},
+		netip.MustParsePrefix("198.51.100.0/25"): soon,
+		netip.MustParsePrefix("198.51.100.1/32"): soon,
+		netip.MustParsePrefix("2001:db8::/32"):   {},
+		netip.MustParsePrefix("0.0.0.0/3"):       {},
+	}
+	keep := a.keeper()
+	for _, test := range []struct {
+		prefix string
+		until  time.Time
+		want   bool
+	}{
+		{"192.0.2.0/24", time.Time{}, true},
+		{"192.0.2.9/32", time.Time{}, true},
+		{"192.0.2.9/32", later, true},
+		{"192.0.0.0/16", soon, false},
+		{"198.51.100.1/32", soon, true},
+		{"198.51.100.2/32", soon, true},
+		{"198.51.100.2/32", later, false},
+		{"198.51.100.2/32", time.Time{}, false},
+		{"198.51.100.200/32", soon, false},
+		{"31.1.1.1/32", later, true},
+		{"32.1.1.1/32", soon, false},
+		{"2001:db8:1::1/128", later, true},
+		{"2001:db9::1/128", soon, false},
+		{"::1/128", soon, false}, // 0.0.0.0/3 is another family.
+	} {
+		p := netip.MustParsePrefix(test.prefix)
+		if keep(p, test.until) != test.want || a.include(addresses{p: test.until}) != test.want {
+			t.Errorf("%s until %s: want %t", p, test.until, test.want)
+		}
+	}
+	// The kernel gets entries of its own for the addresses of domains, because the
+	// subnet may be removed first.
+	if a.extend(netip.MustParsePrefix("192.0.2.9/32"), soon); len(a) != 6 {
+		t.Error("an address in a subnet is left out")
+	}
+}
+
 // Rules for a family that is switched off must not make a set look incomplete.
 func TestEntriesOfAvailableFamilies(t *testing.T) {
 	working := &iptables.IPTables{}
