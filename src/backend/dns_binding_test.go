@@ -91,6 +91,38 @@ func TestBlockedAnswersAreNotRouted(t *testing.T) {
 	}
 }
 
+// Even if it is not routed, such an answer replaces a CNAME like any other. The next
+// address of the former target must not get into the groups of the blocked name.
+func TestBlockedAnswerReplacesCNAME(t *testing.T) {
+	record := func(a *App, text string) []string {
+		t.Helper()
+		rr, err := dns.NewRR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes, err := a.recordAnswer([]dns.RR{rr}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, route := range routes {
+			names = append(names, route.names...)
+		}
+		return names
+	}
+	for answer, linked := range map[string]bool{
+		"A 0.0.0.0": false, "A 127.0.0.1": false, "AAAA ::": false, "AAAA ::1": false, "AAAA ::ffff:0.0.0.0": false,
+		"HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::1": true, // Hints can coexist with a CNAME.
+	} {
+		a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
+		record(a, "www.example. 60 IN CNAME cdn.example.")
+		record(a, "www.example. 60 IN "+answer)
+		if names := record(a, "cdn.example. 60 IN A 192.0.2.1"); slices.Contains(names, "www.example") != linked {
+			t.Errorf("%s: the address of the CDN belongs to %v", answer, names)
+		}
+	}
+}
+
 func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
 	address, _ := dns.NewRR("target.example. 60 IN A 192.0.2.1")

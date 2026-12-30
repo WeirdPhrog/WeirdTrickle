@@ -326,13 +326,17 @@ func (a *App) recordAnswer(records []dns.RR, additional time.Duration) ([]dnsRou
 			errs = append(errs, fmt.Errorf("invalid address for %s", name))
 			return
 		}
+		hint := header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB
 		// Upstream blocklists answer with these. They have no route, and sets that
 		// share them would have to wait for each other.
 		if ip.IsUnspecified() || ip.IsLoopback() {
+			if !hint {
+				a.recordsCache.DetachAlias(name) // The same as AddAddress does.
+			}
 			return
 		}
 		record := a.recordsCache.AddAddress
-		if header.Rrtype == dns.TypeHTTPS || header.Rrtype == dns.TypeSVCB {
+		if hint {
 			record = a.recordsCache.AddHint
 		}
 		until := record(name, ip, routingTTL(header.Ttl, additional))
