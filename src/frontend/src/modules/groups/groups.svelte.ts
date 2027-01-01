@@ -311,7 +311,9 @@ export class GroupsStore extends ListStore<Group> {
   deleteRuleFromGroup = (group_index: number, rule_index: number) => {
     const group = this.data[group_index];
     if (!group) return;
-    group.rules.splice(rule_index, 1);
+    // Another group may have a rule with the same ID, which can move here later.
+    const [removed] = group.rules.splice(rule_index, 1);
+    if (removed) this.forcedRuleIdsByItem.get(group.id)?.delete(removed.id);
     this.markOrderChanged();
   };
 
@@ -349,7 +351,7 @@ export class GroupsStore extends ListStore<Group> {
           movedRule.id = randomId();
         } while (targetIds.has(movedRule.id));
       }
-      if (this.forcedRuleIdsByItem.get(sourceGroup.id)?.has(sourceId)) {
+      if (this.forcedRuleIdsByItem.get(sourceGroup.id)?.delete(sourceId)) {
         this.forceVisibleRule(targetGroup.id, movedRule.id);
       }
     }
