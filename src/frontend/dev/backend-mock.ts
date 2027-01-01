@@ -4,6 +4,8 @@ const PORT = 6969;
 const TOKEN = "magitrickle_mock_token_2026";
 
 const interfaces: Interfaces["interfaces"] = [
+  { id: "blackhole" },
+  { id: "direct" },
   { id: "nwg0" },
   { id: "longinterf" },
   { id: "eth1" },
