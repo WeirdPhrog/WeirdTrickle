@@ -24,6 +24,24 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &output
 }
 
+// must ends the test, or the subtest whose t it gets, if err is not nil.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ruleValues copies the rules, so that a comparison with them also notices a
+// change in place.
+func ruleValues(rules []*models.SubscriptionRule) []models.SubscriptionRule {
+	values := make([]models.SubscriptionRule, len(rules))
+	for i, rule := range rules {
+		values[i] = *rule
+	}
+	return values
+}
+
 func (a *App) ReplaceGroups(groups []*models.Group) error {
 	_, r := a.GroupSnapshot()
 	_, err := a.ReplaceGroupsIfCurrent(groups, r)

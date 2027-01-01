@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,21 +23,18 @@ import (
 func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
 	for _, body := range []string{"", " \r\n\t", "# temporarily empty, try later\n"} {
 		t.Run(body, func(t *testing.T) {
-			var requests atomic.Int32
-			var recovered atomic.Bool
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				if recovered.Load() {
-					_, _ = w.Write([]byte("old.example\n"))
-				} else {
-					_, _ = w.Write([]byte(body))
-				}
-			}))
-			defer server.Close()
+			requests := 0
 			id := intID.ID{1}
-			rule := &models.SubscriptionRule{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: false}
-			sub := &models.Subscription{ID: id, URL: server.URL, Enable: true, Interval: 60, LastCheck: 1, LastUpdate: 1, Rules: []*models.SubscriptionRule{rule}}
-			a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{sub}}
+			rules := []*models.SubscriptionRule{
+				{ID: intID.ID{2}, Rule: "off.example", Type: models.RuleTypeDomain, Enable: false},
+				{ID: intID.ID{3}, Rule: "on.example", Type: models.RuleTypeDomain, Enable: true},
+			}
+			unchanged := ruleValues(rules)
+			sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 60, LastCheck: 1, LastUpdate: 1, Rules: rules}
+			a := &App{subscriptions: []*models.Subscription{sub}, subscriptionFetch: func(context.Context, string, string) (string, error) {
+				requests++
+				return body, nil
+			}}
 			now := time.Unix(1800000000, 0)
 			for _, offset := range []time.Duration{0, 75 * time.Second, 2 * time.Minute} {
 				if changed, err := a.SyncDueSubscriptions(now.Add(offset)); changed || err != nil {
@@ -48,14 +44,14 @@ func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
 			if _, changed, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); !errors.Is(err, app.ErrSubscriptionFetch) || changed {
 				t.Fatalf("empty manual refresh succeeded: %t, %v", changed, err)
 			}
-			if requests.Load() != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || len(sub.Rules) != 1 || sub.Rules[0] != rule || sub.LastCheck != 1 || sub.LastUpdate != 1 {
+			if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || !slices.Equal(ruleValues(sub.Rules), unchanged) || sub.LastCheck != 1 || sub.LastUpdate != 1 {
 				t.Fatal("empty response lost rules, timestamps, or retry backoff")
 			}
-			recovered.Store(true)
+			body = "off.example\non.example\n"
 			if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err != nil {
 				t.Fatal(err)
 			}
-			if requests.Load() != 4 || len(a.subscriptionRetries) != 0 || sub.Rules[0] != rule {
+			if requests != 4 || len(a.subscriptionRetries) != 0 || !slices.Equal(ruleValues(sub.Rules), unchanged) {
 				t.Fatal("manual recovery did not retain overrides and clear backoff")
 			}
 		})
@@ -161,38 +157,32 @@ func TestManualSyncLeavesSavingToCaller(t *testing.T) {
 }
 
 func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.T) {
-	var requests atomic.Int32
-	var success atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if !success.Load() {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte("vpn.example\n"))
-	}))
-	defer server.Close()
+	requests, fetchErr := 0, errors.New("unavailable")
 	id := intID.ID{1}
-	rule := &models.SubscriptionRule{ID: intID.ID{2}, Rule: "vpn.example", Type: models.RuleTypeDomain, Enable: true}
-	sub := &models.Subscription{ID: id, URL: server.URL, Enable: true, Interval: 86400, LastUpdate: 1, Rules: []*models.SubscriptionRule{rule}}
-	a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{sub}}
+	rules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "vpn.example", Type: models.RuleTypeDomain, Enable: true}}
+	unchanged := ruleValues(rules)
+	sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 86400, LastUpdate: 1, Rules: rules}
+	a := &App{subscriptions: []*models.Subscription{sub}, subscriptionFetch: func(context.Context, string, string) (string, error) {
+		requests++
+		return "vpn.example", fetchErr
+	}}
 	now := time.Unix(1800000000, 0)
 	for _, offset := range []time.Duration{0, 75 * time.Second, 2 * time.Minute} {
 		if _, err := a.syncDueSubscriptions(context.Background(), now.Add(offset)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if requests.Load() != 2 {
-		t.Fatalf("retry was not delayed after repeated failures: %d attempts", requests.Load())
+	if requests != 2 {
+		t.Fatalf("retry was not delayed after repeated failures: %d attempts", requests)
 	}
-	if sub.Rules[0] != rule || sub.LastUpdate != 1 || sub.LastCheck != 0 {
+	if !slices.Equal(ruleValues(sub.Rules), unchanged) || sub.LastUpdate != 1 || sub.LastCheck != 0 {
 		t.Fatal("failed download changed the last good subscription")
 	}
-	success.Store(true)
+	fetchErr = nil
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 3 || len(a.subscriptionRetries) != 0 {
+	if requests != 3 || len(a.subscriptionRetries) != 0 {
 		t.Fatal("manual sync did not bypass and reset the retry delay")
 	}
 }
@@ -291,19 +281,18 @@ func TestSubscriptionBackoffIsBoundedAndDoesNotDelayChangedURL(t *testing.T) {
 }
 
 func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		_, _ = w.Write([]byte("new.example\n"))
-	}))
-	defer server.Close()
+	requests := 0
 	id := intID.ID{1}
 	oldRules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: true}}
+	unchanged := ruleValues(oldRules)
 	// Duplicate runtime IDs cause a deterministic apply failure without kernel
-	// privileges. Successful HTTP downloads must not reset the apply backoff.
-	a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{
-		{ID: id, URL: server.URL, Enable: true, Interval: 60, Rules: oldRules},
-		{ID: id, URL: server.URL, Enable: true, Interval: 0, Rules: oldRules},
+	// privileges. Successful downloads must not reset the apply backoff.
+	a := &App{subscriptions: []*models.Subscription{
+		{ID: id, URL: "https://a.example", Enable: true, Interval: 60, Rules: oldRules},
+		{ID: id, URL: "https://a.example", Enable: true, Interval: 0, Rules: oldRules},
+	}, subscriptionFetch: func(context.Context, string, string) (string, error) {
+		requests++
+		return "new.example", nil
 	}, configLoadErr: errors.New("test: skip writing configuration")}
 	now := time.Unix(1800000000, 0)
 	for _, offset := range []time.Duration{0, 75 * time.Second} {
@@ -314,23 +303,23 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	if _, err := a.SyncDueSubscriptions(now.Add(2 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 2 || a.subscriptionRetries[id].delay != 2*time.Minute {
-		t.Fatalf("apply failures kept fetching every minute: %d requests, retry=%+v", requests.Load(), a.subscriptionRetries[id])
+	if requests != 2 || a.subscriptionRetries[id].delay != 2*time.Minute {
+		t.Fatalf("apply failures kept fetching every minute: %d requests, retry=%+v", requests, a.subscriptionRetries[id])
 	}
-	if a.subscriptions[0].Rules[0] != oldRules[0] || a.subscriptions[0].LastCheck != 0 || a.subscriptions[0].RulesRevision != "" || a.subscriptionRevision != "" {
+	if !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) || a.subscriptions[0].LastCheck != 0 || a.subscriptions[0].RulesRevision != "" || a.subscriptionRevision != "" {
 		t.Fatal("failed apply changed the last good subscription")
 	}
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err == nil {
 		t.Fatal("manual apply unexpectedly succeeded")
 	}
-	if requests.Load() != 3 || a.subscriptionRetries[id].delay != 4*time.Minute {
-		t.Fatal("a failed manual apply reset the retry delay")
+	if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) {
+		t.Fatal("a failed manual apply changed the rules or reset the retry delay")
 	}
 	a.subscriptions = a.subscriptions[:1]
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 4 || len(a.subscriptionRetries) != 0 || a.subscriptions[0].Rules[0].Rule != "new.example" {
+	if requests != 4 || len(a.subscriptionRetries) != 0 || a.subscriptions[0].Rules[0].Rule != "new.example" {
 		t.Fatal("manual recovery did not bypass and reset the apply backoff")
 	}
 }
@@ -370,84 +359,47 @@ func TestFailedFirstRefreshDoesNotSaveConfig(t *testing.T) {
 }
 
 func TestUnsupportedDownloadedRuleRetainsRulesAndBacksOff(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		_, _ = w.Write([]byte("not a supported rule"))
-	}))
-	defer server.Close()
+	requests := 0
 	id := intID.ID{1}
 	rules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: true}}
-	a := &App{subscriptionFetch: fetchSubscriptionFixture, subscriptions: []*models.Subscription{{ID: id, URL: server.URL, Enable: true, Interval: 60, Rules: rules}}}
+	unchanged := ruleValues(rules)
+	a := &App{subscriptions: []*models.Subscription{{ID: id, URL: "https://a.example", Enable: true, Interval: 60, Rules: rules}},
+		subscriptionFetch: func(context.Context, string, string) (string, error) {
+			requests++
+			return "not a supported rule", nil
+		}}
 	now := time.Unix(1800000000, 0)
 	for _, offset := range []time.Duration{0, 75 * time.Second, 2 * time.Minute} {
 		if _, err := a.SyncDueSubscriptions(now.Add(offset)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if requests.Load() != 2 || a.subscriptions[0].Rules[0] != rules[0] || a.subscriptions[0].LastUpdate != 0 {
+	if requests != 2 || !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) || a.subscriptions[0].LastUpdate != 0 {
 		t.Fatal("an unsupported downloaded rule was published or retried without backoff")
 	}
 }
 
 func TestSyncSubscriptionByIDUsesOverrideURLAndPersistsURL(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/old":
-			_, _ = w.Write([]byte("old.example.com\n"))
-		case "/new":
-			_, _ = w.Write([]byte("new.example.com\n"))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	subID := intID.ID{0xa1, 0xb2, 0xc3, 0xd4}
-	app := &App{
-		subscriptionFetch: fetchSubscriptionFixture,
-		subscriptions: []*models.Subscription{
-			{
-				ID:     subID,
-				Enable: true,
-				URL:    server.URL + "/old",
-				Rules: []*models.SubscriptionRule{
-					{
-						ID:     intID.ID{0x11, 0x22, 0x33, 0x44},
-						Rule:   "old.example.com",
-						Type:   models.RuleTypeDomain,
-						Enable: true,
-					},
-				},
-			},
+	id := intID.ID{1}
+	a := &App{
+		subscriptions: []*models.Subscription{{ID: id, Enable: true, URL: "https://old.example", Rules: []*models.SubscriptionRule{
+			{ID: intID.ID{2}, Rule: "old.example.com", Type: models.RuleTypeDomain, Enable: true},
+		}}},
+		subscriptionFetch: func(_ context.Context, url, _ string) (string, error) {
+			return map[string]string{"https://old.example": "old.example.com", "https://new.example": "new.example.com"}[url], nil
 		},
 	}
 
-	updated, changed, err := app.SyncSubscriptionByID(subID, time.Unix(1800000000, 0), server.URL+"/new")
-	if err != nil {
-		t.Fatalf("SyncSubscriptionByID returned error: %v", err)
+	updated, changed, err := a.SyncSubscriptionByID(id, time.Unix(1800000000, 0), "https://new.example")
+	if err != nil || !changed {
+		t.Fatalf("sync: changed=%t, %v", changed, err)
 	}
-	if !changed {
-		t.Fatal("SyncSubscriptionByID changed = false, want true")
+	if updated.URL != "https://new.example" || len(updated.Rules) != 1 || updated.Rules[0].Rule != "new.example.com" {
+		t.Errorf("returned URL %s, rules %+v", updated.URL, updated.Rules)
 	}
-	if updated.URL != server.URL+"/new" {
-		t.Fatalf("updated URL = %q, want %q", updated.URL, server.URL+"/new")
+	if stored := a.subscriptions[0]; stored.URL != "https://new.example" || len(stored.Rules) != 1 || stored.Rules[0].Rule != "new.example.com" {
+		t.Errorf("stored URL %s, rules %+v", stored.URL, stored.Rules)
 	}
-	if len(updated.Rules) != 1 || updated.Rules[0].Rule != "new.example.com" {
-		t.Fatalf("updated rules = %#v, want new.example.com", updated.Rules)
-	}
-
-	app.WithSubscriptions(func(snapshot []*models.Subscription) {
-		if len(snapshot) != 1 {
-			t.Fatalf("stored subscriptions = %d, want 1", len(snapshot))
-		}
-		if snapshot[0].URL != server.URL+"/new" {
-			t.Fatalf("stored URL = %q, want %q", snapshot[0].URL, server.URL+"/new")
-		}
-		if len(snapshot[0].Rules) != 1 || snapshot[0].Rules[0].Rule != "new.example.com" {
-			t.Fatalf("stored rules = %#v, want new.example.com", snapshot[0].Rules)
-		}
-	})
 }
 
 func TestAutoRefreshPublishesRevisionWithRules(t *testing.T) {
@@ -526,6 +478,7 @@ func TestAutoRefreshConflictsOnlyWithAffectedRules(t *testing.T) {
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, "a.example", "new.example", 1), 409)
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, `"name":"A"`, `"lastUpdate":1`, 1), 409)
 	send(t, a, "PUT", "", "initial", strings.ReplaceAll(stale, `,"rulesRevision":""`, ""), 409)
+	send(t, a, "PUT", "", "initial", strings.ReplaceAll(draft, `,"rulesRevision":""`, ""), 409)
 	send(t, a, "PUT", "", "initial", strings.Replace(draft, `,"rulesRevision":""`, "", 1), 409)
 	body := send(t, a, "PUT", "", "initial", draft, 200)
 	var saved types.SubscriptionsSavedRes
@@ -581,37 +534,6 @@ func TestRefreshBetweenSubscriptionReadAndWrite(t *testing.T) {
 	}
 	if draft.RulesRevision != "fresh" || draft.LastCheck != 2 || draft.LastUpdate != 2 || len(draft.Rules) != 1 || draft.Rules[0] != live.Rules[0] {
 		t.Fatalf("lost concurrent update: %#v", draft)
-	}
-}
-
-func TestLegacyMetadataSaveDoesNotAuthorizeStaleRules(t *testing.T) {
-	a := &App{subscriptionRevision: "initial", subscriptions: []*models.Subscription{
-		{ID: intID.ID{1}, Name: "A", Enable: true, Interval: 60, URL: "https://a.example",
-			Rules: []*models.SubscriptionRule{{ID: intID.ID{3}, Type: "namespace", Rule: "old.example", Enable: true}}},
-		{ID: intID.ID{2}, Name: "B", Enable: true, URL: "https://b.example"},
-	}, subscriptionFetch: func(context.Context, string, string) (string, error) { return "fresh.example", nil },
-		configLoadErr: errors.New("test: skip writing configuration")}
-	if changed, err := a.SyncDueSubscriptions(time.Unix(1800000000, 0)); err != nil || !changed {
-		t.Fatalf("refresh: changed=%t, err=%v", changed, err)
-	}
-	put := func(revision, body string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest("PUT", "/subscriptions?save=false&revision="+revision, strings.NewReader(body)))
-		return w
-	}
-	const draft = `{"subscriptions":[{"id":"01000000","name":"A","url":"https://a.example"},{"id":"02000000","name":"renamed","url":"https://b.example"}]}`
-	w := put("initial", draft)
-	if w.Code == http.StatusConflict {
-		return
-	}
-	var saved struct{ Revision string }
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.Revision == "" {
-		t.Fatalf("unexpected metadata response: %d %s", w.Code, w.Body.String())
-	}
-	stale := strings.Replace(draft, `"name":"A"`, `"name":"A","rules":[{"id":"03000000","rule":"old.example","type":"namespace","enable":false}]`, 1)
-	w = put(saved.Revision, stale)
-	if w.Code != http.StatusConflict || len(a.subscriptions[0].Rules) != 1 || a.subscriptions[0].Rules[0].Rule != "fresh.example" {
-		t.Fatalf("metadata-only save enabled stale write: %d %s", w.Code, w.Body.String())
 	}
 }
 

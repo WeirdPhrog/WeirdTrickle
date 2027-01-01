@@ -53,18 +53,10 @@ func TestAnswerDoesNotOutliveItsRoutes(t *testing.T) {
 		{^uint32(0), time.Hour, time.Millisecond, maxRoutingTTL - 1},
 	} {
 		for _, data := range []string{"A 192.0.2.1", "AAAA 2001:db8::1", "CNAME target.example.", "HTTPS 1 .", "SVCB 1 ."} {
-			rr, err := dns.NewRR("site.example. IN " + data)
-			if err != nil {
-				t.Fatal(err)
-			}
+			msg := dns.Msg{Answer: parseRecords(t, "site.example. IN "+data), Ns: parseRecords(t, "site.example. 3 IN TXT text")}
+			msg.SetEdns0(1232, true)
+			rr, text := msg.Answer[0], msg.Ns[0]
 			rr.Header().Ttl = test.ttl
-			text, err := dns.NewRR("site.example. 3 IN TXT text")
-			if err != nil {
-				t.Fatal(err)
-			}
-			opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
-			opt.SetDo()
-			msg := dns.Msg{Answer: []dns.RR{rr}, Ns: []dns.RR{text}, Extra: []dns.RR{opt}}
 			limited, err := limitTTLs(msg, test.additional, test.elapsed)
 			if (err != nil) != (test.want < 0) {
 				t.Errorf("%+v, %s: %v", test, data, err)
@@ -85,14 +77,9 @@ func TestAnswerDoesNotOutliveItsRoutes(t *testing.T) {
 
 // Nearly every answer stays as it is, so the check must not cost memory.
 func TestUnchangedAnswerIsNotCopied(t *testing.T) {
-	var msg dns.Msg
-	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} {
-		rr, err := dns.NewRR("site.example. 60 IN A " + ip)
-		if err != nil {
-			t.Fatal(err)
-		}
-		msg.Answer = append(msg.Answer, rr)
-	}
+	msg := dns.Msg{Answer: parseRecords(t,
+		"site.example. 60 IN A 192.0.2.1", "site.example. 60 IN A 192.0.2.2",
+		"site.example. 60 IN A 192.0.2.3", "site.example. 60 IN A 192.0.2.4")}
 	msg.SetEdns0(1232, false)
 	if allocations := testing.AllocsPerRun(100, func() {
 		if limited, err := limitTTLs(msg, time.Hour, time.Millisecond); limited != nil || err != nil {

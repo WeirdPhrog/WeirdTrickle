@@ -21,22 +21,13 @@ import (
 
 func TestServiceBindingAddressesAndIPv6Filtering(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-	msg := dns.Msg{Answer: []dns.RR{}}
-	for _, text := range []string{
-		"www.example. 120 IN HTTPS 1 first.example. ipv4hint=192.0.2.10 ipv6hint=2001:db8::10",
-		"www.example. 120 IN HTTPS 2 second.example.",
-		"service.example. 120 IN SVCB 0 www.example.",
-		"alias.example. 120 IN CNAME service.example.",
-	} {
-		rr, err := dns.NewRR(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		msg.Answer = append(msg.Answer, rr)
-	}
-	for _, text := range []string{"first.example. 120 IN A 192.0.2.11", "second.example. 120 IN AAAA 2001:db8::12"} {
-		rr, _ := dns.NewRR(text)
-		msg.Extra = append(msg.Extra, rr)
+	msg := dns.Msg{
+		Answer: parseRecords(t,
+			"www.example. 120 IN HTTPS 1 first.example. ipv4hint=192.0.2.10 ipv6hint=2001:db8::10",
+			"www.example. 120 IN HTTPS 2 second.example.",
+			"service.example. 120 IN SVCB 0 www.example.",
+			"alias.example. 120 IN CNAME service.example."),
+		Extra: parseRecords(t, "first.example. 120 IN A 192.0.2.11", "second.example. 120 IN AAAA 2001:db8::12"),
 	}
 	response, err := a.dnsResponseHook(nil, dns.Msg{}, msg, "udp")
 	if err != nil {
@@ -58,8 +49,8 @@ func TestServiceBindingAddressesAndIPv6Filtering(t *testing.T) {
 	if len(msg.Answer[0].(*dns.HTTPS).Value) != 2 {
 		t.Fatal("filter changed the original response")
 	}
-	mandatory, _ := dns.NewRR("www.example. 60 IN HTTPS 1 . mandatory=ipv6hint ipv6hint=2001:db8::10")
-	if got, _ := withoutIPv6([]dns.RR{mandatory}); len(got) != 0 {
+	mandatory := parseRecords(t, "www.example. 60 IN HTTPS 1 . mandatory=ipv6hint ipv6hint=2001:db8::10")
+	if got, _ := withoutIPv6(mandatory); len(got) != 0 {
 		t.Fatal("record retained after removing a mandatory parameter")
 	}
 	a.config.DNSProxy.DisableDropAAAA = true
@@ -74,17 +65,9 @@ func TestServiceBindingAddressesAndIPv6Filtering(t *testing.T) {
 // have to wait for each other after a failure.
 func TestBlockedAnswersAreNotRouted(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-	var records []dns.RR
-	for _, text := range []string{
+	records := parseRecords(t,
 		"ads.example. 60 IN A 0.0.0.0", "ads.example. 60 IN A 127.0.0.1", "ads.example. 60 IN A 192.0.2.1",
-		"ads.example. 60 IN AAAA ::", "ads.example. 60 IN AAAA ::1", "ads.example. 60 IN HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::",
-	} {
-		rr, err := dns.NewRR(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		records = append(records, rr)
-	}
+		"ads.example. 60 IN AAAA ::", "ads.example. 60 IN AAAA ::1", "ads.example. 60 IN HTTPS 1 . ipv4hint=0.0.0.0 ipv6hint=::")
 	routes, err := a.recordAnswer(records, time.Hour)
 	if known := a.recordsCache.GetAddresses("ads.example"); err != nil || len(known) != 1 || len(routes) == 0 ||
 		slices.ContainsFunc(routes, func(r dnsRoute) bool { return !r.ip.Equal(net.IPv4(192, 0, 2, 1)) }) {
@@ -264,9 +247,8 @@ func TestTruncatedAnswerIsRoutedWithoutItsLinks(t *testing.T) {
 
 func TestDNSAliasesLearnedBeforeAddresses(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
-	address, _ := dns.NewRR("target.example. 60 IN A 192.0.2.1")
-	alias, _ := dns.NewRR("owner.example. 60 IN CNAME target.example.")
-	if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{address, alias}}, nil, "udp"); err != nil {
+	answer := parseRecords(t, "target.example. 60 IN A 192.0.2.1", "owner.example. 60 IN CNAME target.example.")
+	if _, err := a.handleMessage(dns.Msg{Answer: answer}, nil, "udp"); err != nil {
 		t.Fatal(err)
 	}
 	addresses := a.recordsCache.GetAddresses("owner.example")
@@ -283,11 +265,7 @@ func TestHintsDoNotDetachCNAME(t *testing.T) {
 		"app.example. 30 IN SVCB 1 . ipv6hint=2001:db8::1",
 		"edge.example. 60 IN A 192.0.2.2",
 	} {
-		rr, err := dns.NewRR(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{rr}}, nil, "udp"); err != nil {
+		if _, err := a.handleMessage(dns.Msg{Answer: parseRecords(t, text)}, nil, "udp"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -299,9 +277,8 @@ func TestHintsDoNotDetachCNAME(t *testing.T) {
 func TestDirectAnswerDetachesFormerTargetBeforeProcessingAddresses(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig, recordsCache: recordsCache.New()}
 	a.recordsCache.AddAlias("app.example", "old.example", 120)
-	target, _ := dns.NewRR("old.example. 60 IN A 192.0.2.3")
-	direct, _ := dns.NewRR("app.example. 60 IN A 192.0.2.2")
-	if _, err := a.handleMessage(dns.Msg{Answer: []dns.RR{target, direct}}, nil, "udp"); err != nil {
+	answer := parseRecords(t, "old.example. 60 IN A 192.0.2.3", "app.example. 60 IN A 192.0.2.2")
+	if _, err := a.handleMessage(dns.Msg{Answer: answer}, nil, "udp"); err != nil {
 		t.Fatal(err)
 	}
 	got := a.recordsCache.GetAddresses("app.example")
@@ -368,15 +345,7 @@ func TestNewCNAMEDoesNotInheritFormerAddresses(t *testing.T) {
 				a.publishConfigLocked()
 				answer := func(records ...string) {
 					t.Helper()
-					var msg dns.Msg
-					for _, text := range records {
-						rr, err := dns.NewRR(text)
-						if err != nil {
-							t.Fatal(err)
-						}
-						msg.Answer = append(msg.Answer, rr)
-					}
-					if _, err := a.handleMessage(msg, nil, "udp"); err != nil {
+					if _, err := a.handleMessage(dns.Msg{Answer: parseRecords(t, records...)}, nil, "udp"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -437,12 +406,8 @@ func TestRebuildMatchesRoutedAddresses(t *testing.T) {
 				add := func(format string, args ...any) time.Time {
 					ttl := 1 + random.IntN(20)
 					text := fmt.Sprintf(format, append([]any{ttl}, args...)...)
-					rr, err := dns.NewRR(text)
-					if err != nil {
-						t.Fatal(err)
-					}
-					log = append(log, now.Format("05 ")+rr.String())
-					answer = append(answer, rr)
+					log = append(log, now.Format("05 ")+text)
+					answer = append(answer, parseRecords(t, text)...)
 					return now.Add(time.Duration(ttl) * time.Second)
 				}
 				address := func(name string) {

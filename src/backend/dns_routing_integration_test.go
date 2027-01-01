@@ -167,18 +167,12 @@ func TestRealRuleSetSyncDNSBindings(t *testing.T) {
 // Two answers with different CNAMEs give the client two addresses. A change of
 // the group's rules rebuilds the set and must keep both.
 func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	nh, err := netfilterTools.New("DK_", "dk_", false, true, 32000)
-	check(err)
+	must(t, err)
 	for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
-		check(nh.IPTables4.RegisterChainPatch(table, chain))
+		must(t, nh.IPTables4.RegisterChainPatch(table, chain))
 	}
-	check(nh.InitRouting())
+	must(t, nh.InitRouting())
 	defer nh.CleanIPTables()
 	for i, tc := range []struct{ name, answer, extra string }{
 		{"A", "%s. 120 IN A %s", ""},
@@ -196,13 +190,13 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 				}
 				return g
 			}
-			check(a.AddGroup(group("www.example")))
+			must(t, a.AddGroup(group("www.example")))
 			g := a.userRuleSets[0]
 			defer g.Disable()
 			record := func(format string, args ...any) dns.RR {
 				t.Helper()
 				rr, err := dns.NewRR(fmt.Sprintf(format, args...))
-				check(err)
+				must(t, err)
 				return rr
 			}
 			for cdn, ip := range map[string]string{"one.example": "192.0.2.1", "two.example": "192.0.2.2"} {
@@ -214,12 +208,12 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 					msg.Extra = []dns.RR{record(tc.extra, cdn, ip)}
 				}
 				_, err := a.handleMessage(msg, nil, "udp")
-				check(err)
+				must(t, err)
 			}
 			assertBoth := func(when string) {
 				t.Helper()
 				subnets, err := g.ListSubnets()
-				check(err)
+				must(t, err)
 				for _, host := range []string{"192.0.2.1/32", "192.0.2.2/32"} {
 					if subnets[netip.MustParsePrefix(host)].IsZero() {
 						t.Fatalf("%s: no route for %s in %v", when, host, subnets)
@@ -227,7 +221,7 @@ func TestRealRuleSetSyncKeepsAddressesOfFormerCNAME(t *testing.T) {
 				}
 			}
 			assertBoth("after the answers")
-			check(a.UpdateGroup(group("www.example", "other.example")))
+			must(t, a.UpdateGroup(group("www.example", "other.example")))
 			assertBoth("after a rule change")
 		})
 	}

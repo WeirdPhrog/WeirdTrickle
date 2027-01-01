@@ -1,4 +1,4 @@
-package tests
+package v1_test
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,31 @@ import (
 	"magitrickle/models"
 	"magitrickle/utils/intID"
 )
+
+// unsavedApp fails the test instead of writing the settings of this machine.
+type unsavedApp struct {
+	*magitrickle.App
+	t *testing.T
+}
+
+func (a unsavedApp) SaveConfig() error {
+	a.t.Error("the settings were saved without a request")
+	return nil
+}
+
+func TestCreateGroup(t *testing.T) {
+	a := unsavedApp{&magitrickle.App{}, t}
+	w := httptest.NewRecorder()
+	v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/groups", strings.NewReader(`{"name":"new"}`)))
+	var created types.GroupRes
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusOK || created.Name != "new" || !created.Enable {
+		t.Fatalf("unexpected response: %d %s, %v", w.Code, w.Body, err)
+	}
+	groups := a.UserGroups()
+	if len(groups) != 1 || groups[0].Model().Name != "new" || created.ID.IsZero() || groups[0].Model().ID != created.ID {
+		t.Fatalf("the group was not added as reported: %s", w.Body)
+	}
+}
 
 func TestGroupEditsKeepSnapshots(t *testing.T) {
 	a := &magitrickle.App{}
