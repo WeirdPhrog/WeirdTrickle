@@ -57,6 +57,18 @@ body {
   overflow-x: hidden;
 }
 
+/* lib/dnd: from pressing a grip to the end of the drag */
+html:is(.dnd-possible, .dnd-dragging),
+html:is(.dnd-possible, .dnd-dragging) * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.dnd-dragging,
+html.dnd-dragging * {
+  cursor: grabbing !important;
+}
+
 html.has-overlay-scrollbar,
 body.has-overlay-scrollbar {
   scrollbar-width: none;

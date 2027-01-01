@@ -9,12 +9,7 @@
   import GroupPanel from "./components/GroupPanel.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
-  import {
-    GROUPS_STORE_CONTEXT,
-    GroupsStore,
-    type GroupDragData,
-    type GroupDropSlotData,
-  } from "./groups.svelte";
+  import { GROUPS_STORE_CONTEXT, GroupsStore } from "./groups.svelte";
 
   import { droppable } from "../../lib/dnd";
   import { parseConfig, type Group, type Rule } from "../../types";
@@ -218,12 +213,10 @@
             class="group-drop-slot group-drop-slot--top"
             aria-hidden="true"
             use:droppable={{
-              data: { group_index, insert: "before" } as GroupDropSlotData,
+              data: { group_index, insert: "before" },
               scope: "group",
-              canDrop: (source: GroupDragData, target: GroupDropSlotData) =>
-                store.canDropGroup(source, target),
-              dropEffect: "move",
-              onDrop: store.handleGroupSlotDrop,
+              canDrop: store.canDropItem,
+              onDrop: store.dropItem,
             }}
           ></div>
         {/if}
@@ -246,11 +239,10 @@
           class="group-drop-slot group-drop-slot--bottom"
           aria-hidden="true"
           use:droppable={{
-            data: { group_index, insert: "after" } as GroupDropSlotData,
+            data: { group_index, insert: "after" },
             scope: "group",
-            canDrop: store.canDropGroup,
-            dropEffect: "move",
-            onDrop: store.handleGroupSlotDrop,
+            canDrop: store.canDropItem,
+            onDrop: store.dropItem,
           }}
         ></div>
       </div>

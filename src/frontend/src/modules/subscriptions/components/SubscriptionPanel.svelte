@@ -161,13 +161,6 @@
     const date = new Date(timestamp * 1000);
     return `${lastUpdateDateFormatter.format(date)} ${lastUpdateTimeFormatter.format(date)}`;
   }
-
-  type SubscriptionDnD = {
-    group_id: string;
-    group_index: number;
-    name: string;
-    count: number;
-  };
 </script>
 
 <svelte:window bind:innerWidth={client_width} />
@@ -179,15 +172,9 @@
     role="listitem"
     data-uuid={subscription.id}
     use:draggable={{
-      data: {
-        group_id: subscription.id,
-        group_index: subscription_index,
-        name: subscription.name,
-        count: subscription.rules.length,
-      } as SubscriptionDnD,
+      data: { group_index: subscription_index },
       scope: "subscription",
       handle: ".subscription-grip",
-      effects: { effectAllowed: "move", dropEffect: "move" },
       dragImage: (node) =>
         createDragPreview({
           sourceEl: (node.querySelector(".subscription-header") ?? node) as HTMLElement,

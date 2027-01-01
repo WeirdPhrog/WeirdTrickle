@@ -238,13 +238,10 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.dataRevision, 2);
   });
 
-  it("handleGroupSlotDrop applies group reorder semantics", () => {
+  it("dropping a group into a slot reorders the groups", () => {
     const store = createStore([makeGroup("a"), makeGroup("b"), makeGroup("c")]);
 
-    store.handleGroupSlotDrop(
-      { group_id: "a", group_index: 0, name: "group-a", color: "#111111", count: 0 },
-      { group_index: 2, insert: "before" },
-    );
+    store.dropItem({ group_index: 0 }, { group_index: 2, insert: "before" });
 
     assert.deepStrictEqual(groupIds(store), ["b", "a", "c"]);
     assert.strictEqual(store.dataRevision, 1);

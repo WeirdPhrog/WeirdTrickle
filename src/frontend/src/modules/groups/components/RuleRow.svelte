@@ -45,24 +45,9 @@
     store.markDataRevision();
   }
 
-  type DnDTransferData = {
-    rule_id: string;
-    group_id: string;
-    rule_index: number;
-    group_index: number;
-    name?: string;
-    drop_position?: "before" | "after";
-  };
-
   let dropEdge = $state<"before" | "after">("before");
 
-  const dropData = $derived<DnDTransferData>({
-    rule_id,
-    group_id,
-    rule_index,
-    group_index,
-    drop_position: dropEdge,
-  });
+  const dragData = $derived({ rule_id, group_id, rule_index, group_index });
 
   const searchQuery = $derived(store.normalizedSearch);
   const nameHighlightParts = $derived(highlightParts(rule.name, searchQuery));
@@ -100,24 +85,20 @@
     dropEdge = "before";
   });
 
-  function handlerDrop(source: DnDTransferData, target: DnDTransferData) {
-    if (source.rule_id === target.rule_id && source.group_id === target.group_id) {
-      return;
-    }
-
+  function handleDrop(source: typeof dragData) {
     store.changeRuleIndex(
       source.group_index,
       source.rule_index,
-      target.group_index,
-      target.rule_index,
-      target.rule_id,
-      target.drop_position ?? (target.rule_id ? "before" : "after"),
+      group_index,
+      rule_index,
+      rule_id,
+      dropEdge,
     );
   }
 </script>
 
 <div
-  class="rule no-native-dnd"
+  class="rule"
   data-index={rule_index}
   data-group-index={group_index}
   data-uuid={rule_id}
@@ -126,10 +107,9 @@
   data-duplicate-highlighted={isHighlighted ? "true" : undefined}
   {...rest}
   use:draggable={{
-    data: { rule_id, rule_index, group_id, group_index, name: rule.name } as DnDTransferData,
+    data: dragData,
     scope: "rule",
     handle: ".grip",
-    effects: { effectAllowed: "move", dropEffect: "move" },
     dragImage: (node) =>
       createDragPreview({
         sourceEl: (node.querySelector(".rule-row") ?? node) as HTMLElement,
@@ -139,11 +119,10 @@
       }),
   }}
   use:droppable={{
-    data: dropData,
+    data: dragData,
     scope: "rule",
-    canDrop: (src, tgt) => src.rule_id !== tgt.rule_id || src.group_id !== tgt.group_id,
-    dropEffect: "move",
-    onDrop: handlerDrop,
+    canDrop: (source) => source.rule_id !== rule_id || source.group_id !== group_id,
+    onDrop: handleDrop,
   }}
 >
   <div
@@ -429,19 +408,6 @@
     text-align: right;
     padding-right: 0.2rem;
     display: none;
-  }
-
-  :global(html.dnd-possible),
-  :global(html.dnd-possible *) {
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  :global(html.dnd-dragging),
-  :global(html.dnd-dragging *) {
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: grabbing !important;
   }
 
   @media (max-width: 700px) {

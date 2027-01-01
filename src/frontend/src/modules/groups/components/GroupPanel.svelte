@@ -88,14 +88,6 @@
     if (group) copyRulePatternsToClipboard(group.rules);
   }
 
-  type GroupDnD = {
-    group_id: string;
-    group_index: number;
-    name: string;
-    color: string;
-    count: number;
-  };
-
   let totalRulesCount = $derived(
     searchActive && Array.isArray(visibleRuleIndices)
       ? visibleRuleIndices.length
@@ -219,16 +211,9 @@
     role="listitem"
     data-uuid={group.id}
     use:draggable={{
-      data: {
-        group_id: group.id,
-        group_index,
-        name: group.name,
-        color: group.color,
-        count: group.rules.length,
-      } as GroupDnD,
+      data: { group_index },
       scope: "group",
       handle: ".group-grip",
-      effects: { effectAllowed: "move", dropEffect: "move" },
       dragImage: (node) =>
         createDragPreview({
           sourceEl: (node.querySelector(".group-header") ?? node) as HTMLElement,
@@ -244,7 +229,7 @@
         class="group-header"
         data-group-index={group_index}
         use:droppable={{
-          data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
+          data: { group_index },
           scope: "rule",
           canDrop: (src) => src.group_id !== group.id || src.rule_index !== 0,
           onDrop: (source) =>

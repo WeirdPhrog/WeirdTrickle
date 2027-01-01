@@ -19,18 +19,6 @@ export function isSubscriptionUrl(value: string) {
   }
 }
 
-export type SubscriptionDragData = {
-  group_id: string;
-  group_index: number;
-  name: string;
-  count: number;
-};
-
-export type SubscriptionDropSlotData = {
-  group_index: number;
-  insert: "before" | "after";
-};
-
 type AddSubscriptionPayload = {
   url: string;
   name: string;
@@ -216,10 +204,4 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
   }
-
-  handleSubscriptionSlotDrop = (source: SubscriptionDragData, target: SubscriptionDropSlotData) => {
-    const { group_index: from_index } = source;
-    const { group_index: to_index, insert } = target;
-    this.changeIndex(from_index, to_index, insert);
-  };
 }
