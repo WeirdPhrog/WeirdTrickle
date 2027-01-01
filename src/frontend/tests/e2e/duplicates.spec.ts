@@ -150,3 +150,51 @@ test("group-scoped IDs keep duplicate menu and focus on the right row", async ({
     "true",
   );
 });
+
+test("the duplicate menu lists every copy and leads to it", async ({ page }) => {
+  const copy = (id: number, pattern: string, name: string) => rule(id, { rule: pattern, name });
+  const long = Array.from({ length: 150 }, (_, i) => rule(i + 10));
+  long[145] = copy(2, "a.example", "");
+  await openApp(page, {
+    groups: [
+      group({
+        id: "abcdef01",
+        name: "Video",
+        color: "#112233",
+        rules: [copy(1, "z.example", "Own z"), copy(2, "a.example", "Own a")],
+      }),
+      group({ id: "abcdef02", name: "", rules: long }),
+      group({ id: "abcdef03", name: "Work", rules: [copy(1, "z.example", "Work z")] }),
+    ],
+  });
+  const menu = page.locator(".group-duplicate-indicator");
+  await expect(menu).toHaveCount(3);
+  await menu.first().click();
+  const choices = page.locator(".duplicate-conflict-button");
+  const texts = ["a.example Unnamed group", "a.example Video Own a", "z.example Work Work z"];
+  await expect(choices).toHaveText(
+    [...texts, "z.example Video Own z"].map(
+      (text) => new RegExp(`^domain\\s+${text.replaceAll(" ", "\\s+")}\\s+x2$`),
+    ),
+    { useInnerText: true },
+  );
+  await expect(choices.nth(1).locator(".group-color-dot")).toHaveCSS(
+    "background-color",
+    "rgb(17, 34, 51)",
+  );
+
+  // The copy is in a closed group, on its last page and below the window.
+  await choices.first().click();
+  const target = page.locator('.rule[data-group-uuid="abcdef02"][data-index="145"]');
+  await expect(target).toHaveAttribute("data-duplicate-highlighted", "true");
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect(target.locator(".pattern-input")).not.toBeFocused();
+
+  // Saving replaces the groups, and the jump must not happen again.
+  const long2 = page.locator(".group-wrapper").nth(1);
+  await long2.getByRole("button", { name: "Previous Page" }).click();
+  await long2.locator("input.group-name").fill("Long");
+  await page.locator("#save-changes").click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(long2.locator(".page-number")).toHaveText("2 / 3");
+});

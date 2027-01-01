@@ -19,7 +19,7 @@ test("renaming a subscription must not resubmit stale rules", async ({ page }) =
 test("a rename after adding must preserve the order applied by POST", async ({ page }) => {
   const puts = await open(page, "rev1");
   const saved = [sub.id];
-  await page.route("**/subscriptions/rules?url=**", (route) =>
+  await page.route("**/subscriptions/rules?url=https%3A%2F%2Fnew.example%2Flist", (route) =>
     route.fulfill({ json: { rules: sub.rules } }),
   );
   const revisions: (string | null)[] = [];
@@ -31,13 +31,14 @@ test("a rename after adding must preserve the order applied by POST", async ({ p
     revisions.push(params.get("revision"));
     if (req.method() !== "POST") return route.fallback();
     const subscription = req.postDataJSON();
+    expect(subscription.url).toBe("https://new.example/list");
     saved.push(subscription.id);
     return route.fulfill({ json: { status: "ok", subscription, revision: "rev2" } });
   });
   await openSubscriptions(page);
   await expect(page.locator(".subscription-name")).toHaveValue("original");
   await page.locator('[data-value="Add Subscription"] button').click();
-  await page.locator("#sub-url").fill("https://new.example/list");
+  await page.locator("#sub-url").fill(" https://new.example/list ");
   const dialog = page.locator("[data-dialog-content]");
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await dialog.locator("#sub-name").fill("new");

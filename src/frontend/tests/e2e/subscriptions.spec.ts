@@ -400,7 +400,7 @@ test.describe("Subscriptions", () => {
   });
 
   test("prevents saving duplicate subscription URLs", async ({ page }) => {
-    await setupSubscriptions(page, [
+    const state = await setupSubscriptions(page, [
       makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"),
       makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Two"),
     ]);
@@ -420,6 +420,9 @@ test.describe("Subscriptions", () => {
     await expect(page.locator(".subscription-panel .rule-issue")).toHaveCount(1);
     await expect(page.locator(".url-error")).toHaveCount(0);
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+    await page.locator(".action.sync button").first().click();
+    await expect(page.locator(".toast")).toContainText("Invalid URL");
+    expect(state.syncBody).toBeNull();
   });
 
   test("syncs with the edited unsaved subscription URL", async ({ page }) => {
