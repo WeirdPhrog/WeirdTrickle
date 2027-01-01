@@ -101,7 +101,7 @@
       url = normalizedUrl;
       const res = await fetcher.get<{ rules: SubscriptionRule[] }>(
         `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}`,
-        { signal: request.signal },
+        request.signal,
       );
       if (pendingRequest !== request) return;
       rules = res.rules;

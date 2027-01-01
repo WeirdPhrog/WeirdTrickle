@@ -3,85 +3,61 @@ import { t } from "../data/locale.svelte";
 
 import { toast } from "./events";
 
-const viteEnv = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env;
-export const API_BASE = viteEnv?.DEV ? "http://localhost:6969/api/v1" : "/api/v1";
+// Unit tests run without Vite, which defines import.meta.env.
+export const API_BASE = import.meta.env?.DEV ? "http://localhost:6969/api/v1" : "/api/v1";
 
-export async function fetcher<T>(...args: any[]): Promise<T> {
-  const url = args.shift();
-  const options = args[0] || {};
-
-  if (token.current) {
-    options.headers = {
-      ...options.headers,
-      Authorization: `Bearer ${token.current}`,
-    };
-  }
-
-  if (args.length > 0) {
-    args[0] = options;
-  } else {
-    args.push(options);
-  }
-
+function errorReason(body: string): string | undefined {
   try {
-    const res = await fetch(`${API_BASE}${url}`, ...args);
+    return JSON.parse(body)?.error;
+  } catch {
+    return undefined;
+  }
+}
 
+/** Logs and shows every failure except an aborted request, and then throws it. */
+async function request<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const headers = new Headers();
+  if (token.current) headers.set("Authorization", `Bearer ${token.current}`);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+
+  let reason: string | undefined;
+  try {
+    const res = await fetch(API_BASE + url, {
+      method,
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
     if (res.status === 401 || res.status === 403) {
       token.reset();
       throw new Error("Unauthorized");
     }
-
-    if (!res.ok || res.status < 200 || res.status > 299) {
-      if (res.body) {
-        throw new Error(await res.text());
-      } else {
-        throw new Error(res.statusText);
-      }
+    if (!res.ok) {
+      reason = errorReason(await res.text());
+      throw new Error(reason ?? `HTTP ${res.status}`);
     }
     return (await res.json()) as T;
   } catch (e) {
-    if ((e as Error).name === "AbortError") throw e;
+    const error = e as Error;
+    if (error.name === "AbortError") throw e;
     console.error("Fetch error:", e);
 
-    if ((e as Error).message !== "Unauthorized") {
-      let errorMessage = t("Request failed");
-      try {
-        const resBody = JSON.parse((e as Error).message);
-        if (resBody?.error === "list changed; reload and retry") {
-          errorMessage = t("List changed. Reload the page before saving again.");
-        } else if (resBody?.error) {
-          errorMessage = `${errorMessage}: ${resBody.error}`;
-        }
-      } catch {}
-      toast.error(errorMessage);
+    if (reason === "list changed; reload and retry") {
+      toast.error(t("List changed. Reload the page before saving again."));
+    } else if (error.message !== "Unauthorized") {
+      toast.error(t("Request failed") + (reason ? `: ${reason}` : ""));
     }
     throw e;
   }
 }
 
-fetcher.get = <T>(url: string, options: RequestInit = {}) =>
-  fetcher<T>(url, {
-    ...options,
-    method: "GET",
-  });
-
-fetcher.post = <T>(url: string, body: any) =>
-  fetcher<T>(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-fetcher.put = <T>(url: string, body: any) =>
-  fetcher<T>(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-fetcher.patch = <T>(url: string, body: any) =>
-  fetcher<T>(url, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export const fetcher = {
+  get: <T>(url: string, signal?: AbortSignal) => request<T>("GET", url, undefined, signal),
+  post: <T>(url: string, body: unknown) => request<T>("POST", url, body),
+  put: <T>(url: string, body: unknown) => request<T>("PUT", url, body),
+};

@@ -80,3 +80,16 @@ test("saved authentication survives reloading the page", async ({ page }) => {
   await expect(page.locator(".group-controls")).toBeVisible();
   expect(authorization).toBe("Bearer saved-token");
 });
+
+test("an expired session returns to the login form without an error message", async ({ page }) => {
+  await openApp(page, { groups: [group()] });
+  await page.evaluate(() => localStorage.setItem("auth", '{"value":"old-token"}'));
+  await page.route("**/auth", (route) => route.fulfill({ json: { enabled: true } }));
+  await page.route("**/groups?with_rules=true", (route) =>
+    route.fulfill({ status: 401, json: { error: "Unauthorized" } }),
+  );
+  await page.reload();
+  await expect(new AuthPage(page).signInButton).toBeVisible();
+  expect(await page.locator(".toast").count()).toBe(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("auth"))).not.toContain("old");
+});
