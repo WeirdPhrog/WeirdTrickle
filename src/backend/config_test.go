@@ -34,6 +34,15 @@ func TestShippedDefaultConfigsLoad(t *testing.T) {
 	}
 }
 
+// The first start has no settings, and must be able to save them later.
+func TestMissingConfigCanBeSaved(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	if err := errors.Join(a.loadConfig(filename), a.saveConfig(filename), CheckConfig(filename)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConfigRoundTripAcrossForkVersions(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
 	a.config.HTTPWeb.AllowedHosts = []string{"router.example"}
