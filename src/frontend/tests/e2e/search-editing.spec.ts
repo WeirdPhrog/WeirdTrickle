@@ -66,8 +66,14 @@ test("a rule found by search stays editable when it stops matching", async ({ pa
   await page.keyboard.press("Control+s");
   await expect.poll(() => saved.groups?.[0].rules[0].rule).toBe("old-site.org");
 
+  // Another change searches again and keeps it.
+  await groups.addRuleToGroup(0);
+  await expect(page.locator(".rule")).toHaveCount(2);
+  await expect(page.locator(".pattern-input").last()).toHaveValue("old-site.org");
+
   // A new query starts from the current values.
   await groups.search("other");
+  await expect(page.locator(".rule")).toHaveCount(1);
   await expect(page.locator(".pattern-input")).toHaveValue("other.example");
 });
 
@@ -100,6 +106,15 @@ test("names stay editable during a search without showing more rules", async ({ 
 
   await page.keyboard.press("Control+s");
   await expect.poll(() => saved.groups?.map((item) => item.name)).toEqual(["TV", "Shops2"]);
+
+  // Another change searches again, and both still show the same rules.
+  await new GroupsPage(page).deleteRule(1, 0);
+  await expect(second.locator(".rule")).toHaveCount(0);
+  await expect(second).toBeVisible();
+  await expect(first.locator(".rule")).toHaveCount(2);
+  await new GroupsPage(page).search("tv");
+  await expect(second).toBeHidden();
+  await expect(first).toBeVisible();
 });
 
 test("editing on a later page of search results stays on that page", async ({ page }) => {
@@ -228,4 +243,72 @@ test("rules and groups added during a search get focus and keep it", async ({ pa
   await page.waitForTimeout(400);
   await expect(groupName).toBeFocused();
   await expect(page.locator(".group:visible")).toHaveCount(2);
+
+  // A new group shows all its rules, also those that do not match.
+  const added = page.locator(".group:visible").first();
+  await added.locator('[data-value="Import Rule List"] button').click();
+  await page.locator("[data-dialog-content] textarea").fill("new.example");
+  await page.keyboard.press("Control+Enter");
+  await expect(added.locator(".pattern-input")).toHaveCount(2);
+  await expect(added.locator(".pattern-input").first()).toHaveValue("new.example");
+  await page.waitForTimeout(400);
+  await expect(added.locator(".pattern-input")).toHaveCount(2);
+});
+
+test("a rule added during a search stays visible in the group it is moved to", async ({ page }) => {
+  await setup(page, [
+    group("abcdef12", "From", [rule(1, "found.example")]),
+    group("abcdef13", "To", [rule(2, "found.test"), rule(3, "hidden.test")]),
+  ]);
+  const groups = new GroupsPage(page);
+  const shown = page.locator(".group-wrapper");
+  await expect(shown).toHaveCount(2);
+  for (const index of [0, 1]) await shown.nth(index).locator("[data-collapsible-trigger]").click();
+  await groups.search("found");
+  await groups.addRuleToGroup(0);
+  await groups.setRulePattern(0, 0, "added.example");
+  await shown
+    .first()
+    .locator('.rule[data-index="0"] .grip')
+    .dragTo(shown.last().locator(".group-header"));
+  const patterns = shown.last().locator(".pattern-input");
+  await expect(patterns).toHaveCount(2);
+  await page.waitForTimeout(400);
+  await expect(patterns.first()).toHaveValue("added.example");
+  await expect(patterns.last()).toHaveValue("found.test");
+  await expect(shown.first().locator(".pattern-input")).toHaveCount(1);
+});
+
+test("a subscription added during a search is shown", async ({ page }) => {
+  const feed = (id: string, name: string) => ({
+    id,
+    name,
+    interface: "eth0",
+    enable: true,
+    url: `https://${name.toLowerCase()}.example/list`,
+    rulesRevision: "one",
+    lastUpdate: 1700000000,
+    interval: 86400,
+    rules: [rule(1, `${name.toLowerCase()}.test`)],
+  });
+  await setup(page, [], [feed("11111111", "First"), feed("22222222", "Second")]);
+  await page.route("**/subscriptions/rules?url=**", (route) =>
+    route.fulfill({ json: { rules: [rule(1, "third.test")] } }),
+  );
+  await page.route("**/subscriptions?scoped=true", (route) =>
+    route.fulfill({ json: { subscription: route.request().postDataJSON() } }),
+  );
+  await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await page.locator("[data-page-search]:visible").fill("first");
+  const shown = page.locator(".subscription-wrapper:visible .subscription-name");
+  await expect(shown).toHaveCount(1);
+  await page.locator('[data-value="Add Subscription"] button').click();
+  await page.locator("#sub-url").fill("https://third.example/list");
+  const dialog = page.locator("[data-dialog-content]");
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await dialog.locator("#sub-name").fill("Third");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(shown).toHaveCount(2);
+  await page.waitForTimeout(400);
+  await expect(shown.last()).toHaveValue("Third");
 });

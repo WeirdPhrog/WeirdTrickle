@@ -71,7 +71,6 @@ export abstract class ListStore<T extends ListItem> {
   protected forcedItemIds = new Set<string>();
   protected keptItemIds = new Set<string>();
   protected forcedRuleIdsByItem = new Map<string, Set<string>>();
-  #forcedForQuery = "";
 
   abstract canSave: boolean;
   get saveLabel() {
@@ -105,16 +104,9 @@ export abstract class ListStore<T extends ListItem> {
 
     $effect(() => {
       const query = this.normalizedSearch;
-      this.dataRevision;
-      this.data.length;
-
-      if (query !== this.#forcedForQuery) {
-        this.#forcedForQuery = query;
-        this.forcedItemIds.clear();
-        this.keptItemIds.clear();
-        this.forcedRuleIdsByItem.clear();
-      }
-
+      this.forcedItemIds.clear();
+      this.keptItemIds.clear();
+      this.forcedRuleIdsByItem.clear();
       if (!query) {
         this.found = null;
         return;
@@ -158,7 +150,7 @@ export abstract class ListStore<T extends ListItem> {
     try {
       const saved = await this.persist(this.snapshotForSave());
       this.tracker.reset(saved);
-      this.markDataRevision();
+      this.markOrderChanged();
       toast.success(t("Saved"));
     } catch (error) {
       // fetcher reports errors. Leave local changes available on conflict.

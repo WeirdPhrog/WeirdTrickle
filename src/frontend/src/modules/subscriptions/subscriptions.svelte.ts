@@ -221,8 +221,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         normalizedUrl,
       );
       this.tracker.acknowledgeUpdate(subscription, { url, rules, rulesRevision, lastUpdate });
-
-      this.markDataRevision();
+      this.markOrderChanged();
       toast.success(t("Synced"));
     } catch (error) {
       console.error(error);

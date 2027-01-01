@@ -174,6 +174,50 @@ test("a list that shrinks after a sync still shows rules", async ({ page }) => {
   await expect(page.locator(".subscription-rule-value").first()).toHaveText("rule1.example.com");
 });
 
+test("a sync during a search shows the rules that match now", async ({ page }) => {
+  const rules = (...patterns: string[]) => patterns.map((p, i) => rule(i + 1, { rule: p }));
+  const before = rules("one.example", "found.example", "two.example");
+  await openApp(page, { subscriptions: [subscription({ rules: before })] });
+  let after = rules("two.example", "three.example", "four.example", "found.example");
+  await page.route("**/subscriptions/*/sync*", (route) =>
+    route.fulfill({ json: { ...subscription(), rules: after, rulesRevision: "new" } }),
+  );
+  await openSubscriptions(page);
+  await page.locator(".action.collapse button").click();
+  await page.locator("[data-page-search]:visible").fill("found");
+  const shown = page.locator(".subscription-rule-value:visible");
+  await expect(shown).toHaveText(["found.example"]);
+  await page.locator(".subscription-name").click();
+
+  // Every text that appears, also for one frame only.
+  const texts = page.evaluate(async () => {
+    const texts = new Set<string>();
+    document.querySelector<HTMLElement>('[data-value="Sync Subscription"] button')!.click();
+    const end = performance.now() + 700;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      for (const el of document.querySelectorAll(".subscription-rule-value"))
+        texts.add(el.textContent!.trim());
+    }
+    return [...texts];
+  });
+  expect(await texts).toEqual(["found.example"]);
+  await expect(page.locator(".subscription-rule:visible")).toHaveAttribute("data-index", "3");
+
+  // Its name was edited, so it stays even when nothing in it matches any more.
+  after = rules("two.example");
+  await page.locator('[data-value="Sync Subscription"] button').click();
+  await expect(shown).toHaveCount(0);
+  await expect(page.locator(".subscription-header")).toBeInViewport();
+  await expect(page.getByText("No matches found")).toHaveCount(0);
+
+  // Saving another address loads its rules too.
+  after = rules("four.example", "found.again");
+  await page.locator(".subscription-url-input").fill("https://other.example/list");
+  await page.locator("#save-subscriptions").click();
+  await expect(shown).toHaveText(["found.again"]);
+});
+
 test("a failed load can be repeated", async ({ page }) => {
   let fail = true;
   await mockApi(page, { groups: cards("Alpha") });

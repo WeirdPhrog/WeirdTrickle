@@ -463,7 +463,7 @@ export class GroupsStore extends ListStore<Group> {
     this.open_state = {};
     await this.addGroups(groups);
     if (!groups.length) {
-      this.markDataRevision();
+      this.markOrderChanged();
     }
   }
 
