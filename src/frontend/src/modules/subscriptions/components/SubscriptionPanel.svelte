@@ -79,7 +79,7 @@
 
   let subscription = $derived(store.data[subscription_index]);
   let searchActive = $derived(store.searchActive);
-  let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
+  let visibleRuleIndices = $derived(store.found?.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
   let urlError = $derived(subscription ? store.subscriptionUrlErrors.get(subscription.id) : null);
   let invalidRule = $derived(subscription && store.firstInvalidRule.get(subscription.id));
@@ -94,11 +94,8 @@
     if (!invalidRule) return;
     const index = subscription.rules.findIndex((r) => r.id === invalidRule);
     if (index < 0) return;
-    if (searchActive) {
-      store.forceVisibleRule(subscription.id, invalidRule);
-      store.performSearch();
-      await tick();
-    }
+    store.forceVisibleRule(subscription.id, invalidRule);
+    store.performSearch();
     const position = visibleRuleIndices?.indexOf(index) ?? index;
     currentPage = Math.floor(Math.max(position, 0) / PAGE_SIZE) + 1;
     store.open_state[subscription.id] = true;

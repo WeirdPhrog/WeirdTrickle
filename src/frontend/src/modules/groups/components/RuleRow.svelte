@@ -6,16 +6,12 @@
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-  import {
-    GROUPS_STORE_CONTEXT,
-    RULE_SEARCH_MATCH_NAME,
-    RULE_SEARCH_MATCH_PATTERN,
-    type GroupsStore,
-  } from "../groups.svelte";
+  import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   import { Delete, Grip, TriangleAlert } from "../../../components/ui/icons";
   import { createDragPreview, dnd_state, draggable, droppable } from "../../../lib/dnd";
   import { RULE_TYPES, type Rule } from "../../../types";
+  import { highlightParts } from "../../../utils/highlight";
   import { isValidRule } from "../../../utils/rule-validators";
 
   type Props = {
@@ -69,17 +65,8 @@
   });
 
   const searchQuery = $derived(store.normalizedSearch);
-  const ruleSearchMatchMask = $derived(store.getRuleSearchMatchMask(group_id, rule_id));
-  const nameHighlightParts = $derived(
-    ruleSearchMatchMask & RULE_SEARCH_MATCH_NAME
-      ? store.getSearchHighlightParts(rule.name ?? "", searchQuery)
-      : undefined,
-  );
-  const patternHighlightParts = $derived(
-    ruleSearchMatchMask & RULE_SEARCH_MATCH_PATTERN
-      ? store.getSearchHighlightParts(rule.rule ?? "", searchQuery)
-      : undefined,
-  );
+  const nameHighlightParts = $derived(highlightParts(rule.name, searchQuery));
+  const patternHighlightParts = $derived(highlightParts(rule.rule, searchQuery));
   const hasNameSearchHighlight = $derived(Boolean(nameHighlightParts));
   const hasPatternSearchHighlight = $derived(Boolean(patternHighlightParts));
 

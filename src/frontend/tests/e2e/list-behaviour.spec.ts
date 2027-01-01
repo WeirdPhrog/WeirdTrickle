@@ -186,3 +186,25 @@ test("a failed load can be repeated", async ({ page }) => {
   await page.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => names(page)).toEqual(["Alpha"]);
 });
+
+test("deleting a group during a search never shows groups that do not match", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  // Enough rules that searching again takes more than one frame.
+  const rules = Array.from({ length: 20000 }, (_, i) => rule(i + 1));
+  const [first, second, third, last] = cards("Match A", "Other", "Match B", "Large");
+  await openApp(page, { groups: [first, second, third, { ...last, rules }] });
+  await new GroupsPage(page).search("match");
+  await expect(page.locator(".group-wrapper:visible")).toHaveCount(2);
+  const shown = await page.evaluate(async () => {
+    const names = new Set<string>();
+    document.querySelector<HTMLElement>('[data-value="Delete Group"] button')!.click();
+    const end = performance.now() + 700;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      for (const input of document.querySelectorAll<HTMLInputElement>("input.group-name"))
+        if (input.checkVisibility()) names.add(input.value);
+    }
+    return [...names];
+  });
+  expect(shown).toEqual(["Match B"]);
+});

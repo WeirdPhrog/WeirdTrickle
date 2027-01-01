@@ -11,6 +11,8 @@ export function installSvelteRunesMocks() {
     }
   };
 
+  state.raw = state;
+
   const derived = ((value: unknown) =>
     typeof value === "function" ? (value as any)() : value) as any;
   derived.by = (fn: () => unknown) => fn();

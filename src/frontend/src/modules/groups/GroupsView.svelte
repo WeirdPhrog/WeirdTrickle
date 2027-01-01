@@ -245,9 +245,7 @@
     onchange={store.markDataRevision}
   >
     {#each store.data.slice(0, store.renderLimit) as group, group_index (group.id)}
-      {@const isVisible = !store.searchActive || store.visibilityMap.has(group_index)}
-
-      <div class="group-wrapper" class:is-hidden={!isVisible}>
+      <div class="group-wrapper" class:is-hidden={!store.isVisible(group_index)}>
         {#if group_index === store.firstVisibleIndex}
           <div
             class="group-drop-slot group-drop-slot--top"
@@ -326,7 +324,7 @@
     oncopy={() => copyRulePatternsToClipboard(selectedItems.flatMap((item) => item.rules))}
     onselectall={() =>
       (selectedIds = store.data
-        .filter((_, index) => !store.searchActive || store.visibilityMap.has(index))
+        .filter((_, index) => store.isVisible(index))
         .map((item) => item.id))}
   />
 {/if}

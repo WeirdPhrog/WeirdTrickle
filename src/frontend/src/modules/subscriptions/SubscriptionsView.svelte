@@ -113,9 +113,7 @@
     onchange={store.markDataRevision}
   >
     {#each store.data.slice(0, store.renderLimit) as sub, sub_index (sub.id)}
-      {@const isVisible = !store.searchActive || store.visibilityMap.has(sub_index)}
-
-      <div class="subscription-wrapper" class:is-hidden={!isVisible}>
+      <div class="subscription-wrapper" class:is-hidden={!store.isVisible(sub_index)}>
         <div class="subscription-wrapper-inner">
           {#if sub_index === store.firstVisibleIndex}
             <div
@@ -182,7 +180,7 @@
     oncopy={() => copyRulePatternsToClipboard(selectedItems.flatMap((item) => item.rules))}
     onselectall={() =>
       (selectedIds = store.data
-        .filter((_, index) => !store.searchActive || store.visibilityMap.has(index))
+        .filter((_, index) => store.isVisible(index))
         .map((item) => item.id))}
   />
 {/if}

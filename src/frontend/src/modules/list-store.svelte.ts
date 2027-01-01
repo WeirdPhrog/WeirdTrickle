@@ -1,3 +1,5 @@
+import { untrack } from "svelte";
+
 import { t } from "../data/locale.svelte";
 import { ChangeTracker } from "../utils/change-tracker.svelte";
 
@@ -9,14 +11,11 @@ const SEARCH_DEBOUNCE_MS = 150 as const;
 export const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
-export type VisibleItem = {
-  group_index: number;
-  ruleIndices: number[] | null;
-};
-
 type ListItem = {
   id: string;
-  rules: { id: string; enable: boolean; type: string; rule: string }[];
+  name: string;
+  url?: string;
+  rules: { id: string; enable: boolean; type: string; rule: string; name?: string }[];
 };
 
 /**
@@ -35,21 +34,16 @@ export abstract class ListStore<T extends ListItem> {
   open_state = $state<Record<string, boolean>>({});
 
   searchValue = $state("");
-  visibleItems = $state<VisibleItem[]>([]);
-  searchPending = $state(false);
-
   normalizedSearch = $derived(this.searchValue.trim().toLowerCase());
   searchActive = $derived(Boolean(this.normalizedSearch));
 
-  visibilityMap = $derived(new Map(this.visibleItems.map((v) => [v.group_index, v.ruleIndices])));
-
-  firstVisibleIndex = $derived(
-    this.searchActive ? (this.visibleItems.length ? this.visibleItems[0].group_index : -1) : 0,
-  );
-
-  noVisibleItems = $derived(
-    this.searchActive && !this.searchPending && this.visibleItems.length === 0,
-  );
+  /**
+   * What the search has found: item indices with the indices of their matching
+   * rules, or with null for all rules. Without a result everything is visible.
+   */
+  found = $state.raw<Map<number, number[] | null> | null>(null);
+  firstVisibleIndex = $derived(this.found ? (this.found.keys().next().value ?? -1) : 0);
+  noVisibleItems = $derived(this.found?.size === 0);
 
   finishedCount = $state(0);
   fetchError = $state(false);
@@ -71,11 +65,7 @@ export abstract class ListStore<T extends ListItem> {
   );
 
   isEmptyData = $derived(
-    this.dataLoaded &&
-      !this.fetchError &&
-      !this.searchActive &&
-      !this.searchPending &&
-      this.data.length === 0,
+    this.dataLoaded && !this.fetchError && !this.searchActive && this.data.length === 0,
   );
 
   renderLimit = $state(1);
@@ -84,8 +74,7 @@ export abstract class ListStore<T extends ListItem> {
   protected forcedItemIds = new Set<string>();
   protected keptItemIds = new Set<string>();
   protected forcedRuleIdsByItem = new Map<string, Set<string>>();
-  #forcedSearchKey = "";
-  #debounceTimer: number | null = null;
+  #forcedForQuery = "";
   #dispose: (() => void) | null = null;
 
   abstract canSave: boolean;
@@ -98,12 +87,7 @@ export abstract class ListStore<T extends ListItem> {
   protected abstract readonly itemsName: string;
   protected abstract fetchItems(): Promise<T[]>;
   protected abstract persist(items: T[]): Promise<T[]>;
-  abstract performSearch(): void;
 
-  /** Called when the search is cleared, before all items become visible. */
-  protected onSearchCleared() {}
-  /** Called when a non-empty search is scheduled. */
-  protected onSearchQueued() {}
   /** Called after each data revision. */
   protected onDataRevision() {}
   /** Called after loading, whether or not it succeeded. */
@@ -141,29 +125,19 @@ export abstract class ListStore<T extends ListItem> {
         this.dataRevision;
         this.data.length;
 
-        if (this.#debounceTimer) {
-          clearTimeout(this.#debounceTimer);
-          this.#debounceTimer = null;
+        if (query !== this.#forcedForQuery) {
+          this.#forcedForQuery = query;
+          this.forcedItemIds.clear();
+          this.keptItemIds.clear();
+          this.forcedRuleIdsByItem.clear();
         }
-
-        this.#resetForcedVisibility(query);
 
         if (!query) {
-          this.onSearchCleared();
-          this.showAllItems();
-          this.searchPending = false;
+          this.found = null;
           return;
         }
-
-        this.searchPending = true;
-        this.onSearchQueued();
-
-        if (typeof window === "undefined") {
-          this.performSearch();
-          return;
-        }
-
-        this.#debounceTimer = window.setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
+        const timer = setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
+        return () => clearTimeout(timer);
       });
 
       $effect(() => {
@@ -184,11 +158,6 @@ export abstract class ListStore<T extends ListItem> {
       });
 
       return () => {
-        if (this.#debounceTimer) {
-          clearTimeout(this.#debounceTimer);
-          this.#debounceTimer = null;
-        }
-
         this.disposeTimers();
 
         if (this.renderTimeout) {
@@ -267,27 +236,53 @@ export abstract class ListStore<T extends ListItem> {
     this.onDataRevision();
   };
 
-  protected showAllItems() {
-    this.visibleItems = this.data.map((_, index) => ({
-      group_index: index,
-      ruleIndices: null,
-    }));
+  /** Adding, removing or moving something makes the found indices wrong at once. */
+  protected markOrderChanged() {
+    this.markDataRevision();
+    this.performSearch();
   }
 
-  #resetForcedVisibility(searchKey: string) {
-    if (!this.#forcedSearchKey) return;
-    if (this.#forcedSearchKey !== searchKey) {
-      this.forcedItemIds.clear();
-      this.keptItemIds.clear();
-      this.forcedRuleIdsByItem.clear();
-      this.#forcedSearchKey = "";
+  isVisible(index: number) {
+    return !this.found || this.found.has(index);
+  }
+
+  /**
+   * Lower-case texts of all rules, kept until the next edit: reading 100 000
+   * rules through the state proxies for each typed letter would freeze a phone.
+   */
+  #ruleTexts = $derived.by(() => {
+    void this.dataRevision;
+    const items = this.data;
+    return untrack(() =>
+      items.map((item) =>
+        item.rules.map(({ rule, name }) => `${rule}\n${name ?? ""}`.toLowerCase()),
+      ),
+    );
+  });
+
+  performSearch() {
+    const query = this.normalizedSearch;
+    if (!query) return;
+    const found = new Map<number, number[] | null>();
+
+    for (const [index, item] of this.data.entries()) {
+      const title = `${item.name}\n${item.url ?? ""}`.toLowerCase();
+      if (this.forcedItemIds.has(item.id) || title.includes(query)) {
+        found.set(index, null);
+        continue;
+      }
+      const forcedRuleIds = this.forcedRuleIdsByItem.get(item.id);
+      const rules: number[] = [];
+      for (const [i, text] of this.#ruleTexts[index].entries()) {
+        if (text.includes(query) || forcedRuleIds?.has(item.rules[i].id)) rules.push(i);
+      }
+      if (rules.length || this.keptItemIds.has(item.id)) found.set(index, rules);
     }
+    this.found = found;
   }
 
   forceVisibleGroup(groupId: string) {
-    if (!this.normalizedSearch) return;
-    this.forcedItemIds.add(groupId);
-    this.#forcedSearchKey = this.normalizedSearch;
+    if (this.searchActive) this.forcedItemIds.add(groupId);
   }
 
   /**
@@ -297,56 +292,16 @@ export abstract class ListStore<T extends ListItem> {
    */
   keepVisibleWhileEditing(itemIndex: number) {
     const item = this.data[itemIndex];
-    if (!item || !this.normalizedSearch) return;
-    if (this.visibilityMap.get(itemIndex) === null) {
-      this.forceVisibleGroup(item.id);
-      return;
-    }
-    this.keptItemIds.add(item.id);
-    this.#forcedSearchKey = this.normalizedSearch;
+    if (!item || !this.searchActive) return;
+    if (!this.found || this.found.get(itemIndex) === null) this.forcedItemIds.add(item.id);
+    else this.keptItemIds.add(item.id);
   }
 
   forceVisibleRule(groupId: string, ruleId: string) {
-    if (!this.normalizedSearch) return;
-    let forced = this.forcedRuleIdsByItem.get(groupId);
-    if (!forced) {
-      forced = new Set<string>();
-      this.forcedRuleIdsByItem.set(groupId, forced);
-    }
-    forced.add(ruleId);
-    this.#forcedSearchKey = this.normalizedSearch;
-  }
-
-  removeForcedGroup(groupId: string) {
-    this.forcedItemIds.delete(groupId);
-    this.keptItemIds.delete(groupId);
-    this.forcedRuleIdsByItem.delete(groupId);
-  }
-
-  removeForcedRule(groupId: string, ruleId: string) {
+    if (!this.searchActive) return;
     const forced = this.forcedRuleIdsByItem.get(groupId);
-    if (!forced) return;
-    forced.delete(ruleId);
-    if (!forced.size) this.forcedRuleIdsByItem.delete(groupId);
-  }
-
-  moveForcedRule(
-    sourceGroupId: string,
-    targetGroupId: string,
-    ruleId: string,
-    targetRuleId = ruleId,
-  ) {
-    if (sourceGroupId === targetGroupId) return;
-    const forced = this.forcedRuleIdsByItem.get(sourceGroupId);
-    if (!forced?.has(ruleId)) return;
-    forced.delete(ruleId);
-    if (!forced.size) this.forcedRuleIdsByItem.delete(sourceGroupId);
-    let targetForced = this.forcedRuleIdsByItem.get(targetGroupId);
-    if (!targetForced) {
-      targetForced = new Set<string>();
-      this.forcedRuleIdsByItem.set(targetGroupId, targetForced);
-    }
-    targetForced.add(targetRuleId);
+    if (forced) forced.add(ruleId);
+    else this.forcedRuleIdsByItem.set(groupId, new Set([ruleId]));
   }
 
   changeIndex(from_index: number, to_index: number, insert: "before" | "after" = "before") {
@@ -364,7 +319,7 @@ export abstract class ListStore<T extends ListItem> {
     target = clamp(target, 0, this.data.length);
     this.data.splice(target, 0, item);
 
-    this.markDataRevision();
+    this.markOrderChanged();
   }
 
   handleItemFinished = () => {
