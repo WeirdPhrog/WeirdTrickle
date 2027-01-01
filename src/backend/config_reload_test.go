@@ -130,6 +130,29 @@ func TestReloadReturnsDeletedSettingsToDefaults(t *testing.T) {
 	}
 }
 
+// Groups and subscriptions that are no longer in the file are gone, as after a restart.
+func TestReloadRemovesListsWithoutTheirSection(t *testing.T) {
+	const header = "configVersion: 0.7.0\n"
+	for _, lists := range []string{"", "groups:\nsubscriptions:\n", "groups: null\nsubscriptions: null\n", "groups: []\nsubscriptions: []\n"} {
+		a := &App{config: constant.DefaultAppConfig}
+		filename := filepath.Join(t.TempDir(), "config.yaml")
+		for i, data := range []string{
+			"groups:\n  - {id: '01000000', name: group}\nsubscriptions:\n  - {id: '02000000', name: sub, url: 'https://example.com/list'}\n",
+			lists,
+		} {
+			if err := os.WriteFile(filename, []byte(header+data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.loadConfig(filename); err != nil {
+				t.Fatal(err)
+			}
+			if want := 1 - i; len(a.userRuleSets) != want || len(a.subscriptions) != want {
+				t.Errorf("%q: %d groups and %d subscriptions, want %d", data, len(a.userRuleSets), len(a.subscriptions), want)
+			}
+		}
+	}
+}
+
 func TestReloadValidatesAllowedHostsBeforeApplying(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
 	filename := filepath.Join(t.TempDir(), "config.yaml")
