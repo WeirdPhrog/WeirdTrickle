@@ -22,6 +22,10 @@ const (
 	maxTCPMsgSize = 65535
 	acceptTimeout = 1 * time.Second
 
+	// acceptPause follows a failure to accept a connection: without a free file
+	// descriptor, for example, the next attempt would fail at once.
+	acceptPause = 100 * time.Millisecond
+
 	// tcpConnsPerSlot is how many client TCP connections may be open per request
 	// slot. A connection waits for its next query without holding a slot, but
 	// the number of connections still needs a ceiling.
@@ -427,6 +431,7 @@ func (p *DNSMITMProxy) serveTCP(ctx context.Context, listener *net.TCPListener) 
 			}
 
 			log.Error().Err(err).Msg("tcp connection error")
+			time.Sleep(acceptPause)
 			continue
 		}
 
