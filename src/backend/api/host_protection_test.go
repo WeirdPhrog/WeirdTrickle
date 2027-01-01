@@ -21,7 +21,7 @@ func TestHTTPHostProtection(t *testing.T) {
 		{"192.0.2.1:8080", true}, {"[2001:db8::1]:8080", true},
 		{"ROUTER.EXAMPLE.:8443", true}, {"xn--e1afmkfd.xn--p1ai", true},
 		{"evil.example:8080", false}, {"evil.router.example:8080", false},
-		{"router.example.evil:8080", false}, {"192.0.2.2:8080", false},
+		{"router.example.evil:8080", false}, {"203.0.113.2:8080", false},
 		{"router.example@evil.example:8080", false}, {"router.example/path", false},
 		{"router.example?token=1", false}, {"router.example#x", false},
 		{"0.0.0.0:8080", false}, {"[::]:8080", false}, {"", false},
@@ -38,6 +38,22 @@ func TestHTTPHostProtection(t *testing.T) {
 				t.Fatalf("host=%s allowed=%t want=%t", test.host, got, test.allowed)
 			}
 		})
+	}
+}
+
+// The router may be reached at an address other than that of the connection, for
+// example behind a port forward.
+func TestHTTPHostMayBeAnyAddressOfTheRouter(t *testing.T) {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		r := httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/auth", nil)
+		r.Host = net.JoinHostPort(address.(*net.IPNet).IP.String(), "8080")
+		if !allowedHTTPHost(r, models.AppConfigHTTPWeb{}) {
+			t.Errorf("%s is rejected", r.Host)
+		}
 	}
 }
 
