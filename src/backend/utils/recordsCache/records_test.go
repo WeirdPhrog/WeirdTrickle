@@ -266,8 +266,9 @@ func TestListKnownDomains(t *testing.T) {
 
 func TestSelfAlias(t *testing.T) {
 	r := New()
-	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60)
-	r.AddAlias("example.com", "example.com", 60) // self-reference should be ignored
+	r.AddAddress("target.com", []byte{1, 2, 3, 4}, 60)
+	r.AddAlias("example.com", "target.com", 60)
+	r.AddAlias("example.com", "example.com", 60) // must not replace the link
 
 	_, records := r.IssueTargets("example.com")
 	if records == nil {

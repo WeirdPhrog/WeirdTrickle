@@ -52,6 +52,8 @@ func TestCommitChain(t *testing.T) {
 		{"override", splitRules("-j OLD_CHAIN", "-j DROP"), override, edits{add("-j MARK --set-mark 1"), add("-j CONNMARK --save-mark")}, splitRules("-j MARK --set-mark 1", "-j CONNMARK --save-mark"), 1},
 		{"override: same rules", splitRules("-j ACCEPT"), override, edits{add("-j ACCEPT")}, splitRules("-j ACCEPT"), 0},
 		{"override: fewer rules", splitRules("-j ACCEPT", "-j DROP"), override, edits{add("-j ACCEPT")}, splitRules("-j ACCEPT"), 1},
+		{"override: second of three rules", splitRules("-j ACCEPT", "-j OLD_CHAIN", "-j DROP"), override, edits{add("-j ACCEPT"), add("-j NEW_CHAIN"), add("-j DROP")}, splitRules("-j ACCEPT", "-j NEW_CHAIN", "-j DROP"), 1},
+		{"override: last of three rules", splitRules("-j ACCEPT", "-j MY_CHAIN", "-j DROP"), override, edits{add("-j ACCEPT"), add("-j MY_CHAIN"), add("-j REJECT")}, splitRules("-j ACCEPT", "-j MY_CHAIN", "-j REJECT"), 1},
 		{"override: new chain", nil, override, edits{add("-j ACCEPT")}, splitRules("-j ACCEPT"), 1},
 		{"override: new empty chain", nil, override, nil, splitRules(), 1},
 		{"delete", splitRules("-j ACCEPT", "-j DROP"), remove, nil, nil, 1},

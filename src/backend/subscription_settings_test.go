@@ -84,7 +84,9 @@ func TestConcurrentSubscriptionFetchSettings(t *testing.T) {
 
 func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 	for _, fail := range []bool{false, true} {
+		fetches := 0
 		a := &App{config: models.AppConfig{SubscriptionFetchInterface: "nwg0"}, subscriptionFetch: func(ctx context.Context, _, iface string) (string, error) {
+			fetches++
 			if iface != "nwg0" {
 				t.Errorf("the list is fetched through %q", iface)
 			}
@@ -98,13 +100,15 @@ func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		oldRules := sub.Rules
-		_, _, err := a.SyncSubscriptionByID(sub.ID, time.Now(), "")
+		now := time.Now()
+		_, _, err := a.SyncSubscriptionByID(sub.ID, now, "")
 		if (err != nil) != fail {
 			t.Fatalf("manual fetch: %v", err)
 		}
 		sub.LastCheck = 0 // Make the same subscription due for the scheduled path.
-		if _, err := a.SyncDueSubscriptions(time.Now()); err != nil {
-			t.Fatal(err)
+		// A minute after a failure the list may be fetched again.
+		if _, err := a.SyncDueSubscriptions(now.Add(2 * time.Minute)); err != nil || fetches != 2 {
+			t.Fatalf("scheduled fetch: %v, %d fetches", err, fetches)
 		}
 		if !reflect.DeepEqual(oldRules, sub.Rules) || sub.LastUpdate != 1 {
 			t.Fatal("download lost previous rules")
