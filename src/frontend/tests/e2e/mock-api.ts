@@ -59,11 +59,11 @@ export async function mockApi(page: Page, data: ApiData = {}) {
   const puts: any[] = [];
   await page.route("**/api/v1/**", (route) => {
     const request = route.request();
-    if (request.method() === "PUT") {
+    const answer = answers[new URL(request.url()).pathname.replace("/api/v1", "")];
+    if (answer && request.method() === "PUT") {
       puts.push(request.postDataJSON());
       return route.fulfill({ json: { status: "ok" } });
     }
-    const answer = answers[new URL(request.url()).pathname.replace("/api/v1", "")];
     return answer
       ? route.fulfill({ json: answer })
       : route.fulfill({ status: 404, json: { error: "not mocked" } });

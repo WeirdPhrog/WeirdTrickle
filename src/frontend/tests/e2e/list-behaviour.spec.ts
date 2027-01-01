@@ -1,0 +1,122 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { group, mockApi, openApp, openSubscriptions, rule, subscription } from "./mock-api";
+import { GroupsPage } from "./pages/GroupsPage";
+
+const names = (page: Page) =>
+  page.locator("input.group-name").evaluateAll((inputs) => inputs.map((i: any) => i.value));
+
+const cards = (...list: string[]) =>
+  list.map((name, i) =>
+    group({ id: `0000000${i}`, name, rules: [rule(i, { name: `r-${name}` })] }),
+  );
+
+test("select all during a search takes only the shown groups", async ({ page }) => {
+  await openApp(page, { groups: cards("Alpha", "Beta one", "Beta two") });
+  await new GroupsPage(page).search("beta");
+  const frames = page.locator(".group-wrapper:visible");
+  await expect(frames).toHaveCount(2);
+  await frames.first().hover();
+  await page.getByRole("button", { name: "Select item: Beta one", exact: true }).click();
+  const bar = page.getByRole("region", { name: "Bulk actions" });
+  await bar.getByRole("button", { name: "Select all" }).click();
+  await expect(bar.getByRole("status")).toContainText("2 selected");
+});
+
+test("a new search returns to the first page of the rules", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1, { name: `Entry ${i + 1}` }));
+  await openApp(page, { groups: [group({ name: "Long", rules })] });
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  const next = page.getByRole("button", { name: "Next Page" });
+  await next.click();
+  await next.click();
+  await expect(page.locator(".page-number")).toHaveText("3 / 4");
+  await new GroupsPage(page).search("entry");
+  await expect(page.locator(".page-number")).toHaveText("1 / 4");
+});
+
+test("a group can be dropped before the first group that the search shows", async ({ page }) => {
+  await openApp(page, { groups: cards("Alpha", "Beta one", "Beta two") });
+  await new GroupsPage(page).search("beta");
+  const shown = page.locator(".group-wrapper:visible");
+  await expect(shown).toHaveCount(2);
+  await shown.nth(1).locator(".group-grip").hover({ trial: true });
+  const grip = (await shown.nth(1).locator(".group-grip").boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  const slot = shown.first().locator(".group-drop-slot--top");
+  const box = (await slot.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(() => names(page)).toEqual(["Alpha", "Beta two", "Beta one"]);
+});
+
+test("rules are imported into the right group after another was deleted", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  await openApp(page, { groups: cards("Alpha", "Beta", "Gamma") });
+  await page
+    .locator(".group-wrapper")
+    .first()
+    .locator('[data-value="Delete Group"] button')
+    .click();
+  await expect.poll(() => names(page)).toEqual(["Beta", "Gamma"]);
+  await page
+    .locator(".group-wrapper")
+    .nth(1)
+    .locator('[data-value="Import Rule List"] button')
+    .click();
+  await page.locator("[data-dialog-content] textarea").fill("new.example.com");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator(".group-wrapper").nth(1).locator(".rule")).toHaveCount(2);
+  const first = page.locator(".group-wrapper").first();
+  await first.locator('[data-value="Expand Group"] button').click();
+  await expect(first.locator(".rule")).toHaveCount(1);
+});
+
+test("deleting a selected group by its own button updates the selection", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  await openApp(page, { groups: cards("Alpha", "Beta", "Gamma") });
+  for (const [index, name] of ["Alpha", "Beta"].entries()) {
+    await page.locator(".group-wrapper").nth(index).hover();
+    await page.getByRole("button", { name: `Select item: ${name}`, exact: true }).click();
+  }
+  const bar = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bar.getByRole("status")).toContainText("2 selected");
+  await page
+    .locator(".group-wrapper")
+    .first()
+    .locator('[data-value="Delete Group"] button')
+    .click();
+  await expect(bar.getByRole("status")).toContainText("1 selected");
+});
+
+test("a list that shrinks after a sync still shows rules", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1));
+  await openApp(page, { subscriptions: [subscription({ rules })] });
+  await page.route("**/subscriptions/*/sync*", (route) =>
+    route.fulfill({ json: { ...subscription(), rules: rules.slice(0, 60), rulesRevision: "new" } }),
+  );
+  await openSubscriptions(page);
+  await page.locator(".action.collapse button").click();
+  const next = page.locator(".subscription-panel").getByRole("button", { name: "Next Page" });
+  await next.click();
+  await next.click();
+  await next.click();
+  await expect(page.locator(".page-number")).toHaveText("4 / 4");
+  await page.locator('[data-value="Sync Subscription"] button').click();
+  await expect(page.locator(".page-number")).toHaveText("1 / 2");
+  await expect(page.locator(".subscription-rule:visible")).toHaveCount(50);
+});
+
+test("a failed load can be repeated", async ({ page }) => {
+  let fail = true;
+  await mockApi(page, { groups: cards("Alpha") });
+  await page.route("**/groups?with_rules=true", (route) =>
+    fail ? route.fulfill({ status: 500, json: { error: "broken" } }) : route.fallback(),
+  );
+  await page.goto("/");
+  await expect(page.getByText("Failed to load groups")).toBeVisible();
+  fail = false;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => names(page)).toEqual(["Alpha"]);
+});
