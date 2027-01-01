@@ -44,8 +44,8 @@ type ApiData = {
 /**
  * Answers every request of the WebUI, so that no test depends on a backend, and
  * returns the bodies of all PUT requests. A request with another method, path
- * or query than listed here fails the test. Routes that a test adds later win;
- * `route.fallback()` returns to these answers.
+ * or query than listed here fails the test, and so does a PUT without its list.
+ * Routes that a test adds later win; `route.fallback()` returns to these answers.
  */
 export async function mockApi(page: Page, data: ApiData = {}) {
   const { groups = [], subscriptions = [], interfaces = [{ id: "eth0" }], revision } = data;
@@ -66,7 +66,12 @@ export async function mockApi(page: Page, data: ApiData = {}) {
     url.searchParams.delete("revision"); // Tests of conflicts check it themselves.
     const call = `${request.method()} ${url.pathname.replace("/api/v1", "")}${url.search}`;
     if (!(call in answers)) throw new Error(`The API mock has no answer for ${call}`);
-    if (request.method() === "PUT") puts.push(request.postDataJSON());
+    if (request.method() === "PUT") {
+      const body = request.postDataJSON();
+      const list = url.pathname.split("/").at(-1)!;
+      if (!Array.isArray(body?.[list])) throw new Error(`${call} needs a list of ${list}`);
+      puts.push(body);
+    }
     return route.fulfill({ json: answers[call] });
   });
   return puts;

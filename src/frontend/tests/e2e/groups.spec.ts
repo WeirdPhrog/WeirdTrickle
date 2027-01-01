@@ -119,22 +119,28 @@ test.describe("Groups Management", () => {
     await groupsPage.createGroup();
     // Initially 1 rule (default)
     await groupsPage.addRuleToGroup(0);
-    // Now 2 rules
-    await expect(page.locator(".rule")).toHaveCount(2);
+    await groupsPage.setRuleName(0, 0, "First");
+    await groupsPage.setRuleName(0, 1, "Second");
 
-    await groupsPage.deleteRule(0, 0); // Delete first rule
+    await groupsPage.deleteRule(0, 0);
     await expect(page.locator(".rule")).toHaveCount(1);
+    await expect(page.locator(".rule .name input")).toHaveValue("Second");
   });
 
   test("should delete a group", async ({ page }) => {
-    await groupsPage.createGroup();
-    await expect(page.locator(".group-wrapper")).toHaveCount(1);
+    for (const name of ["Third", "Second", "First"]) {
+      await groupsPage.createGroup();
+      await groupsPage.setGroupName(0, name);
+    }
 
     // Handle confirmation dialog
     page.on("dialog", (dialog) => dialog.accept());
 
-    await groupsPage.deleteGroup(0);
-    await expect(page.locator(".group-wrapper")).toHaveCount(0);
+    await groupsPage.deleteGroup(1);
+    const names = page.locator("input.group-name");
+    await expect(names).toHaveCount(2);
+    await expect(names.first()).toHaveValue("First");
+    await expect(names.last()).toHaveValue("Third");
   });
 
   test("should sort rules", async ({ page }) => {

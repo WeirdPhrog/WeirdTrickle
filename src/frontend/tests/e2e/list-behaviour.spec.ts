@@ -3,19 +3,20 @@ import { expect, test, type Page } from "@playwright/test";
 import { group, mockApi, openApp, openSubscriptions, rule, subscription } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
+// Both see all cards in their order, also those that a search hides.
 const names = (page: Page) =>
-  page.locator("input.group-name").evaluateAll((inputs) => inputs.map((i: any) => i.value));
+  page
+    .locator("input.group-name, input.subscription-name")
+    .evaluateAll((inputs: HTMLInputElement[]) => inputs.map((input) => input.value));
+const selected = (page: Page) =>
+  page
+    .locator('.selection-tail[aria-pressed="true"]')
+    .evaluateAll((buttons) => buttons.map((b) => b.ariaLabel!.replace("Select item: ", "")));
 
 const cards = (...list: string[]) =>
   list.map((name, i) =>
     group({ id: `0000000${i}`, name, rules: [rule(i, { name: `r-${name}` })] }),
   );
-
-// Of all cards in their order, also of those that a search hides.
-const selected = (page: Page) =>
-  page
-    .locator(".selection-tail")
-    .evaluateAll((buttons) => buttons.map((button) => button.ariaPressed === "true"));
 
 for (const kind of ["groups", "subscriptions"] as const) {
   test(`${kind}: select all during a search takes only the shown ones`, async ({ page }) => {
@@ -32,8 +33,31 @@ for (const kind of ["groups", "subscriptions"] as const) {
     await page.getByRole("button", { name: "Select item: Beta one", exact: true }).click();
     const bar = page.getByRole("region", { name: "Bulk actions" });
     await bar.getByRole("button", { name: "Select all" }).click();
-    await expect.poll(() => selected(page)).toEqual([false, true, true]);
+    await expect.poll(() => selected(page)).toEqual(["Beta one", "Beta two"]);
     await expect(bar.getByRole("status")).toContainText("2 selected");
+  });
+}
+
+for (const kind of ["groups", "subscriptions"] as const) {
+  test(`${kind}: deleting the selected ones keeps the others`, async ({ page }) => {
+    page.on("dialog", (dialog) => dialog.accept());
+    const items = ["Alpha", "Beta", "Gamma", "Delta"].map((name, i) => {
+      const fields = { id: `0000000${i}`, name };
+      return kind === "groups" ? group(fields) : subscription(fields);
+    });
+    const puts = await openApp(page, { [kind]: items });
+    if (kind === "subscriptions") await openSubscriptions(page);
+    for (const index of [0, 2]) {
+      await page.locator(".selection-frame").nth(index).hover();
+      await page.getByRole("button", { name: `Select item: ${items[index].name}` }).click();
+    }
+    await page.getByRole("button", { name: "Delete selected", exact: true }).click();
+    await expect.poll(() => names(page)).toEqual(["Beta", "Delta"]);
+    await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+    await page.locator(kind === "groups" ? "#save-changes" : "#save-subscriptions").click();
+    await expect
+      .poll(() => puts.at(-1)?.[kind].map((item: any) => item.name))
+      .toEqual(["Beta", "Delta"]);
   });
 }
 
@@ -104,7 +128,9 @@ test("rules are imported into the right group after another was deleted", async 
     .click();
   await page.locator("[data-dialog-content] textarea").fill("new.example.com");
   await page.keyboard.press("Control+Enter");
-  await expect(page.locator(".group-wrapper").nth(1).locator(".rule")).toHaveCount(2);
+  const patterns = page.locator(".group-wrapper").nth(1).locator(".rule .pattern input");
+  await expect(patterns).toHaveCount(2);
+  await expect(patterns.first()).toHaveValue("new.example.com");
   const first = page.locator(".group-wrapper").first();
   await first.locator('[data-value="Expand Group"] button').click();
   await expect(first.locator(".rule")).toHaveCount(1);
@@ -124,7 +150,8 @@ test("deleting a selected group by its own button updates the selection", async 
     .first()
     .locator('[data-value="Delete Group"] button')
     .click();
-  await expect.poll(() => selected(page)).toEqual([true, false]);
+  await expect.poll(() => names(page)).toEqual(["Beta", "Gamma"]);
+  expect(await selected(page)).toEqual(["Beta"]);
   await expect(bar.getByRole("status")).toContainText("1 selected");
 });
 
@@ -144,6 +171,7 @@ test("a list that shrinks after a sync still shows rules", async ({ page }) => {
   await page.locator('[data-value="Sync Subscription"] button').click();
   await expect(page.locator(".page-number")).toHaveText("1 / 2");
   await expect(page.locator(".subscription-rule:visible")).toHaveCount(50);
+  await expect(page.locator(".subscription-rule-value").first()).toHaveText("rule1.example.com");
 });
 
 test("a failed load can be repeated", async ({ page }) => {
