@@ -21,8 +21,8 @@ type ListItem = {
 /**
  * Shared state and lifecycle of the groups and subscriptions pages: loading,
  * change tracking, debounced search with forced visibility, progressive
- * rendering, reordering and saving. Subclasses call setupEffects() from their
- * constructor, after their own fields exist.
+ * rendering, reordering and saving. Create it while a component initializes:
+ * its effects belong to that component.
  */
 export abstract class ListStore<T extends ListItem> {
   tracker = $state(new ChangeTracker<T[]>([]));
@@ -45,7 +45,6 @@ export abstract class ListStore<T extends ListItem> {
   firstVisibleIndex = $derived(this.found ? (this.found.keys().next().value ?? -1) : 0);
   noVisibleItems = $derived(this.found?.size === 0);
 
-  finishedCount = $state(0);
   fetchError = $state(false);
   dataLoaded = $state(false);
   ready = $derived(this.dataLoaded && !this.fetchError);
@@ -59,23 +58,20 @@ export abstract class ListStore<T extends ListItem> {
     );
   }
 
+  /** Items to render. Grows step by step, or a long list would block the page. */
+  renderLimit = $state(1);
   isAllRendered = $derived(
-    this.dataLoaded &&
-      (this.data.length === 0 || this.finishedCount >= this.data.length || this.searchActive),
+    this.dataLoaded && (this.searchActive || this.renderLimit >= this.data.length),
   );
 
   isEmptyData = $derived(
     this.dataLoaded && !this.fetchError && !this.searchActive && this.data.length === 0,
   );
 
-  renderLimit = $state(1);
-  renderTimeout: number | null = null;
-
   protected forcedItemIds = new Set<string>();
   protected keptItemIds = new Set<string>();
   protected forcedRuleIdsByItem = new Map<string, Set<string>>();
   #forcedForQuery = "";
-  #dispose: (() => void) | null = null;
 
   abstract canSave: boolean;
   get saveLabel() {
@@ -88,95 +84,58 @@ export abstract class ListStore<T extends ListItem> {
   protected abstract fetchItems(): Promise<T[]>;
   protected abstract persist(items: T[]): Promise<T[]>;
 
-  /** Called after each data revision. */
-  protected onDataRevision() {}
-  /** Called after loading, whether or not it succeeded. */
-  protected afterLoad() {}
-  /** Clears subclass timers when the store is destroyed. */
-  protected disposeTimers() {}
-
   protected snapshotForSave(): T[] {
     return $state.snapshot(this.data) as T[];
   }
 
-  protected setupEffects() {
-    this.#dispose = $effect.root(() => {
-      $effect(() => {
-        if (typeof window === "undefined" || !this.tracker.isDirty) return;
+  constructor() {
+    $effect(() => {
+      if (!this.tracker.isDirty) return;
+      const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+      window.addEventListener("beforeunload", warn);
+      return () => window.removeEventListener("beforeunload", warn);
+    });
 
-        const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-          event.preventDefault();
-        };
+    $effect(() => {
+      this.tracker;
+      this.dataRevision;
+      const timer = setTimeout(() => this.checkRulesValidityState(), 10);
+      return () => clearTimeout(timer);
+    });
 
-        window.addEventListener("beforeunload", handleBeforeUnload);
-        return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-      });
+    $effect(() => {
+      const query = this.normalizedSearch;
+      this.dataRevision;
+      this.data.length;
 
-      $effect(() => {
-        this.tracker;
-        this.dataRevision;
-        if (typeof window === "undefined") return;
-        const timer = setTimeout(() => this.checkRulesValidityState(), 10);
-        return () => clearTimeout(timer);
-      });
+      if (query !== this.#forcedForQuery) {
+        this.#forcedForQuery = query;
+        this.forcedItemIds.clear();
+        this.keptItemIds.clear();
+        this.forcedRuleIdsByItem.clear();
+      }
 
-      $effect(() => {
-        const query = this.normalizedSearch;
-        this.dataRevision;
-        this.data.length;
+      if (!query) {
+        this.found = null;
+        return;
+      }
+      const timer = setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
+      return () => clearTimeout(timer);
+    });
 
-        if (query !== this.#forcedForQuery) {
-          this.#forcedForQuery = query;
-          this.forcedItemIds.clear();
-          this.keptItemIds.clear();
-          this.forcedRuleIdsByItem.clear();
-        }
-
-        if (!query) {
-          this.found = null;
-          return;
-        }
-        const timer = setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
-        return () => clearTimeout(timer);
-      });
-
-      $effect(() => {
-        if (this.searchActive) {
-          this.renderLimit = this.data.length;
-          if (this.renderTimeout) {
-            clearTimeout(this.renderTimeout);
-            this.renderTimeout = null;
-          }
-        } else {
-          this.scheduleRenderNext();
-        }
-      });
-
-      $effect(() => {
-        this.data.length;
-        this.scheduleRenderNext();
-      });
-
-      return () => {
-        this.disposeTimers();
-
-        if (this.renderTimeout) {
-          clearTimeout(this.renderTimeout);
-          this.renderTimeout = null;
-        }
-      };
+    $effect(() => {
+      if (!this.dataLoaded) return;
+      const limit = this.renderLimit;
+      if (this.isAllRendered) {
+        this.renderLimit = Infinity; // Later additions appear at once.
+        return;
+      }
+      const timer = setTimeout(() => (this.renderLimit = limit + 2), 15);
+      return () => clearTimeout(timer);
     });
   }
 
-  destroy() {
-    if (this.#dispose) {
-      this.#dispose();
-      this.#dispose = null;
-    }
-  }
-
   mount = async () => {
-    this.finishedCount = 0;
     this.dataLoaded = false;
     this.fetchError = false;
     try {
@@ -184,12 +143,9 @@ export abstract class ListStore<T extends ListItem> {
       if (!Array.isArray(items)) throw new Error("Invalid list response");
       this.tracker = new ChangeTracker(items);
       this.dataLoaded = true;
-      this.dataRevision = 0;
     } catch (error) {
       this.fetchError = true;
       console.error(`Failed to load ${this.itemsName}:`, error);
-    } finally {
-      this.afterLoad();
     }
   };
 
@@ -233,7 +189,6 @@ export abstract class ListStore<T extends ListItem> {
 
   markDataRevision = () => {
     this.dataRevision += 1;
-    this.onDataRevision();
   };
 
   /** Adding, removing or moving something makes the found indices wrong at once. */
@@ -320,25 +275,5 @@ export abstract class ListStore<T extends ListItem> {
     this.data.splice(target, 0, item);
 
     this.markOrderChanged();
-  }
-
-  handleItemFinished = () => {
-    this.finishedCount += 1;
-  };
-
-  scheduleRenderNext() {
-    if (typeof window === "undefined") return;
-    if (this.renderTimeout) return;
-    if (this.renderLimit >= this.data.length) return;
-
-    this.renderTimeout = window.setTimeout(() => {
-      this.renderTimeout = null;
-      if (this.searchActive) {
-        this.renderLimit = this.data.length;
-        return;
-      }
-      this.renderLimit = Math.min(this.renderLimit + 2, this.data.length);
-      this.scheduleRenderNext();
-    }, 15);
   }
 }

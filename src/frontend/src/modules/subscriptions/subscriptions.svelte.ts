@@ -113,11 +113,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       .some((saved) => saved.id !== exceptId && normalizeSubscriptionUrl(saved.url) === url);
   }
 
-  constructor() {
-    super();
-    this.setupEffects();
-  }
-
   protected async fetchItems() {
     const response = await fetcher.get<{ subscriptions: Subscription[]; revision?: string }>(
       "/subscriptions",
@@ -280,7 +275,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       this.data.push(item);
       this.tracker.acknowledgeNewItem(this.data, item, "end");
       this.open_state[item.id] = true;
-      this.renderLimit = this.data.length;
       this.forceVisibleGroup(item.id);
       this.markOrderChanged();
       toast.success(t("Added"));

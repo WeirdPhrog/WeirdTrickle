@@ -154,15 +154,6 @@
     return rulesToRender;
   });
 
-  let reportedFinished = false;
-  $effect(() => {
-    if (searchActive) return;
-    if (!reportedFinished && subscription) {
-      reportedFinished = true;
-      store.handleItemFinished();
-    }
-  });
-
   function formatTime(timestamp: number | undefined | null) {
     if (!timestamp) return t("Never updated");
     const date = new Date(timestamp * 1000);

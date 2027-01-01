@@ -338,14 +338,10 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.open_state.g1, undefined);
     assert.strictEqual(store.open_state.g2, undefined);
 
-    store.renderLimit = 5;
-    store.finishedCount = 9;
     await store.overwriteGroups([makeGroup("new1")]);
     assert.deepStrictEqual(groupIds(store), ["new1"]);
     assert.strictEqual("g1" in store.open_state, false);
     assert.strictEqual(store.open_state.new1, true);
-    assert.strictEqual(store.renderLimit, 1);
-    assert.strictEqual(store.finishedCount, 0);
   });
 
   it("addRulesToGroup prepends rules and no-ops for empty or invalid target", async () => {

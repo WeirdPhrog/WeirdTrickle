@@ -104,14 +104,23 @@ export class GroupsStore extends ListStore<Group> {
   highlightedRuleKey = $state<string | null>(null);
   ruleFocusRequest = $state<RuleFocusRequest | null>(null);
 
-  #duplicateRuleIdsTimer: number | null = null;
-  #highlightedRuleTimer: number | null = null;
-
   protected readonly itemsName = "groups";
 
   constructor() {
     super();
-    this.setupEffects();
+
+    $effect(() => {
+      this.tracker;
+      this.dataRevision;
+      const timer = setTimeout(this.refreshDuplicateRuleIds, 120);
+      return () => clearTimeout(timer);
+    });
+
+    $effect(() => {
+      if (!this.highlightedRuleKey) return;
+      const timer = setTimeout(() => (this.highlightedRuleKey = null), 2200);
+      return () => clearTimeout(timer);
+    });
   }
 
   protected async fetchItems() {
@@ -129,26 +138,6 @@ export class GroupsStore extends ListStore<Group> {
     );
     this.revision = saved.revision;
     return saved.groups ?? groups;
-  }
-
-  protected afterLoad() {
-    this.refreshDuplicateRuleIds();
-  }
-
-  protected onDataRevision() {
-    this.scheduleDuplicateRuleIdsRefresh();
-  }
-
-  protected disposeTimers() {
-    if (this.#duplicateRuleIdsTimer) {
-      clearTimeout(this.#duplicateRuleIdsTimer);
-      this.#duplicateRuleIdsTimer = null;
-    }
-
-    if (this.#highlightedRuleTimer) {
-      clearTimeout(this.#highlightedRuleTimer);
-      this.#highlightedRuleTimer = null;
-    }
   }
 
   #sortDuplicateConflicts(conflicts: GroupDuplicateConflict[]) {
@@ -251,75 +240,24 @@ export class GroupsStore extends ListStore<Group> {
     return { duplicateRules, duplicateConflictsByGroup };
   }
 
-  #applyDuplicateComputation(result: DuplicateComputationResult) {
-    this.duplicateRules = result.duplicateRules;
-    this.duplicateConflictsByGroup = result.duplicateConflictsByGroup;
-    if (this.highlightedRuleKey && !this.duplicateRules.has(this.highlightedRuleKey)) {
+  refreshDuplicateRuleIds = () => {
+    const { duplicateRules, duplicateConflictsByGroup } = this.#computeDuplicates();
+    this.duplicateRules = duplicateRules;
+    this.duplicateConflictsByGroup = duplicateConflictsByGroup;
+    if (this.highlightedRuleKey && !duplicateRules.has(this.highlightedRuleKey)) {
       this.highlightedRuleKey = null;
     }
-  }
-
-  refreshDuplicateRuleIds = () => {
-    if (this.#duplicateRuleIdsTimer) {
-      clearTimeout(this.#duplicateRuleIdsTimer);
-      this.#duplicateRuleIdsTimer = null;
-    }
-    this.#applyDuplicateComputation(this.#computeDuplicates());
-  };
-
-  scheduleDuplicateRuleIdsRefresh = (delayMs = 120) => {
-    if (typeof window === "undefined") {
-      this.refreshDuplicateRuleIds();
-      return;
-    }
-
-    if (this.#duplicateRuleIdsTimer) {
-      clearTimeout(this.#duplicateRuleIdsTimer);
-    }
-
-    this.#duplicateRuleIdsTimer = window.setTimeout(() => {
-      this.#duplicateRuleIdsTimer = null;
-      this.#applyDuplicateComputation(this.#computeDuplicates());
-    }, delayMs);
   };
 
   isRuleDuplicate = (groupId: string, ruleId: string) =>
     this.duplicateRules.has(ruleKey(groupId, ruleId));
 
-  highlightRuleTemporarily = (groupId: string, ruleId: string, durationMs = 2200) => {
+  highlightRuleTemporarily = (groupId: string, ruleId: string) => {
     const key = ruleKey(groupId, ruleId);
     if (!this.duplicateRules.has(key)) return false;
-
-    if (this.#highlightedRuleTimer) {
-      clearTimeout(this.#highlightedRuleTimer);
-      this.#highlightedRuleTimer = null;
-    }
-
-    const applyHighlight = () => {
-      this.highlightedRuleKey = key;
-
-      if (typeof window === "undefined") return;
-
-      this.#highlightedRuleTimer = window.setTimeout(() => {
-        this.#highlightedRuleTimer = null;
-        if (this.highlightedRuleKey === key) {
-          this.highlightedRuleKey = null;
-        }
-      }, durationMs);
-    };
-
-    if (this.highlightedRuleKey === key) {
-      this.highlightedRuleKey = null;
-      if (typeof window !== "undefined") {
-        requestAnimationFrame(() => applyHighlight());
-      } else {
-        applyHighlight();
-      }
-      return true;
-    }
-
-    applyHighlight();
-
+    // A new frame restarts the animation of a rule that is highlighted already.
+    this.highlightedRuleKey = null;
+    requestAnimationFrame(() => (this.highlightedRuleKey = key));
     return true;
   };
 
@@ -333,7 +271,6 @@ export class GroupsStore extends ListStore<Group> {
     this.forceVisibleRule(groupId, ruleId);
     this.performSearch();
 
-    this.renderLimit = Math.max(this.renderLimit, groupIndex + 1);
     this.open_state[groupId] = true;
 
     const nonce = (this.ruleFocusRequest?.nonce ?? 0) + 1;
@@ -522,8 +459,6 @@ export class GroupsStore extends ListStore<Group> {
   }
 
   async overwriteGroups(groups: Group[]) {
-    this.finishedCount = 0;
-    this.renderLimit = 1;
     this.data.splice(0, this.data.length);
     this.open_state = {};
     await this.addGroups(groups);

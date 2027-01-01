@@ -187,6 +187,33 @@ test("a failed load can be repeated", async ({ page }) => {
   await expect.poll(() => names(page)).toEqual(["Alpha"]);
 });
 
+test("adding a group keeps the page of the others", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1));
+  await openApp(page, { groups: [group({ name: "Long", rules })] });
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await page.getByRole("button", { name: "Next Page" }).click();
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+  await new GroupsPage(page).createGroup();
+  await expect(page.locator(".group-wrapper")).toHaveCount(2);
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+});
+
+test("an import keeps the page of the other groups", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1));
+  await openApp(page, { groups: [group({ name: "Long", rules })] });
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await page.getByRole("button", { name: "Next Page" }).click();
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+  await page.locator(".group-controls input[type=file]").setInputFiles({
+    name: "groups.mtrickle",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ groups: [group({ name: "Imported" })] })),
+  });
+  await page.getByRole("dialog").getByRole("button", { name: "Import", exact: true }).click();
+  await expect.poll(() => names(page)).toEqual(["Imported", "Long"]);
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+});
+
 test("deleting a group during a search never shows groups that do not match", async ({ page }) => {
   page.on("dialog", (dialog) => dialog.accept());
   // Enough rules that searching again takes more than one frame.

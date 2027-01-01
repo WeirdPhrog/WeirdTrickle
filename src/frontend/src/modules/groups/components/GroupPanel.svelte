@@ -137,15 +137,6 @@
     return rulesToRender;
   });
 
-  let reportedFinished = false;
-  $effect(() => {
-    if (searchActive) return;
-    if (!reportedFinished && group) {
-      reportedFinished = true;
-      store.handleItemFinished();
-    }
-  });
-
   let sortField = $state<SortField | null>(null);
   let sortDirection = $state<SortDirection>("asc");
   let initialOrderIds = $state<string[] | null>(null);

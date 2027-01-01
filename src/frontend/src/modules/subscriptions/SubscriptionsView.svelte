@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, setContext } from "svelte";
+  import { onMount, setContext } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
@@ -56,10 +56,6 @@
 
   onMount(() => {
     void store.mount();
-  });
-
-  onDestroy(() => {
-    store.destroy();
   });
 </script>
 
