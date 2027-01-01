@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
-import { mockApi } from "./mock-api";
+import { mockApi, openApp, openSubscriptions, rule, subscription } from "./mock-api";
 
 type Subscription = {
   id: string;
@@ -462,4 +462,48 @@ test.describe("Subscriptions", () => {
     expect(state.savedBody?.subscriptions[0].rulesRevision).toBe("original");
     expect(state.savedBody?.subscriptions[1].rulesRevision).toBe("synced");
   });
+});
+
+test("closing a subscription preview cancels stale results before reopening", async ({ page }) => {
+  await openApp(page);
+  await openSubscriptions(page);
+  let oldRequest: Route | undefined;
+  await page.route("**/subscriptions/rules?url=**", (route) => {
+    if (route.request().url().includes("old.example")) {
+      oldRequest = route;
+      return;
+    }
+    return route.fulfill({ json: { rules: [rule(1), rule(2)] } });
+  });
+  const add = page.locator('[data-value="Add Subscription"] button');
+  await add.click();
+  const dialog = page.locator("[data-dialog-content]");
+  await expect(dialog.locator("#sub-url")).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+  await dialog.locator("#sub-url").fill("https://old.example/list");
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect.poll(() => Boolean(oldRequest)).toBe(true);
+  await expect(dialog.locator("#sub-url")).toBeDisabled();
+  await dialog.locator(".close").click();
+  await add.click();
+  await dialog.locator("#sub-url").fill("https://new.example/list");
+  await oldRequest!.fulfill({ json: { rules: [rule(99)] } }).catch(() => {});
+  await expect(dialog.locator("#sub-url")).toHaveValue("https://new.example/list");
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.locator(".rules-count-row .total")).toHaveText("Found rules: 2");
+  await expect(dialog.locator(".helper-text")).not.toHaveClass(/visible/);
+});
+
+test("manual sync of unchanged feed must preserve a pending disable", async ({ page }) => {
+  await openApp(page, { subscriptions: [subscription()] });
+  await openSubscriptions(page);
+  await page.locator(".action.collapse button").click();
+  const toggle = page.locator(".subscription-rule [role=switch]");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  await page.locator(".action.sync button").first().click();
+  await expect(page.getByText("Save rule changes before syncing")).toBeVisible();
+  await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
 });

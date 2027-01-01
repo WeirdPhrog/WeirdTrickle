@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { mockApi } from "./mock-api";
+import { group, mockApi, openApp } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Accessibility", () => {
@@ -49,4 +49,22 @@ test.describe("Accessibility", () => {
       .locator('[data-value="Delete Group"] button');
     await expect(deleteBtn).toBeFocused();
   });
+});
+
+test("tooltip follows keyboard focus and disappears with its trigger", async ({ page }) => {
+  await openApp(page, { groups: [group()] });
+  const control = page.locator('.group [data-value="Delete Group"] button');
+  await control.focus();
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toHaveText("Delete Group");
+  await expect(control).toHaveAttribute("aria-describedby", "global-tooltip");
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+  await expect(control).not.toHaveAttribute("aria-describedby", "global-tooltip");
+  await control.hover();
+  await expect(tooltip).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await control.click();
+  await expect(control).toHaveCount(0);
+  await expect(tooltip).toHaveCount(0);
 });

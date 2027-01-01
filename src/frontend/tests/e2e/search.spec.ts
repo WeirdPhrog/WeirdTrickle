@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { group, mockApi, rule } from "./mock-api";
+import { group, mockApi, openApp, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Groups Search", () => {
@@ -174,4 +174,21 @@ test.describe("Groups Search", () => {
     await expect(patternMatchedRule.locator(".name .search-highlight-overlay mark")).toHaveCount(0);
     await expect(groupNameOverlay.locator("mark")).toHaveCount(0);
   });
+});
+
+test("group-scoped IDs keep name and pattern matches independent", async ({ page }) => {
+  await openApp(page, {
+    groups: [
+      group({ rules: [rule(1, { name: "Needle" })] }),
+      group({ id: "abcdef13", rules: [rule(1, { rule: "needle.example" })] }),
+    ],
+  });
+  const triggers = page.locator(".group [data-collapsible-trigger]");
+  await expect(triggers).toHaveCount(2);
+  await triggers.nth(0).click();
+  await triggers.nth(1).click();
+  await expect(page.locator(".rule:visible")).toHaveCount(2);
+  await page.locator("[data-page-search]:visible").fill("needle");
+  await expect(page.locator('.rule[data-group-index="0"] .name mark')).toHaveText("Needle");
+  await expect(page.locator('.rule[data-group-index="1"] .pattern mark')).toHaveText("needle");
 });

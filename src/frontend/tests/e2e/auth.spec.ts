@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { mockApi } from "./mock-api";
+import { group, mockApi, openApp } from "./mock-api";
 import { AuthPage } from "./pages/AuthPage";
 
 test.describe("Authentication", () => {
@@ -65,4 +65,18 @@ test.describe("Authentication", () => {
     await authPage.login("admin", "test");
     await expect(page.locator(".toast")).toHaveText(["Request failed"]);
   });
+});
+
+test("saved authentication survives reloading the page", async ({ page }) => {
+  await openApp(page, { groups: [group()] });
+  await page.evaluate(() => localStorage.setItem("auth", '{"value":"saved-token"}'));
+  await page.route("**/auth", (route) => route.fulfill({ json: { enabled: true } }));
+  let authorization: string | undefined;
+  await page.route("**/groups?with_rules=true", (route) => {
+    authorization = route.request().headers().authorization;
+    return route.fulfill({ json: { groups: [group()] } });
+  });
+  await page.reload();
+  await expect(page.locator(".group-controls")).toBeVisible();
+  expect(authorization).toBe("Bearer saved-token");
 });

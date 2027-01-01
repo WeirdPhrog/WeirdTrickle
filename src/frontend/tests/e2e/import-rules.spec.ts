@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { group, mockApi } from "./mock-api";
+import { group, mockApi, openApp } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Import Rules Dialog", () => {
@@ -216,4 +216,35 @@ valid.com`);
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule .pattern-input")).toHaveValue("example.com");
   });
+});
+
+test("import immediately after a type change uses the current type", async ({ page }) => {
+  await openApp(page, { groups: [group({ rules: [] })] });
+  await page.locator('[data-value="Import Rule List"] button').click();
+  const dialog = page.locator("[data-dialog-content]");
+  await dialog.locator("textarea").fill("example.com");
+  await dialog.locator("textarea").blur();
+  await expect(dialog.locator(".results-view .badge")).toHaveText("namespace");
+  await dialog.locator("[data-select-trigger]").click();
+  await page.getByRole("option", { name: "Wildcard", exact: true }).click();
+  await page.keyboard.press("Control+Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".rule .type")).toContainText("Wildcard");
+});
+
+test("closing an import preview leaves the next dialog empty", async ({ page }) => {
+  await openApp(page, { groups: [group({ rules: [] })] });
+  const importButton = page.locator('[data-value="Import Rule List"] button');
+  await importButton.click();
+  const dialog = page.locator("[data-dialog-content]");
+  await dialog.locator("textarea").fill("old.example.com");
+  await dialog.locator("textarea").blur();
+  await dialog.locator(".close").click();
+  await importButton.click();
+  await expect(dialog.locator("textarea")).toBeEnabled();
+  await expect(dialog.locator("textarea")).toHaveValue("");
+  await dialog.locator("textarea").fill("new.example.com");
+  await page.keyboard.press("Control+Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".rule .pattern-input")).toHaveValue("new.example.com");
 });

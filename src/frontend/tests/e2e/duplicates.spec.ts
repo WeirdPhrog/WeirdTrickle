@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { group, mockApi, rule } from "./mock-api";
+import { group, mockApi, openApp, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 const DUPLICATE_PATTERN = "shared.example.com";
@@ -114,4 +114,38 @@ test.describe("Duplicate Indicators - empty patterns", () => {
 
     await expect(page.locator(".duplicate-indicator")).toHaveCount(0);
   });
+});
+
+test("group-scoped IDs prevent false duplicate markers", async ({ page }) => {
+  await openApp(page, {
+    groups: [
+      group(),
+      group({ id: "abcdef13", rules: [rule(1, { rule: "unique.example" })] }),
+      group({ id: "abcdef14", rules: [rule(1, { id: "22222222", rule: "RULE1.Example.COM" })] }),
+    ],
+  });
+  await expect(page.locator(".group-duplicate-indicator")).toHaveCount(2);
+  await page.locator(".group [data-collapsible-trigger]").nth(1).click();
+  const unique = page.locator('.rule[data-group-index="1"]');
+  await expect(unique).toBeVisible();
+  await expect(unique.locator(".duplicate-indicator")).toHaveCount(0);
+});
+
+test("group-scoped IDs keep duplicate menu and focus on the right row", async ({ page }) => {
+  await openApp(page, {
+    groups: [group(), group({ id: "abcdef13", rules: [rule(1, { name: "Other copy" })] })],
+  });
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  await page.locator(".group-duplicate-indicator").first().click();
+  const choices = page.locator(".duplicate-conflict-button");
+  await expect(choices).toHaveCount(2);
+  await choices.filter({ hasText: "Other copy" }).click();
+  await expect(page.locator('.rule[data-group-index="1"]')).toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
+  await expect(page.locator('.rule[data-group-index="0"]')).not.toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
 });

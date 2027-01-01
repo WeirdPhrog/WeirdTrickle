@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { group, mockApi, rule } from "./mock-api";
+import { group, mockApi, openApp, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Groups Management", () => {
@@ -400,4 +400,42 @@ test.describe("Groups Management", () => {
     await colorInput.fill("#ff0000", { force: true });
     await expect(colorInput).toHaveValue("#ff0000");
   });
+});
+
+test("same rule IDs in different groups do not hide unsaved changes", async ({ page }) => {
+  await openApp(page, {
+    groups: [
+      group({ rules: [rule(1, { enable: true })] }),
+      group({ id: "abcdef13", rules: [rule(1, { enable: false })] }),
+    ],
+  });
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  const toggle = page.locator(".group").first().locator(".rule [role=switch]");
+  await toggle.click();
+  await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
+  await expect
+    .poll(() =>
+      page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))),
+    )
+    .toBe(true);
+  await toggle.click();
+  await expect(page.locator("#save-changes")).toHaveClass(/inactive/);
+});
+
+test("failed groups load must not allow replacing the server list with an append", async ({
+  page,
+}) => {
+  const puts = await mockApi(page, { groups: [group({ name: "saved" })] });
+  await page.route(
+    "**/groups?with_rules=true",
+    (route) => route.fulfill({ status: 500, json: { error: "unavailable" } }),
+    { times: 1 },
+  );
+  await page.goto("/");
+  await expect(page.getByText("Failed to load groups", { exact: true })).toBeVisible();
+  await expect(page.locator(".group-controls-actions input[type=file]")).toHaveCount(0);
+  await page.keyboard.press("Control+s");
+  expect(puts).toHaveLength(0);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.locator("input.group-name")).toHaveValue("saved");
 });
