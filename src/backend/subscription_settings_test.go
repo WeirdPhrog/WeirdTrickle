@@ -3,8 +3,6 @@ package magitrickle
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -86,15 +84,16 @@ func TestConcurrentSubscriptionFetchSettings(t *testing.T) {
 
 func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 	for _, fail := range []bool{false, true} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if fail {
-				http.Error(w, "unavailable", http.StatusServiceUnavailable)
-				return
+		a := &App{config: models.AppConfig{SubscriptionFetchInterface: "nwg0"}, subscriptionFetch: func(ctx context.Context, _, iface string) (string, error) {
+			if iface != "nwg0" {
+				t.Errorf("the list is fetched through %q", iface)
 			}
-			_, _ = w.Write([]byte("keep.example.com\n"))
-		}))
-		a := &App{config: models.AppConfig{SubscriptionFetchInterface: "mt-no-such-if"}, subscriptionFetch: fetchSubscriptionFixture}
-		sub := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: server.URL, Interval: 3600, LastUpdate: 1, Rules: []*models.SubscriptionRule{{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "keep.example.com", Enable: true}}}
+			if fail && ctx.Err() == nil {
+				return "", errors.New("unavailable")
+			}
+			return "keep.example.com", ctx.Err()
+		}}
+		sub := &models.Subscription{ID: intID.ID{1}, Enable: true, URL: "https://a.example", Interval: 3600, LastUpdate: 1, Rules: []*models.SubscriptionRule{{ID: intID.ID{2}, Type: models.RuleTypeDomain, Rule: "keep.example.com", Enable: true}}}
 		if err := a.AddSubscription(sub); err != nil {
 			t.Fatal(err)
 		}
@@ -115,9 +114,8 @@ func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, err := a.FetchSubscriptionList(ctx, server.URL); !errors.Is(err, context.Canceled) {
+		if _, err := a.FetchSubscriptionList(ctx, sub.URL); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel: %v", err)
 		}
-		server.Close()
 	}
 }
