@@ -119,16 +119,16 @@ test.describe("Groups Management", () => {
     await groupsPage.createGroup();
     // Initially 1 rule (default)
     await groupsPage.addRuleToGroup(0);
-    await groupsPage.setRuleName(0, 0, "First");
     await groupsPage.setRuleName(0, 1, "Second");
 
-    await groupsPage.deleteRule(0, 0);
+    await groupsPage.deleteRule(0, 0); // The new one, still empty.
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule .name input")).toHaveValue("Second");
   });
 
   test("should delete a group", async ({ page }) => {
-    for (const name of ["Third", "Second", "First"]) {
+    // The one to delete has no name yet, like every new group.
+    for (const name of ["Third", "", "First"]) {
       await groupsPage.createGroup();
       await groupsPage.setGroupName(0, name);
     }
