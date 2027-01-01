@@ -16,34 +16,36 @@ import (
 const secretFileName = "auth_secret"
 
 var (
-	secretOnce  sync.Once
+	secretLock  sync.Mutex
 	secretValue []byte
-	secretErr   error
 )
 
+// LoadAppSecret tries again after an error, for example when the disk was full.
 func LoadAppSecret() ([]byte, error) {
-	secretOnce.Do(func() {
-		secretValue, secretErr = loadOrCreateSecret()
-	})
-	return secretValue, secretErr
+	secretLock.Lock()
+	defer secretLock.Unlock()
+	if secretValue == nil {
+		secret, err := loadOrCreateSecret(filepath.Join(constant.AppStateDir, secretFileName))
+		if err != nil {
+			return nil, err
+		}
+		secretValue = secret
+	}
+	return secretValue, nil
 }
 
-func loadOrCreateSecret() ([]byte, error) {
-	secretPath := filepath.Join(constant.AppStateDir, secretFileName)
+func loadOrCreateSecret(secretPath string) ([]byte, error) {
 	data, err := os.ReadFile(secretPath)
-	if err == nil {
-		trimmed := strings.TrimSpace(string(data))
-		if trimmed == "" {
-			return nil, errors.New("auth secret is empty")
-		}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read auth secret: %w", err)
+	}
+	// An interrupted write leaves an empty file. No token depends on it yet.
+	if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
 		decoded, err := base64.StdEncoding.DecodeString(trimmed)
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode auth secret: %w", err)
 		}
 		return decoded, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to read auth secret: %w", err)
 	}
 
 	secret := make([]byte, 32)
@@ -51,7 +53,7 @@ func loadOrCreateSecret() ([]byte, error) {
 		return nil, fmt.Errorf("failed to generate auth secret: %w", err)
 	}
 	encoded := base64.StdEncoding.EncodeToString(secret)
-	if err := os.MkdirAll(constant.AppStateDir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(secretPath), 0700); err != nil {
 		return nil, fmt.Errorf("failed to create auth secret dir: %w", err)
 	}
 	if err := os.WriteFile(secretPath, []byte(encoded), 0600); err != nil {
