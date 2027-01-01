@@ -95,6 +95,64 @@ func TestReloadRejectsStartupSettingsBeforeChangingState(t *testing.T) {
 	}
 }
 
+// A reload treats a missing key like a restart, also if the old value is in use.
+func TestReloadReturnsDeletedSettingsToDefaults(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	load := func(app string) error {
+		t.Helper()
+		if err := os.WriteFile(filename, []byte("configVersion: 0.7.0\napp:\n"+app), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return a.loadConfig(filename)
+	}
+	const port = "  dnsProxy: {host: {port: 5353}}\n"
+	if err := load(port + "  logLevel: debug\n  showAllInterfaces: true\n  httpWeb: {auth: {enabled: true}, allowedHosts: [router.example]}\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.nfHelper = &netfilterTools.Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))}
+	a.enabled.Store(true)
+	a.ready.Store(true)
+	defer a.enabled.Store(false)
+	if err := load(port); err != nil {
+		t.Fatal(err)
+	}
+	want := constant.DefaultAppConfig
+	want.DNSProxy.Host.Port = 5353
+	if got := a.Config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted settings are still in use:\n got %+v\nwant %+v", got, want)
+	}
+	if err := load("  logLevel: debug\n"); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Errorf("a deleted port was accepted without a restart: %v", err)
+	}
+	if got := a.Config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the rejected file changed the settings: %+v", got)
+	}
+}
+
+// Groups and subscriptions that are no longer in the file are gone, as after a restart.
+func TestReloadRemovesListsWithoutTheirSection(t *testing.T) {
+	const header = "configVersion: 0.7.0\n"
+	for _, lists := range []string{"", "groups:\nsubscriptions:\n", "groups: null\nsubscriptions: null\n", "groups: []\nsubscriptions: []\n"} {
+		a := &App{config: constant.DefaultAppConfig}
+		filename := filepath.Join(t.TempDir(), "config.yaml")
+		for i, data := range []string{
+			"groups:\n  - {id: '01000000', name: group}\nsubscriptions:\n  - {id: '02000000', name: sub, url: 'https://example.com/list'}\n",
+			lists,
+		} {
+			if err := os.WriteFile(filename, []byte(header+data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.loadConfig(filename); err != nil {
+				t.Fatal(err)
+			}
+			if want := 1 - i; len(a.userRuleSets) != want || len(a.subscriptions) != want {
+				t.Errorf("%q: %d groups and %d subscriptions, want %d", data, len(a.userRuleSets), len(a.subscriptions), want)
+			}
+		}
+	}
+}
+
 func TestReloadValidatesAllowedHostsBeforeApplying(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
 	filename := filepath.Join(t.TempDir(), "config.yaml")

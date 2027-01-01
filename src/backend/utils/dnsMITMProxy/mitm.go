@@ -22,6 +22,10 @@ const (
 	maxTCPMsgSize = 65535
 	acceptTimeout = 1 * time.Second
 
+	// acceptPause follows a failure to accept a connection: without a free file
+	// descriptor, for example, the next attempt would fail at once.
+	acceptPause = 100 * time.Millisecond
+
 	// tcpConnsPerSlot is how many client TCP connections may be open per request
 	// slot. A connection waits for its next query without holding a slot, but
 	// the number of connections still needs a ceiling.
@@ -34,8 +38,8 @@ type DNSMITMProxy struct {
 
 	// Private fields
 	bufferPool  *sync.Pool
+	upstream    string
 	tcpConnPool *connPool
-	udpConnPool *connPool
 	semaphore   chan struct{} // limits requests being processed (UDP and TCP)
 	tcpConns    chan struct{} // limits open client TCP connections
 	timeout     time.Duration
@@ -50,8 +54,8 @@ func NewDNSMITMProxy(addr string, maxIdleConns, maxConcurrent uint, timeout time
 			},
 		},
 		timeout:     timeout,
-		tcpConnPool: newConnPool("tcp", addr, maxIdleConns),
-		udpConnPool: newConnPool("udp", addr, maxIdleConns),
+		upstream:    addr,
+		tcpConnPool: newConnPool(addr, maxIdleConns),
 		semaphore:   make(chan struct{}, maxConcurrent),
 		tcpConns:    make(chan struct{}, maxConcurrent*tcpConnsPerSlot),
 	}
@@ -62,9 +66,6 @@ func (p *DNSMITMProxy) Close() error {
 	if p.tcpConnPool != nil {
 		p.tcpConnPool.Close()
 	}
-	if p.udpConnPool != nil {
-		p.udpConnPool.Close()
-	}
 	return nil
 }
 
@@ -72,24 +73,30 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 	if len(req) < 12 {
 		return nil, fmt.Errorf("DNS request is shorter than its header")
 	}
-	var pool *connPool
-	if network == "tcp" {
-		pool = p.tcpConnPool
-	} else {
-		pool = p.udpConnPool
+	if network != "tcp" {
+		// A socket stays bound to the address that the router had when it was
+		// opened. Later the kernel may refuse to send from it, or, with IPv6, the
+		// query leaves and the answer never arrives. So no UDP socket is kept.
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, network, p.upstream)
+		if err != nil {
+			return nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
+		}
+		defer conn.Close()
+		return p.exchange(ctx, conn, req, network)
 	}
 
-	upstreamConn, reused, err := pool.Get(ctx)
+	upstreamConn, reused, err := p.tcpConnPool.Get(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
 	}
 
 	resp, err := p.exchange(ctx, upstreamConn, req, network)
-	if err != nil && reused && network == "tcp" && connectionClosed(err) {
+	if err != nil && reused && connectionClosed(err) {
 		// A server may close an idle connection at any moment, which shows only
 		// on reuse. DNS queries are safe to repeat, so try once on a new one.
 		_ = upstreamConn.Close()
-		upstreamConn, err = pool.Dial(ctx)
+		upstreamConn, err = p.tcpConnPool.Dial(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to dial DNS upstream: %w", err)
 		}
@@ -101,7 +108,7 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 	}
 
 	// Return connection to pool
-	pool.Put(upstreamConn)
+	p.tcpConnPool.Put(upstreamConn)
 
 	return resp, nil
 }
@@ -425,6 +432,7 @@ func (p *DNSMITMProxy) serveTCP(ctx context.Context, listener *net.TCPListener) 
 			}
 
 			log.Error().Err(err).Msg("tcp connection error")
+			time.Sleep(acceptPause)
 			continue
 		}
 

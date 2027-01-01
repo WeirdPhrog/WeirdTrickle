@@ -9,7 +9,7 @@ import (
 
 func TestPoolConcurrentCloseGetPut(t *testing.T) {
 	for n := 0; n < 100; n++ {
-		p := newConnPool("tcp", "127.0.0.1:0", 1)
+		p := newConnPool("127.0.0.1:0", 1)
 		conn, peer := net.Pipe()
 		p.Put(conn)
 		start := make(chan struct{})

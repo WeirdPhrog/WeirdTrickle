@@ -206,7 +206,8 @@ func (a *App) loadConfig(filename string) (err error) {
 	if a.configSnapshot.Load() == nil {
 		a.publishConfigLocked()
 	}
-	nextConfig := a.config
+	// As after a restart, a key that the file no longer has gets its default.
+	nextConfig := constant.DefaultAppConfig
 	if err := applyAppConfig(&nextConfig, &cfg); err != nil {
 		return err
 	}
@@ -216,13 +217,15 @@ func (a *App) loadConfig(filename string) (err error) {
 		return fmt.Errorf("network/listener settings changed; restart the service to apply this config")
 	}
 
+	// As after a restart, a file without the section has no groups.
+	if cfg.Groups == nil {
+		cfg.Groups = new([]*models.Group)
+	}
 	// Keep all proposed domains in the DNS prefilter throughout BOTH updates.
 	// Nested group/subscription reconciliation must not drop the other class.
-	if cfg.Groups != nil {
-		a.configDNSRules = groupruntime.BuildRuntimeRuleSets(*cfg.Groups)
-		for _, group := range *cfg.Groups {
-			group.Color = models.NormalizeGroupColor(group.Color)
-		}
+	a.configDNSRules = groupruntime.BuildRuntimeRuleSets(*cfg.Groups)
+	for _, group := range *cfg.Groups {
+		group.Color = models.NormalizeGroupColor(group.Color)
 	}
 	if cfg.Subscriptions != nil {
 		a.configDNSRules = append(a.configDNSRules, subscriptions.BuildRuntimeRuleSets(*cfg.Subscriptions)...)
@@ -258,10 +261,8 @@ func (a *App) loadConfig(filename string) (err error) {
 	if err := a.syncSubscriptionRuleSetsLocked(false); err != nil {
 		return restoreSubscriptions(err)
 	}
-	if cfg.Groups != nil {
-		if err := a.replaceGroupsLocked(*cfg.Groups); err != nil {
-			return restoreSubscriptions(err)
-		}
+	if err := a.replaceGroupsLocked(*cfg.Groups); err != nil {
+		return restoreSubscriptions(err)
 	}
 	a.subscriptionRevision = rand.Text()
 	for _, old := range previousSubscriptions {

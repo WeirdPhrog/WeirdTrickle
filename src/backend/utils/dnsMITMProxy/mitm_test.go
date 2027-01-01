@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -213,6 +214,39 @@ func TestClosedUpstreamConnectionIsRetriedOnce(t *testing.T) {
 	}
 	if got := accepted.Load(); got != 2 {
 		t.Fatalf("upstream connections = %d, want the first and one retry", got)
+	}
+}
+
+// A kept UDP socket would go on asking from an address that the router has lost.
+// This upstream answers each port once, like one that no longer reaches it.
+func TestUDPSocketsAreNotReused(t *testing.T) {
+	upstream, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	var ports sync.Map
+	srv := &dns.Server{PacketConn: upstream, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		if _, seen := ports.LoadOrStore(w.RemoteAddr().String(), true); !seen {
+			_ = w.WriteMsg(answer(r))
+		}
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	p := NewDNSMITMProxy(upstream.LocalAddr().String(), 1, 1, 200*time.Millisecond)
+	defer p.Close()
+	failed := 0
+	for range 5 {
+		query, err := new(dns.Msg).SetQuestion("moved.example.", dns.TypeA).Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.requestUpstreamDNS(t.Context(), query, "udp"); err != nil {
+			failed++
+		}
+	}
+	// By chance the kernel may choose the same port again.
+	if failed > 1 {
+		t.Errorf("%d of 5 queries got no answer", failed)
 	}
 }
 

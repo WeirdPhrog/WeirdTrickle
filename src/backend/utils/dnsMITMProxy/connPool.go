@@ -7,9 +7,8 @@ import (
 	"sync"
 )
 
-// connPool is a simple connection pool based on a channel
+// connPool keeps idle TCP connections to the upstream in a channel.
 type connPool struct {
-	network string
 	addr    string
 	pool    chan net.Conn
 	maxIdle uint
@@ -17,9 +16,8 @@ type connPool struct {
 	closed  bool
 }
 
-func newConnPool(network, addr string, maxIdle uint) *connPool {
+func newConnPool(addr string, maxIdle uint) *connPool {
 	return &connPool{
-		network: network,
 		addr:    addr,
 		pool:    make(chan net.Conn, maxIdle),
 		maxIdle: maxIdle,
@@ -54,7 +52,7 @@ func (p *connPool) Get(ctx context.Context) (net.Conn, bool, error) {
 // Dial opens a new connection, bypassing the idle ones.
 func (p *connPool) Dial(ctx context.Context) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, p.network, p.addr)
+	return d.DialContext(ctx, "tcp", p.addr)
 }
 
 func (p *connPool) Put(conn net.Conn) {

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 const (
@@ -29,7 +31,12 @@ func Authenticate(login, password string) (string, error) {
 	if !verifyPassword(password, passwordHash) {
 		return "", errors.New("invalid credentials")
 	}
-	return issueToken(login, passwordHash)
+	token, err := issueToken(login, passwordHash)
+	if err != nil {
+		// The password was right. The client only learns that the login has failed.
+		log.Error().Err(err).Msg("failed to issue a login token")
+	}
+	return token, err
 }
 
 func verifyPassword(password, passwordHash string) bool {
