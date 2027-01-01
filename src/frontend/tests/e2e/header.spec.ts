@@ -9,7 +9,9 @@ test.describe("Header Settings", () => {
   });
 
   test("should display version", async ({ page }) => {
-    await expect(page.locator(".version .version-text")).toHaveText(/^\d+\.\d+\.\d+$/);
+    const version = page.locator(".version .version-text");
+    await expect(version).toBeVisible();
+    await expect(version).toHaveText(/^\d+\.\d+\.\d+$/);
   });
 
   test("should rotate locale", async ({ page }) => {

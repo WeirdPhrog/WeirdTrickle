@@ -11,16 +11,53 @@ const cards = (...list: string[]) =>
     group({ id: `0000000${i}`, name, rules: [rule(i, { name: `r-${name}` })] }),
   );
 
-test("select all during a search takes only the shown groups", async ({ page }) => {
-  await openApp(page, { groups: cards("Alpha", "Beta one", "Beta two") });
-  await new GroupsPage(page).search("beta");
-  const frames = page.locator(".group-wrapper:visible");
-  await expect(frames).toHaveCount(2);
-  await frames.first().hover();
-  await page.getByRole("button", { name: "Select item: Beta one", exact: true }).click();
-  const bar = page.getByRole("region", { name: "Bulk actions" });
-  await bar.getByRole("button", { name: "Select all" }).click();
-  await expect(bar.getByRole("status")).toContainText("2 selected");
+// Of all cards in their order, also of those that a search hides.
+const selected = (page: Page) =>
+  page
+    .locator(".selection-tail")
+    .evaluateAll((buttons) => buttons.map((button) => button.ariaPressed === "true"));
+
+for (const kind of ["groups", "subscriptions"] as const) {
+  test(`${kind}: select all during a search takes only the shown ones`, async ({ page }) => {
+    const items = ["Alpha", "Beta one", "Beta two"].map((name, i) => {
+      const fields = { id: `0000000${i}`, name };
+      return kind === "groups" ? group(fields) : subscription(fields);
+    });
+    await openApp(page, { [kind]: items });
+    if (kind === "subscriptions") await openSubscriptions(page);
+    await page.locator("[data-page-search]:visible").fill("beta");
+    const shown = page.locator(".group-wrapper:visible, .subscription-wrapper:visible");
+    await expect(shown).toHaveCount(2);
+    await shown.first().hover();
+    await page.getByRole("button", { name: "Select item: Beta one", exact: true }).click();
+    const bar = page.getByRole("region", { name: "Bulk actions" });
+    await bar.getByRole("button", { name: "Select all" }).click();
+    await expect.poll(() => selected(page)).toEqual([false, true, true]);
+    await expect(bar.getByRole("status")).toContainText("2 selected");
+  });
+}
+
+test("subscriptions are found by name, address and rule", async ({ page }) => {
+  const item = (id: string, name: string, url: string, pattern: string) =>
+    subscription({ id, name, url, rules: [{ ...subscription().rules[0], rule: pattern }] });
+  await openApp(page, {
+    subscriptions: [
+      item("aa000001", "Alpha", "https://one.example/list", "first.test"),
+      item("aa000002", "Beta", "https://two.example/list", "second.test"),
+      item("aa000003", "Gamma", "https://three.example/list", "third.test"),
+    ],
+  });
+  await openSubscriptions(page);
+  const shown = page.locator(".subscription-wrapper:visible input.subscription-name");
+  for (const [query, name] of [
+    ["alph", "Alpha"],
+    ["TWO.example", "Beta"],
+    ["third.", "Gamma"],
+  ]) {
+    await page.locator("[data-page-search]:visible").fill(query);
+    await expect(shown).toHaveCount(1);
+    await expect(shown).toHaveValue(name);
+  }
 });
 
 test("a new search returns to the first page of the rules", async ({ page }) => {
@@ -87,6 +124,7 @@ test("deleting a selected group by its own button updates the selection", async 
     .first()
     .locator('[data-value="Delete Group"] button')
     .click();
+  await expect.poll(() => selected(page)).toEqual([true, false]);
   await expect(bar.getByRole("status")).toContainText("1 selected");
 });
 

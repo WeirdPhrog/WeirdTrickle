@@ -43,30 +43,31 @@ type ApiData = {
 
 /**
  * Answers every request of the WebUI, so that no test depends on a backend, and
- * returns the bodies of all PUT requests. Routes that a test adds later win;
+ * returns the bodies of all PUT requests. A request with another method, path
+ * or query than listed here fails the test. Routes that a test adds later win;
  * `route.fallback()` returns to these answers.
  */
 export async function mockApi(page: Page, data: ApiData = {}) {
   const { groups = [], subscriptions = [], interfaces = [{ id: "eth0" }], revision } = data;
   const answers: Record<string, unknown> = {
-    "/auth": { enabled: false },
-    "/groups": { groups, revision },
-    "/subscriptions": { subscriptions, revision },
-    "/subscriptions/settings": { fetchInterface: "" },
-    "/system/interfaces": { interfaces },
-    "/system/routing": { suspended: [] },
+    "GET /auth": { enabled: false },
+    "GET /groups?with_rules=true": { groups, revision },
+    "PUT /groups?save=true": { status: "ok" },
+    "GET /subscriptions": { subscriptions, revision },
+    "PUT /subscriptions": { status: "ok" },
+    "GET /subscriptions/settings": { fetchInterface: "" },
+    "GET /system/interfaces": { interfaces },
+    "GET /system/routing": { suspended: [] },
   };
   const puts: any[] = [];
   await page.route("**/api/v1/**", (route) => {
     const request = route.request();
-    const answer = answers[new URL(request.url()).pathname.replace("/api/v1", "")];
-    if (answer && request.method() === "PUT") {
-      puts.push(request.postDataJSON());
-      return route.fulfill({ json: { status: "ok" } });
-    }
-    return answer
-      ? route.fulfill({ json: answer })
-      : route.fulfill({ status: 404, json: { error: "not mocked" } });
+    const url = new URL(request.url());
+    url.searchParams.delete("revision"); // Tests of conflicts check it themselves.
+    const call = `${request.method()} ${url.pathname.replace("/api/v1", "")}${url.search}`;
+    if (!(call in answers)) throw new Error(`The API mock has no answer for ${call}`);
+    if (request.method() === "PUT") puts.push(request.postDataJSON());
+    return route.fulfill({ json: answers[call] });
   });
   return puts;
 }

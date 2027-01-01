@@ -101,15 +101,19 @@ for (const kind of ["groups", "subscriptions"] as const) {
     await frames.nth(0).hover();
     await page.getByRole("button", { name: "Select item: First", exact: true }).click();
     const bar = page.getByRole("region", { name: "Bulk actions" });
-    // Unlike the bounding rectangle, these do not depend on the entry animation.
-    const barGeometry = () =>
-      bar.evaluate((node: HTMLElement) => ({ x: node.offsetLeft, width: node.offsetWidth }));
+    const barGeometry = async () => {
+      await expect.poll(() => bar.evaluate((node) => node.getAnimations().length)).toBe(0);
+      return bar.evaluate((node) => {
+        const { x, y, width } = node.getBoundingClientRect();
+        return { x, y, width };
+      });
+    };
     await expect(bar).toBeVisible();
     const singleSelectionGeometry = await barGeometry();
     await frames.nth(2).hover();
     await page.getByRole("button", { name: "Select item: Third", exact: true }).click();
     await expect(bar.getByRole("status")).toContainText("2 selected");
-    await expect.poll(barGeometry).toEqual(singleSelectionGeometry);
+    expect(await barGeometry()).toEqual(singleSelectionGeometry);
     await bar.getByRole("button", { name: "Copy to Clipboard" }).click();
     await expect
       .poll(() =>
