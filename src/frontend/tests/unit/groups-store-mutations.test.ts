@@ -216,6 +216,15 @@ describe("GroupsStore mutations and validation", () => {
     );
   });
 
+  it("removeItems removes several groups in one step", () => {
+    const store = createStore(["g1", "g2", "g3", "g4"].map((id) => makeGroup(id)));
+    store.removeItems(["g4", "g1", "missing"]);
+    assert.deepStrictEqual(groupIds(store), ["g2", "g3"]);
+    assert.deepStrictEqual(Object.keys(store.open_state), ["g2", "g3"]);
+    // Searching, checking and comparing again for each group would take seconds.
+    assert.strictEqual(store.dataRevision, 1);
+  });
+
   it("changeIndex supports before/after and clamps target indexes", () => {
     const store = createStore([makeGroup("a"), makeGroup("b"), makeGroup("c")]);
 

@@ -238,15 +238,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         ? t("Delete this subscription?")
         : `${t("Delete selected items?")} (${ids.length})`;
     if (!confirm(`${question}\n${t("Deletions take effect when you save.")}`)) return;
-
-    const remove = new Set(ids);
-    for (let i = this.data.length - 1; i >= 0; i--) {
-      const { id } = this.data[i];
-      if (!remove.has(id)) continue;
-      this.data.splice(i, 1);
-      delete this.open_state[id];
-    }
-    this.markOrderChanged();
+    this.removeItems(ids);
   }
 
   async addSubscription(payload: AddSubscriptionPayload) {

@@ -406,12 +406,8 @@ export class GroupsStore extends ListStore<Group> {
     el?.querySelector<HTMLInputElement>("input.group-name")?.focus();
   }
 
-  deleteGroup = (index: number, confirmed = false) => {
-    if (!confirmed && !confirm(t("Delete this group?"))) return;
-    const removed = this.data[index];
-    this.data.splice(index, 1);
-    if (removed) delete this.open_state[removed.id];
-    this.markOrderChanged();
+  deleteGroup = (index: number) => {
+    if (confirm(t("Delete this group?"))) this.removeItems([this.data[index].id]);
   };
 
   cloneGroupWithNewIds(group: Group): Group {

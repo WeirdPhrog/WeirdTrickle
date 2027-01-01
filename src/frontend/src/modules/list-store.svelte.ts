@@ -189,6 +189,18 @@ export abstract class ListStore<T extends ListItem> {
     this.performSearch();
   }
 
+  /** Removes all of them at once: each change of the order searches again. */
+  removeItems(ids: string[]) {
+    const remove = new Set(ids);
+    for (let i = this.data.length - 1; i >= 0; i--) {
+      const { id } = this.data[i];
+      if (!remove.has(id)) continue;
+      this.data.splice(i, 1);
+      delete this.open_state[id];
+    }
+    this.markOrderChanged();
+  }
+
   isVisible(index: number) {
     return !this.found || this.found.has(index);
   }
