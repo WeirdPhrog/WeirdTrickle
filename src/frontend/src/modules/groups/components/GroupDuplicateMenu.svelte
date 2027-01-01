@@ -3,80 +3,60 @@
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-  import { ruleKey, type GroupDuplicateConflict } from "../groups.svelte";
+  import { ruleKey, type GroupsStore } from "../groups.svelte";
 
   import { TriangleAlert } from "../../../components/ui/icons";
 
-  type Props = {
-    conflicts: GroupDuplicateConflict[];
-    isRuleHighlighted: (groupId: string, ruleId: string) => boolean;
-    onConflictClick: (groupId: string, ruleId: string) => void;
-  };
-
-  let { conflicts, isRuleHighlighted, onConflictClick }: Props = $props();
-
-  function duplicateConflictGroupTitle(conflict: GroupDuplicateConflict) {
-    const normalizedName = conflict.groupName.trim();
-    if (normalizedName) return normalizedName;
-    return t("Unnamed group");
-  }
-
-  function duplicateConflictGroupColor(conflict: GroupDuplicateConflict) {
-    return conflict.groupColor || "var(--bg-light-extra)";
-  }
+  let { store, groupId }: { store: GroupsStore; groupId: string } = $props();
 </script>
 
-{#if conflicts.length > 0}
-  <DropdownMenu>
-    {#snippet trigger()}
-      <Tooltip value={t("Contains duplicate rules")}>
-        <span
-          aria-label={t("Show duplicate conflicts")}
-          class="group-duplicate-indicator group-duplicate-menu-trigger"
-        >
-          <TriangleAlert size={18} />
-        </span>
-      </Tooltip>
-    {/snippet}
-    {#snippet item1()}
-      <div class="group-duplicate-menu-list">
-        {#each conflicts as conflict (ruleKey(conflict.groupId, conflict.ruleId))}
+<DropdownMenu>
+  {#snippet trigger()}
+    <Tooltip value={t("Contains duplicate rules")}>
+      <span
+        aria-label={t("Show duplicate conflicts")}
+        class="group-duplicate-indicator group-duplicate-menu-trigger"
+      >
+        <TriangleAlert size={18} />
+      </span>
+    </Tooltip>
+  {/snippet}
+  {#snippet item1()}
+    <div class="group-duplicate-menu-list">
+      {#each store.getDuplicates(groupId) as copies}
+        {#each copies as { group, rule } (ruleKey(group.id, rule.id))}
           <Button
             general
-            class={isRuleHighlighted(conflict.groupId, conflict.ruleId)
+            class={store.isRuleHighlighted(group.id, rule.id)
               ? "duplicate-conflict-button active"
               : "duplicate-conflict-button"}
-            onclick={() => onConflictClick(conflict.groupId, conflict.ruleId)}
+            onclick={() => store.showDuplicate(group.id, rule.id)}
           >
             <div class="dd-label duplicate-conflict-label">
               <div class="duplicate-conflict-title">
-                <span class="duplicate-conflict-type">{conflict.ruleType}</span>
-                <span class="duplicate-conflict-pattern-title"
-                  >{conflict.rulePattern || t("Unnamed rule")}</span
-                >
+                <span class="duplicate-conflict-type">{rule.type}</span>
+                <span class="duplicate-conflict-pattern-title">{rule.rule}</span>
               </div>
               <div class="duplicate-conflict-subtitle">
                 <span class="duplicate-conflict-group">
-                  <span
-                    class="group-color-dot"
-                    style="background-color: {duplicateConflictGroupColor(conflict)}"
+                  <span class="group-color-dot" style="background-color: {group.color || '#ffffff'}"
                   ></span>
-                  {duplicateConflictGroupTitle(conflict)}
+                  {group.name.trim() || t("Unnamed group")}
                 </span>
-                {#if conflict.ruleName.trim()}
-                  <span class="duplicate-conflict-rule-name">{conflict.ruleName.trim()}</span>
+                {#if rule.name.trim()}
+                  <span class="duplicate-conflict-rule-name">{rule.name.trim()}</span>
                 {/if}
               </div>
             </div>
             <div class="duplicate-conflict-count">
-              x{conflict.totalRulesWithSameKey}
+              x{copies.length}
             </div>
           </Button>
         {/each}
-      </div>
-    {/snippet}
-  </DropdownMenu>
-{/if}
+      {/each}
+    </div>
+  {/snippet}
+</DropdownMenu>
 
 <style>
   :global(.group-duplicate-indicator) {

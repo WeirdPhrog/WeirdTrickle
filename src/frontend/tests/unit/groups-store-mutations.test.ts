@@ -137,15 +137,15 @@ describe("GroupsStore mutations and validation", () => {
       type,
     }));
     const store = createStore([makeGroup("first", rules)]);
-    store.refreshDuplicateRuleIds();
-    assert.strictEqual(store.getDuplicateConflictsForGroup("first").length, 0);
+    store.refreshDuplicates();
+    assert.strictEqual(store.hasDuplicates("first"), false);
     store.data.push(
       makeGroup(
         "second",
         rules.map((r) => ({ ...r, rule: "mixed.EXAMPLE" })),
       ),
     );
-    store.refreshDuplicateRuleIds();
+    store.refreshDuplicates();
     for (const rule of store.data[0].rules) {
       assert.strictEqual(store.isRuleDuplicate("first", rule.id), true);
       assert.strictEqual(store.isRuleDuplicate("second", rule.id), true);
