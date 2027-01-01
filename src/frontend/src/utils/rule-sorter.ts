@@ -9,6 +9,9 @@ type SortKey = (string | number)[];
 
 const SECOND_LEVEL_TLD_HINTS = new Set(["co", "com", "net", "org", "gov", "edu", "ac"]);
 
+// Thai ignores punctuation by default, and *.a.com would equal ?.a.com.
+const { compare } = new Intl.Collator(undefined, { ignorePunctuation: false });
+
 function patternKey({ type, rule }: Rule): SortKey {
   const pattern = rule.trim();
   switch (type) {
@@ -48,7 +51,7 @@ function domainKey(pattern: string): SortKey {
 function compareKeys(a: SortKey, b: SortKey) {
   for (let i = 0; i < a.length; i++) {
     const [x, y] = [a[i], b[i]];
-    const order = typeof x === "number" ? x - Number(y) : x.localeCompare(String(y));
+    const order = typeof x === "number" ? x - Number(y) : compare(x, String(y));
     if (order) return order;
   }
   return 0;
