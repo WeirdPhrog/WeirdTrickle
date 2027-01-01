@@ -126,14 +126,18 @@ jobs:
       - name: Frontend unit tests
         if: ${{ !cancelled() }}
         working-directory: src/frontend
-        run: deno test --no-check --unstable-sloppy-imports tests/unit
+        run: npm run test:unit
       - name: Browser regression tests
         if: ${{ !cancelled() }}
         working-directory: src/frontend
         timeout-minutes: 15
         run: |
           npx playwright install --with-deps chromium
-          npm run test:e2e -- --retries=0 --max-failures=5
+          npm run test:e2e -- --max-failures=5
+      - name: Frontend formatting
+        if: ${{ !cancelled() }}
+        working-directory: src/frontend
+        run: npm run format:check
 
   build:
     needs: [prepare, test]

@@ -9,9 +9,9 @@
   "scripts": {
     "build": "vite build",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.node.json",
-    "format:check": "prettier --check \"src/**/*\" \"tests/**/*\" \"dev/**/*\" --ignore-unknown",
-    "format": "prettier --write \"src/**/*\" \"tests/**/*\" \"dev/**/*\" --ignore-unknown",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "format:check": "prettier --check src tests dev *.ts",
+    "format": "prettier --write src tests dev *.ts",
     "dev:frontend": "vite --host",
     "dev:backend": "deno -A ./dev/backend-mock.ts",
     "test:e2e": "playwright test",

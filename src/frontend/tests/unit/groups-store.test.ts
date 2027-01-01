@@ -70,6 +70,16 @@ describe("Groups data API", () => {
     );
   });
 
+  it("gives imported rules IDs that neither the group nor the import uses", async () => {
+    const rule = makeRule("11111111");
+    const group = makeGroup("a", [rule]);
+    await prependRules(group, [{ ...rule }, { ...rule }, { ...rule, id: "00000000" }]);
+    const ids = new Set(group.rules.map((r) => r.id));
+    assert.equal(ids.size, 4);
+    assert(!ids.has("00000000"));
+    assert.equal(rule.id, "11111111");
+  });
+
   it("sorts and restores rule order", () => {
     const group = makeGroup("g1", [makeRule("r1", "beta"), makeRule("r2", "alpha")]);
     const initialOrder = group.rules.map((rule) => rule.id);
