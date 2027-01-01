@@ -28,7 +28,7 @@ type ListItem = {
  * its effects belong to that component.
  */
 export abstract class ListStore<T extends ListItem> {
-  tracker = $state(new ChangeTracker<T[]>([]));
+  tracker = $state(new ChangeTracker<T>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
   firstInvalidRule = $state.raw(new Map<string, string>());
@@ -151,7 +151,7 @@ export abstract class ListStore<T extends ListItem> {
     if (!this.canSave) return;
     await this.runBlocking("saving changes...", "Saved", async () => {
       const saved = await this.persist(this.snapshotForSave());
-      this.tracker.reset(saved);
+      this.tracker = new ChangeTracker(saved);
     });
   }
 

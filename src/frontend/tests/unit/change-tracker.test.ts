@@ -49,7 +49,6 @@ describe("ChangeTracker with IDs scoped to their parent", () => {
 
     tracker.data[0].rules[0].enable = false;
     assert.strictEqual(tracker.isDirty, true);
-    assert.strictEqual(tracker.changes.mutated.length, 1);
     tracker.data[0].rules[0].enable = true;
     assert.strictEqual(tracker.isDirty, false);
   });
@@ -59,15 +58,13 @@ describe("ChangeTracker with IDs scoped to their parent", () => {
       { id: "group1", rules: [createItem({ id: "shared", name: "First" })] },
       { id: "group2", rules: [createItem({ id: "shared", name: "Second" })] },
     ]);
-    tracker.data[0].rules[0].name = "Edited first";
-    tracker.data[1].rules[0].name = "Edited second";
-    assert.strictEqual(tracker.changes.mutated.length, 2);
-    tracker.data[1].rules[0].name = "Second";
+    const [first, second] = tracker.data;
+    first.rules[0].name = "Edited first";
+    second.rules[0].name = "Edited second";
+    second.rules[0].name = "Second";
     assert.strictEqual(tracker.isDirty, true);
-    assert.deepStrictEqual(
-      tracker.changes.mutated.map((item: RuleItem) => item.name),
-      ["Edited first"],
-    );
+    assert.strictEqual(tracker.hasChangesIn(first.rules), true);
+    assert.strictEqual(tracker.hasChangesIn(second.rules), false);
   });
 
   it("acknowledging another parent's rules preserves a same-ID unsaved edit", () => {
@@ -75,503 +72,190 @@ describe("ChangeTracker with IDs scoped to their parent", () => {
       { id: "group1", rules: [createItem({ id: "shared" })] },
       { id: "group2", rules: [createItem({ id: "shared" })] },
     ]);
-    tracker.data[0].rules[0].enable = false;
-    tracker.acknowledgeUpdate(tracker.data[1], { rules: [createItem({ id: "replacement" })] });
+    const [first, second] = tracker.data;
+    first.rules[0].enable = false;
+    tracker.acknowledgeUpdate(second, { rules: [createItem({ id: "replacement" })] });
     assert.strictEqual(tracker.isDirty, true);
-    assert.strictEqual(tracker.changes.mutated.length, 1);
-    assert.strictEqual(tracker.changes.mutated[0].enable, false);
+    assert.strictEqual(tracker.hasChangesIn(first.rules), true);
+    assert.strictEqual(tracker.hasChangesIn(second.rules), false);
   });
 
-  it("partial scalar updates retain the baseline links needed for a later parent deletion", () => {
+  it("knows the saved values of an item deleted after a partial update", () => {
     const tracker = new ChangeTracker([
       { id: "group1", lastUpdate: 0, rules: [createItem({ id: "shared" })] },
       { id: "group2", lastUpdate: 0, rules: [createItem({ id: "shared" })] },
     ]);
-    tracker.data[0].rules[0].enable = false;
     tracker.acknowledgeUpdate(tracker.data[1], { lastUpdate: 10 });
     tracker.data.pop();
-    assert.strictEqual(tracker.originalItems(tracker.data)[1].lastUpdate, 10);
+    assert.strictEqual(tracker.savedItems[1].lastUpdate, 10);
     assert.strictEqual(tracker.isDirty, true);
-    assert.strictEqual(tracker.changes.mutated.length, 1);
-    assert.strictEqual(tracker.changes.deleted.length, 2);
   });
 });
 
 describe("ChangeTracker", () => {
-  it("should initialize clean", () => {
-    const data = [createItem({ id: "1" })];
-    const tracker = new ChangeTracker(data);
+  const getComplexData = () => [
+    {
+      id: "g1",
+      name: "Group 1",
+      rules: [createItem({ id: "r1" }), createItem({ id: "r2" })],
+    },
+    { id: "g2", name: "Group 2", rules: [] as RuleItem[] },
+  ];
 
+  it("starts clean", () => {
+    const tracker = new ChangeTracker([createItem()]);
     assert.strictEqual(tracker.isDirty, false);
-    assert.strictEqual(tracker.changes.added.length, 0);
-    assert.strictEqual(tracker.changes.deleted.length, 0);
-    assert.strictEqual(tracker.changes.mutated.length, 0);
   });
 
-  describe("Changes: Mutated", () => {
-    it("should track mutated objects", () => {
-      const data = [createItem({ id: "1", name: "Old" })];
-      const tracker = new ChangeTracker(data);
-      const proxy = tracker.data;
-
-      proxy[0].name = "New";
-
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.mutated.length, 1);
-      assert.strictEqual(tracker.changes.mutated[0].id, "1");
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should stop tracking mutation if reverted", () => {
-      const data = [createItem({ id: "1", name: "Old" })];
-      const tracker = new ChangeTracker(data);
-      const proxy = tracker.data;
-
-      proxy[0].name = "New";
-      assert.strictEqual(tracker.changes.mutated.length, 1);
-
-      proxy[0].name = "Old";
-      assert.strictEqual(tracker.changes.mutated.length, 0);
-      assert.strictEqual(tracker.isDirty, false);
-    });
+  it("returns to clean when an edit is reverted", () => {
+    const tracker = new ChangeTracker(getComplexData());
+    const [group] = tracker.data;
+    group.name = "New";
+    group.rules[1].name = "New";
+    assert.strictEqual(tracker.isDirty, true);
+    group.name = "Group 1";
+    assert.strictEqual(tracker.isDirty, true);
+    group.rules[1].name = "Test Rule";
+    assert.strictEqual(tracker.isDirty, false);
   });
 
-  describe("Changes: Added", () => {
-    it("should track added objects", () => {
-      const tracker = new ChangeTracker<RuleItem[]>([]);
-      const proxy = tracker.data;
-      const newItem = createItem({ id: "new1" });
-
-      proxy.push(newItem);
-
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.added.length, 1);
-      assert.strictEqual(tracker.changes.added[0].id, "new1");
-      assert.strictEqual(tracker.changes.mutated.length, 0);
-    });
-
-    it("should not track added object if it is subsequently removed", () => {
-      const tracker = new ChangeTracker<RuleItem[]>([]);
-      const proxy = tracker.data;
-      const newItem = createItem({ id: "new1" });
-
-      proxy.push(newItem);
-      assert.strictEqual(tracker.changes.added.length, 1);
-
-      proxy.pop();
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0); // Was never in original
-      assert.strictEqual(tracker.isDirty, false);
-    });
+  it("returns to clean when an added object is removed", () => {
+    const tracker = new ChangeTracker(getComplexData());
+    const rules = tracker.data[1].rules;
+    rules.push(createItem({ id: "new" }));
+    assert.strictEqual(tracker.isDirty, true);
+    rules[0].name = "Edited before the removal";
+    rules.pop();
+    assert.strictEqual(tracker.isDirty, false);
   });
 
-  describe("Changes: Deleted", () => {
-    it("should track deleted objects", () => {
-      const data = [createItem({ id: "1" })];
-      const tracker = new ChangeTracker(data);
-      const proxy = tracker.data;
-
-      proxy.pop();
-
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.deleted.length, 1);
-      assert.strictEqual(tracker.changes.deleted[0].id, "1");
-      assert.strictEqual(tracker.changes.added.length, 0);
-    });
-
-    it("should not track deleted object if it is added back", () => {
-      const item = createItem({ id: "1" });
-      const tracker = new ChangeTracker([item]);
-      const proxy = tracker.data;
-
-      const removed = proxy.pop();
-      assert.strictEqual(tracker.changes.deleted.length, 1);
-
-      proxy.push(removed!);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-      assert.strictEqual(tracker.changes.added.length, 0); // Exists in original
-      assert.strictEqual(tracker.isDirty, false);
-    });
+  it("returns to clean when a deleted object comes back", () => {
+    const tracker = new ChangeTracker(getComplexData());
+    const rules = tracker.data[0].rules;
+    const removed = rules.shift()!;
+    assert.strictEqual(tracker.isDirty, true);
+    rules.push(removed);
+    assert.strictEqual(tracker.isDirty, true);
+    rules.reverse();
+    assert.strictEqual(tracker.isDirty, false);
   });
 
-  describe("Changes: Mixed Scenarios", () => {
-    it("should track add, delete and mutate simultaneously", () => {
-      const i1 = createItem({ id: "1" });
-      const i2 = createItem({ id: "2" });
-      const tracker = new ChangeTracker([i1, i2]);
-      const proxy = tracker.data;
-
-      proxy[0].name = "Mutated"; // Mutate 1
-      proxy.pop(); // Delete 2
-      proxy.push(createItem({ id: "3" })); // Add 3
-
-      const { added, deleted, mutated } = tracker.changes;
-
-      assert.strictEqual(mutated.length, 1);
-      assert.strictEqual(mutated[0].id, "1");
-
-      assert.strictEqual(deleted.length, 1);
-      assert.strictEqual(deleted[0].id, "2");
-
-      assert.strictEqual(added.length, 1);
-      assert.strictEqual(added[0].id, "3");
-    });
-
-    it("should not consider reordering as mutation of objects", () => {
-      const i1 = createItem({ id: "1" });
-      const i2 = createItem({ id: "2" });
-      const tracker = new ChangeTracker([i1, i2]);
-      const proxy = tracker.data;
-
-      proxy.reverse();
-
-      // Array is dirty (order changed)
-      assert.strictEqual(tracker.isDirty, true);
-
-      // But objects themselves are not mutated, added, or deleted
-      assert.strictEqual(tracker.changes.mutated.length, 0);
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should handle nested structures correctly", () => {
-      // Setup a parent object containing a list
-      const root = {
-        id: "root",
-        list: [createItem({ id: "child1" })],
-      };
-      const tracker = new ChangeTracker(root);
-      const proxy = tracker.data;
-
-      // Add to nested list
-      proxy.list.push(createItem({ id: "child2" }));
-
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.added.length, 1);
-      assert.strictEqual(tracker.changes.added[0].id, "child2");
-
-      // Mutate existing nested item
-      proxy.list[0].name = "Changed";
-      assert.strictEqual(tracker.changes.mutated.length, 1);
-      assert.strictEqual(tracker.changes.mutated[0].id, "child1");
-    });
+  it("counts a new order as a change", () => {
+    const tracker = new ChangeTracker(getComplexData());
+    tracker.data.reverse();
+    assert.strictEqual(tracker.isDirty, true);
+    tracker.data.reverse();
+    assert.strictEqual(tracker.isDirty, false);
   });
 
-  describe("Reset", () => {
-    it("should clear changes on reset", () => {
-      const tracker = new ChangeTracker([createItem({ id: "1" })]);
-      tracker.data.pop(); // Delete
-
-      assert.strictEqual(tracker.changes.deleted.length, 1);
-
-      tracker.reset([]); // Reset to empty state (matches current state effectively)
-
+  describe("values that the server has stored already", () => {
+    it("makes an updated item clean, whatever its replaced rows were", () => {
+      const tracker = new ChangeTracker(getComplexData());
+      const [group] = tracker.data;
+      const [edited, deleted] = group.rules;
+      edited.name = "Edited";
+      deleted.name = "Edited";
+      group.rules.pop();
+      tracker.acknowledgeUpdate(group, { rules: [createItem({ id: "server" })] });
+      assert.deepStrictEqual(
+        group.rules.map((rule) => rule.id),
+        ["server"],
+      );
       assert.strictEqual(tracker.isDirty, false);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
+      edited.name = "Edited in a row that is gone";
+      assert.strictEqual(tracker.isDirty, false);
+      group.rules[0].name = "Edited";
+      assert.strictEqual(tracker.isDirty, true);
     });
 
-    it("should update data in place on reset", () => {
-      const oldData = [createItem({ id: "1" })];
-      const newData = [createItem({ id: "2" })];
-      const tracker = new ChangeTracker(oldData);
-
-      tracker.reset(newData);
-
-      assert.strictEqual(tracker.data[0].id, "2");
+    it("keeps other unsaved fields of an updated item", () => {
+      const tracker = new ChangeTracker(getComplexData());
+      const [group] = tracker.data;
+      group.name = "Unsaved";
+      tracker.acknowledgeUpdate(group, { rules: [] });
+      assert.strictEqual(group.name, "Unsaved");
+      assert.strictEqual(tracker.isDirty, true);
+      group.name = "Group 1";
       assert.strictEqual(tracker.isDirty, false);
     });
 
-    it("takes more items than a function takes arguments", () => {
-      const tracker = new ChangeTracker<{ id: string }[]>([]);
-      tracker.reset(Array.from({ length: 200_000 }, (_, i) => ({ id: String(i) })));
-      assert.strictEqual(tracker.data.length, 200_000);
+    it("adds an item without touching a pending deletion", () => {
+      const tracker = new ChangeTracker(getComplexData());
+      tracker.acknowledgeNewItem({ id: "g3", name: "Group 3", rules: [createItem()] });
       assert.strictEqual(tracker.isDirty, false);
-    });
+      tracker.data[2].rules[0].name = "Edited";
+      assert.strictEqual(tracker.isDirty, true);
+      tracker.data[2].rules[0].name = "Test Rule";
 
-    it("should expose a fresh root proxy after reset so added items are tracked against the new baseline", () => {
-      const tracker = new ChangeTracker([createItem({ id: "1" })]);
-      const firstProxy = tracker.data;
-
-      tracker.reset([createItem({ id: "1" })]);
-
-      const secondProxy = tracker.data;
-      const added = createItem({ id: "2" });
-
-      assert.notStrictEqual(secondProxy, firstProxy);
-
-      secondProxy.push(added);
-      tracker.acknowledgeNewItem(secondProxy, added, "end");
-      assert.strictEqual(tracker.isDirty, false);
-
-      secondProxy.pop();
+      const removed = tracker.data.shift()!;
+      tracker.acknowledgeNewItem({ id: "g4", name: "Group 4", rules: [] });
       assert.strictEqual(tracker.isDirty, true);
       assert.deepStrictEqual(
-        tracker.originalItems(secondProxy).map((item) => item.id),
-        ["1", "2"],
+        tracker.savedItems.map((item) => item.id),
+        ["g1", "g2", "g3", "g4"],
       );
+      tracker.data.unshift(removed);
+      assert.strictEqual(tracker.isDirty, false);
     });
   });
 
-  describe("Nested Data (Groups -> Rules)", () => {
-    // Функция-фабрика, возвращающая свежие данные для каждого теста
-    const getComplexData = () => [
-      {
-        id: "g1",
-        name: "Group 1",
-        enable: true,
-        rules: [
-          { id: "r1", name: "Rule 1", type: "ns", rule: "abc.com", enable: true },
-          { id: "r2", name: "Rule 2", type: "ns", rule: "xyz.com", enable: true },
-        ],
-      },
-      {
-        id: "g2",
-        name: "Group 2",
-        enable: true,
-        rules: [],
-      },
-    ];
-
-    it("should track adding a rule to a nested group", () => {
-      // Генерируем данные внутри теста
-      const tracker = new ChangeTracker(getComplexData());
-      const proxy = tracker.data;
-
-      const newRule = { id: "r3", name: "New Rule", type: "ns", rule: "new.com", enable: true };
-      proxy[1].rules.push(newRule);
-
-      assert.strictEqual(tracker.isDirty, true);
-
-      const { added, mutated } = tracker.changes;
-      assert.strictEqual(added.length, 1);
-      assert.strictEqual(added[0].id, "r3");
-
-      assert.strictEqual(mutated.length, 0);
+  it("agrees with a comparison of the whole list after random edits", () => {
+    type Row = { key: number; id: string; text: string; note?: string };
+    type Item = { key: number; id: string; name: string; rows: Row[] };
+    let keys = 0;
+    let seed = 1;
+    const random = (limit: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % limit;
+    };
+    // The key tells rows with the same ID apart.
+    const row = (): Row => ({
+      key: ++keys,
+      id: `r${keys % 2}`,
+      text: "0",
+      ...(keys % 3 && { note: "0" }),
     });
+    const item = (): Item => ({ key: ++keys, id: `g${keys}`, name: "0", rows: [row(), row()] });
+    const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-    it("should track deleting a rule from a nested group", () => {
-      const tracker = new ChangeTracker(getComplexData());
-      const proxy = tracker.data;
-
-      proxy[0].rules.shift(); // Удаляем r1
-
-      assert.strictEqual(tracker.isDirty, true);
-
-      const { deleted } = tracker.changes;
-      assert.strictEqual(deleted.length, 1);
-      assert.strictEqual(deleted[0].id, "r1");
-    });
-
-    it("should track mutating a field deeply nested", () => {
-      const tracker = new ChangeTracker(getComplexData());
-      const proxy = tracker.data;
-
-      // Теперь здесь порядок r1, r2 гарантирован, индекс 1 существует
-      proxy[0].rules[1].name = "Renamed Rule 2";
-
-      assert.strictEqual(tracker.isDirty, true);
-
-      const { mutated } = tracker.changes;
-      assert.strictEqual(mutated.length, 1);
-      assert.strictEqual(mutated[0].id, "r2");
-    });
-
-    it("should track mutation of the group itself mixed with rule changes", () => {
-      const tracker = new ChangeTracker(getComplexData());
-      const proxy = tracker.data;
-
-      proxy[0].name = "Renamed Group 1";
-      proxy[0].rules.push({ id: "r99", name: "", type: "", rule: "", enable: true });
-
-      const { added, mutated } = tracker.changes;
-
-      const groupChange = mutated.find((x: any) => x.id === "g1");
-      assert.ok(groupChange);
-
-      const ruleAdd = added.find((x: any) => x.id === "r99");
-      assert.ok(ruleAdd);
-    });
-
-    it("should handle group deletion (cascading delete)", () => {
-      const tracker = new ChangeTracker(getComplexData());
-      const proxy = tracker.data;
-
-      proxy.shift(); // Удаляем g1 целиком
-
-      const { deleted } = tracker.changes;
-
-      assert.strictEqual(deleted.length, 3);
-      assert.ok(deleted.find((x: any) => x.id === "g1"));
-      assert.ok(deleted.find((x: any) => x.id === "r1"));
-      assert.ok(deleted.find((x: any) => x.id === "r2"));
-    });
-  });
-  describe("Partial Commits (acknowledge methods)", () => {
-    it("should acknowledge a mutation and make it clean", () => {
-      const data = [createItem({ id: "1", name: "Old" })];
-      const tracker = new ChangeTracker(data);
-      const proxy = tracker.data;
-
-      proxy[0].name = "New";
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.mutated.length, 1);
-
-      tracker.acknowledgeUpdate(proxy[0]);
-
-      assert.strictEqual(tracker.isDirty, false);
-      assert.strictEqual(tracker.changes.mutated.length, 0);
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should acknowledge a new item and make it clean", () => {
-      const tracker = new ChangeTracker<RuleItem[]>([]);
-      const proxy = tracker.data;
-      const newItem = createItem({ id: "new1", name: "Added" });
-
-      proxy.push(newItem);
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.added.length, 1);
-
-      tracker.acknowledgeNewItem(proxy, newItem, "end");
-
-      assert.strictEqual(tracker.isDirty, false);
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.mutated.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should acknowledge a new item at start and maintain order", () => {
-      const existing = createItem({ id: "1" });
-      const tracker = new ChangeTracker([existing]);
-      const proxy = tracker.data;
-
-      const newItem = createItem({ id: "new1" });
-      proxy.unshift(newItem); // Add to start
-
-      assert.strictEqual(tracker.isDirty, true);
-
-      tracker.acknowledgeNewItem(proxy, newItem, "start");
-
-      assert.strictEqual(tracker.isDirty, false);
-      assert.strictEqual(proxy[0].id, "new1");
-      assert.strictEqual(proxy[1].id, "1");
-    });
-
-    it("should handle acknowledged update mixed with other dirty states", () => {
-      const i1 = createItem({ id: "1", name: "A" });
-      const i2 = createItem({ id: "2", name: "B" });
-      const tracker = new ChangeTracker([i1, i2]);
-      const proxy = tracker.data;
-
-      proxy[0].name = "A_Changed"; // i1 dirty
-      proxy[1].name = "B_Changed"; // i2 dirty
-
-      assert.strictEqual(tracker.changes.mutated.length, 2);
-
-      // Acknowledge only i2
-      tracker.acknowledgeUpdate(proxy[1]);
-
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.mutated.length, 1);
-      assert.strictEqual(tracker.changes.mutated[0].id, "1");
-    });
-
-    it("should preserve unrelated dirty fields when acknowledging specific persisted fields", () => {
-      const tracker = new ChangeTracker([
-        {
-          id: "sub1",
-          name: "Original",
-          interface: "all",
-          interval: 60,
-          enable: true,
-          lastUpdate: 0,
-          rules: [createItem({ id: "rule1" })],
-        },
-      ]);
-      const proxy = tracker.data;
-
-      proxy[0].name = "Unsaved";
-      proxy[0].rules.push(createItem({ id: "rule-local" }));
-
-      tracker.acknowledgeUpdate(proxy[0], {
-        rules: [createItem({ id: "rule-server" })],
-        lastUpdate: 123,
-      });
-
-      assert.strictEqual(proxy[0].name, "Unsaved");
-      assert.strictEqual(proxy[0].lastUpdate, 123);
-      assert.deepStrictEqual(
-        proxy[0].rules.map((rule: RuleItem) => rule.id),
-        ["rule-server"],
-      );
-      assert.strictEqual(tracker.isDirty, true);
-      assert.deepStrictEqual(
-        tracker.changes.mutated.map((item: { id: string }) => item.id),
-        ["sub1"],
-      );
-      assert.strictEqual(tracker.changes.added.length, 0);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should keep deletions pending until save", () => {
-      const item = createItem({ id: "1" });
-      const tracker = new ChangeTracker([item]);
-      const proxy = tracker.data;
-
-      proxy.pop(); // Delete from array
-      assert.strictEqual(tracker.isDirty, true);
-      assert.strictEqual(tracker.changes.deleted.length, 1);
-
-      assert.strictEqual(tracker.originalItems(proxy)[0].id, "1");
-      tracker.reset([]);
-      assert.deepStrictEqual(tracker.originalItems(tracker.data), []);
-
-      assert.strictEqual(tracker.isDirty, false);
-      assert.strictEqual(tracker.changes.deleted.length, 0);
-    });
-
-    it("should clean up dirty state of children when parent is updated", () => {
-      const tracker = new ChangeTracker([
-        { id: "p1", name: "Parent", children: [{ id: "c1", name: "Child" }] },
-      ]);
-      const proxy = tracker.data;
-
-      // Modify child
-      proxy[0].children[0].name = "Child Modified";
-      assert.strictEqual(tracker.isDirty, true);
-
-      // Acknowledge parent update
-      tracker.acknowledgeUpdate(proxy[0]);
-
-      assert.strictEqual(
-        tracker.isDirty,
-        false,
-        "Tracker should be clean after acknowledging parent update",
-      );
-    });
-
-    it("should clean up dirty state of children when parent is deleted", () => {
-      const tracker = new ChangeTracker([
-        { id: "p1", name: "Parent", children: [{ id: "c1", name: "Child" }] },
-      ]);
-      const proxy = tracker.data;
-
-      // Modify child
-      proxy[0].children[0].name = "Child Modified";
-      assert.strictEqual(tracker.isDirty, true);
-
-      // Delete parent
-      proxy.pop();
-      assert.strictEqual(tracker.isDirty, true);
-      tracker.reset([]);
-
-      assert.strictEqual(
-        tracker.isDirty,
-        false,
-        "Tracker should be clean after acknowledging parent delete",
-      );
-    });
+    for (let run = 0; run < 500; run++) {
+      const tracker = new ChangeTracker([item(), item(), item()]);
+      const { data } = tracker;
+      const saved = copy(data);
+      const edits: string[] = [];
+      for (let step = 0; step < 10; step++) {
+        const [from, to] = [data[random(data.length)], data[random(data.length)]];
+        const index = random(from.rows.length + 1);
+        const edited = from.rows[index] ?? row();
+        const edit = [
+          () => (from.name = String(random(2))),
+          () => (edited.text = String(random(2))),
+          () => (edited.note === undefined ? (edited.note = "0") : delete edited.note),
+          () => from.rows.unshift(row()),
+          () => to.rows.splice(random(3), 0, ...from.rows.splice(index, 1)),
+          () => from.rows.splice(0, from.rows.length, ...[...from.rows].reverse()),
+          () => (from.rows[index] = edited),
+          () => data.push(...data.splice(random(data.length), 1)),
+          () => {
+            const fields = { rows: [row(), row()] };
+            Object.assign(saved.find(({ key }) => key === from.key)!, copy(fields));
+            tracker.acknowledgeUpdate(from, fields);
+          },
+          () => {
+            const added = item();
+            saved.push(copy(added));
+            tracker.acknowledgeNewItem(added);
+          },
+        ][random(10)];
+        edit();
+        edits.push(edit.toString());
+        assert.strictEqual(tracker.isDirty, !same(data, saved), edits.join("\n"));
+        for (const { key, rows } of data) {
+          const before = saved.find((item) => item.key === key)!.rows;
+          assert.strictEqual(tracker.hasChangesIn(rows), !same(rows, before), edits.join("\n"));
+        }
+      }
+    }
   });
 });
