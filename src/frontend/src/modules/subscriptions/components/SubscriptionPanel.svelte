@@ -221,12 +221,11 @@
                   class="subscription-url-input"
                   class:invalid={Boolean(urlError)}
                   aria-invalid={Boolean(urlError)}
-                  bind:value={subscription.url}
+                  bind:value={() => subscription.url, (url) => (subscription.url = url.trim())}
                   placeholder="https://example.com/list.txt"
                   aria-label={t("URL")}
                   title={subscription.url}
                   onfocus={() => store.keepVisibleWhileEditing(subscription_index)}
-                  onblur={() => store.normalizeSubscriptionUrl(subscription_index)}
                 />
               </label>
               <span class="update-line">

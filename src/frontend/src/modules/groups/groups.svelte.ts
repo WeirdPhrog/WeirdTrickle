@@ -66,8 +66,6 @@ export class GroupsStore extends ListStore<Group> {
     return groups;
   }
 
-  canSave = $derived(this.ready && !this.saving && this.tracker.isDirty && this.valid_rules);
-
   // For each group, all copies of each of its duplicate rules
   #duplicates = $state.raw(new Map<string, Set<DuplicateRule[]>>());
   #duplicateRules = $state.raw(new Set<string>());
@@ -171,7 +169,6 @@ export class GroupsStore extends ListStore<Group> {
     while (group.rules.some((item) => item.id === rule.id)) rule.id = randomId();
     group.rules.unshift(rule);
     if (!rule.rule && !rule.name) this.#placeholders.add(group.rules[0]);
-    if (this.invalidRule(group.rules[0])) this.valid_rules = false;
     this.forceVisibleRule(group.id, rule.id);
     this.markOrderChanged();
     if (!focus) return;

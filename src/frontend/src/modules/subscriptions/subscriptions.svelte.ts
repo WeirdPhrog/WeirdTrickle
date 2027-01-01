@@ -4,22 +4,15 @@ import { t } from "../../data/locale.svelte";
 import { ListStore } from "../list-store.svelte";
 
 import { type Subscription, type SubscriptionRule } from "../../types";
-import { overlay, toast } from "../../utils/events";
+import { toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
 import { randomId } from "../../utils/ids";
 
 export const SUBSCRIPTIONS_STORE_CONTEXT = Symbol("subscriptions-store");
 
-export function normalizeSubscriptionUrl(value: string) {
-  return value.trim();
-}
-
-export function validateSubscriptionUrl(value: string) {
-  const normalized = normalizeSubscriptionUrl(value);
-  if (!normalized) return false;
-
+export function isSubscriptionUrl(value: string) {
   try {
-    const url = new URL(normalized);
+    const url = new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") && Boolean(url.hostname);
   } catch {
     return false;
@@ -66,38 +59,24 @@ export class SubscriptionsStore extends ListStore<Subscription> {
 
   subscriptionUrlErrors = $derived.by(() => {
     const errors = new Map<string, string>();
-    const idsByUrl = new Map<string, string[]>();
-
-    for (const subscription of this.data) {
-      const normalizedUrl = normalizeSubscriptionUrl(subscription.url ?? "");
-
-      if (!validateSubscriptionUrl(normalizedUrl)) {
-        errors.set(subscription.id, "Invalid URL");
-        continue;
-      }
-
-      const ids = idsByUrl.get(normalizedUrl) ?? [];
-      ids.push(subscription.id);
-      idsByUrl.set(normalizedUrl, ids);
-    }
-
-    for (const ids of idsByUrl.values()) {
-      if (ids.length <= 1) continue;
-      for (const id of ids) {
+    const firstIds = new Map<string, string>();
+    for (const { id, url } of this.data) {
+      const firstId = firstIds.get(url);
+      if (!isSubscriptionUrl(url)) {
+        errors.set(id, "Invalid URL");
+      } else if (firstId === undefined) {
+        firstIds.set(url, id);
+      } else {
+        errors.set(firstId, "Subscription already exists");
         errors.set(id, "Subscription already exists");
       }
     }
-
     return errors;
   });
-  valid_subscription_urls = $derived(this.subscriptionUrlErrors.size === 0);
-  canSave = $derived(
-    this.ready &&
-      !this.saving &&
-      this.tracker.isDirty &&
-      this.valid_rules &&
-      this.valid_subscription_urls,
-  );
+
+  override get canSave() {
+    return super.canSave && !this.subscriptionUrlErrors.size;
+  }
 
   protected readonly itemsName = "subscriptions";
 
@@ -110,7 +89,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   savedUrlInUse(url: string, exceptId?: string) {
     return this.tracker
       .originalItems(this.data)
-      .some((saved) => saved.id !== exceptId && normalizeSubscriptionUrl(saved.url) === url);
+      .some((saved) => saved.id !== exceptId && saved.url === url);
   }
 
   protected async fetchItems() {
@@ -121,18 +100,9 @@ export class SubscriptionsStore extends ListStore<Subscription> {
     return response.subscriptions;
   }
 
-  protected snapshotForSave() {
-    return $state.snapshot(this.data).map((subscription) => ({
-      ...subscription,
-      url: normalizeSubscriptionUrl(subscription.url),
-    }));
-  }
-
   protected async persist(subscriptions: Subscription[]) {
     const savedUrls = new Map(
-      this.tracker
-        .originalItems(this.data)
-        .map((saved) => [saved.id, normalizeSubscriptionUrl(saved.url)]),
+      this.tracker.originalItems(this.data).map((saved) => [saved.id, saved.url]),
     );
     const replaced = new Set(
       subscriptions
@@ -169,66 +139,35 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       rulesRevision?: string;
       lastUpdate: number;
       url?: string;
-    }>(this.actionURL(`/subscriptions/${id}/sync`), { url });
+    }>(this.versioned(`/subscriptions/${id}/sync?scoped=true`), { url });
     this.revision = revision;
     return { ...updated, url: updated.url ?? url };
   }
 
-  private actionURL(path: string) {
-    const url = this.versioned(path);
-    return this.revision && this.data.every((sub) => sub.rulesRevision !== undefined)
-      ? url + "&scoped=true"
-      : url;
-  }
-
-  normalizeSubscriptionUrl(index: number) {
-    const subscription = this.data[index];
-    if (!subscription) return;
-
-    const normalizedUrl = normalizeSubscriptionUrl(subscription.url);
-    if (subscription.url === normalizedUrl) return;
-
-    subscription.url = normalizedUrl;
-    this.markDataRevision();
-  }
-
   async syncSubscription(index: number) {
     const subscription = this.data[index];
-    if (!subscription) return;
-
-    if (!this.ready || this.saving) return;
+    if (!subscription || !this.ready || this.saving) return;
     if (this.tracker.hasChangesIn(subscription.rules)) {
       toast.warning(t("Save rule changes before syncing"));
       return;
     }
-    this.normalizeSubscriptionUrl(index);
-    const normalizedUrl = normalizeSubscriptionUrl(subscription.url);
     const urlError = this.subscriptionUrlErrors.get(subscription.id);
     if (urlError) {
       toast.error(t(urlError));
       return;
     }
-    if (this.savedUrlInUse(normalizedUrl, subscription.id)) {
+    if (this.savedUrlInUse(subscription.url, subscription.id)) {
       toast.warning(t("Save changes before reusing this URL"));
       return;
     }
 
-    this.saving = true;
-    overlay.show(t("syncing..."));
-    try {
+    await this.runBlocking("syncing...", "Synced", async () => {
       const { url, rules, rulesRevision, lastUpdate } = await this.requestSync(
         subscription.id,
-        normalizedUrl,
+        subscription.url,
       );
       this.tracker.acknowledgeUpdate(subscription, { url, rules, rulesRevision, lastUpdate });
-      this.markOrderChanged();
-      toast.success(t("Synced"));
-    } catch (error) {
-      console.error(error);
-    } finally {
-      this.saving = false;
-      overlay.hide();
-    }
+    });
   }
 
   deleteSubscriptions(ids: string[]) {
@@ -254,11 +193,9 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       interval: payload.interval,
     };
 
-    this.saving = true;
-    overlay.show(t("Adding..."));
-    try {
+    const added = await this.runBlocking("Adding...", "Added", async () => {
       const saved = await fetcher.post<{ revision?: string; subscription?: Subscription }>(
-        this.actionURL("/subscriptions"),
+        this.versioned("/subscriptions?scoped=true"),
         nextSubscription,
       );
       this.revision = saved.revision;
@@ -267,15 +204,8 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       this.tracker.acknowledgeNewItem(this.data, item, "end");
       this.open_state[item.id] = true;
       this.forceVisibleGroup(item.id);
-      this.markOrderChanged();
-      toast.success(t("Added"));
-    } catch (error) {
-      console.error(error);
-      return;
-    } finally {
-      this.saving = false;
-      overlay.hide();
-    }
+    });
+    if (!added) return;
     await tick();
     const header = document.querySelector<HTMLElement>(
       ".subscription-wrapper:last-child .subscription-header",

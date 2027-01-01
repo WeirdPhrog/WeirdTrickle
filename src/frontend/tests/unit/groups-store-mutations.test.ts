@@ -108,7 +108,6 @@ const createStore = (groups: Group[] = []) => {
   const store = new GroupsStore();
   store.data.splice(0, store.data.length, ...structuredClone(groups));
   store.dataRevision = 0;
-  store.valid_rules = true;
   store.open_state = {};
   for (const group of store.data) {
     store.open_state[group.id] = false;
@@ -158,13 +157,13 @@ describe("GroupsStore mutations and validation", () => {
 
     await withPatchedGlobal("document", { querySelector: () => null }, () => {
       store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, false);
+      assert.strictEqual(store.firstInvalidRule.size > 0, true);
     });
 
     store.data[0].rules[0].rule = "valid.example.com";
     await withPatchedGlobal("document", { querySelector: () => ({}) }, () => {
       store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, true);
+      assert.strictEqual(store.firstInvalidRule.size > 0, false);
     });
   });
 
@@ -257,7 +256,7 @@ describe("GroupsStore mutations and validation", () => {
     await store.addRuleToGroup(0, { ...makeRule("r2", "", ""), type: "namespace" }, false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
     store.checkRulesValidityState();
-    assert.strictEqual(store.valid_rules, true);
+    assert.strictEqual(store.firstInvalidRule.size > 0, false);
     assert.deepStrictEqual(
       store.toConfigPayload().groups[0].rules.map((r) => r.id),
       ["r1"],
@@ -265,7 +264,7 @@ describe("GroupsStore mutations and validation", () => {
     store.data[0].rules[0].name = "keep";
     store.data[0].rules[1].rule = "";
     store.checkRulesValidityState();
-    assert.strictEqual(store.valid_rules, false);
+    assert.strictEqual(store.firstInvalidRule.size > 0, true);
     assert.strictEqual(store.toConfigPayload().groups[0].rules.length, 2);
     assert.strictEqual(store.dataRevision, 1);
 

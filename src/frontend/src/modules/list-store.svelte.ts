@@ -28,8 +28,7 @@ export abstract class ListStore<T extends ListItem> {
   tracker = $state(new ChangeTracker<T[]>([]));
   data = $derived.by(() => this.tracker.data);
   dataRevision = $state(0);
-  valid_rules = $state(true);
-  firstInvalidRule = $state(new Map<string, string>());
+  firstInvalidRule = $state.raw(new Map<string, string>());
 
   open_state = $state<Record<string, boolean>>({});
 
@@ -72,10 +71,12 @@ export abstract class ListStore<T extends ListItem> {
   protected keptItemIds = new Set<string>();
   protected forcedRuleIdsByItem = new Map<string, Set<string>>();
 
-  abstract canSave: boolean;
+  get canSave() {
+    return this.ready && !this.saving && this.tracker.isDirty && !this.firstInvalidRule.size;
+  }
   get saveLabel() {
     if (this.saving) return t("saving changes...");
-    if (!this.valid_rules) return t("Invalid rules");
+    if (this.firstInvalidRule.size) return t("Invalid rules");
     return this.tracker.isDirty ? t("Save Changes") : t("No changes to save");
   }
   /** Plural noun used in load error logs. */
@@ -145,16 +146,27 @@ export abstract class ListStore<T extends ListItem> {
     if (!this.ready || this.saving) return;
     this.checkRulesValidityState(true);
     if (!this.canSave) return;
-    this.saving = true;
-    overlay.show(t("saving changes..."));
-    try {
+    await this.runBlocking("saving changes...", "Saved", async () => {
       const saved = await this.persist(this.snapshotForSave());
       this.tracker.reset(saved);
+    });
+  }
+
+  /**
+   * Blocks the page during a request that changes the list. If it fails, fetcher
+   * has reported the error and local changes stay available, also on conflict.
+   */
+  protected async runBlocking(progress: string, done: string, action: () => Promise<void>) {
+    this.saving = true;
+    overlay.show(t(progress));
+    try {
+      await action();
       this.markOrderChanged();
-      toast.success(t("Saved"));
+      toast.success(t(done));
+      return true;
     } catch (error) {
-      // fetcher reports errors. Leave local changes available on conflict.
       console.error(error);
+      return false;
     } finally {
       this.saving = false;
       overlay.hide();
@@ -176,7 +188,6 @@ export abstract class ListStore<T extends ListItem> {
       if (first !== undefined) invalid.set(item.id, first);
     }
     this.firstInvalidRule = invalid;
-    this.valid_rules = invalid.size === 0;
   };
 
   markDataRevision = () => {
