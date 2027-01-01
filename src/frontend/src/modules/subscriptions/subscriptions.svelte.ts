@@ -4,9 +4,9 @@ import { t } from "../../data/locale.svelte";
 import { ListStore, type VisibleItem } from "../list-store.svelte";
 
 import { type Subscription, type SubscriptionRule } from "../../types";
-import { randomId } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
 import { fetcher } from "../../utils/fetcher";
+import { randomId } from "../../utils/ids";
 
 export const SUBSCRIPTIONS_STORE_CONTEXT = Symbol("subscriptions-store");
 

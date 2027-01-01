@@ -2,8 +2,6 @@ import {
   array,
   boolean,
   fallback,
-  length,
-  number,
   object,
   optional,
   parse,
@@ -15,35 +13,20 @@ import {
 
 import { randomId } from "./utils/ids";
 
-declare global {
-  interface WindowEventMap {
-    overlay: CustomEvent<{
-      content: string;
-      type: "show" | "hide";
-    }>;
+// An imported file may lack ids, names and colours or have invalid ones.
+const IdSchema = fallback(pipe(string(), regex(/^[0-9a-f]{8}$/)), () => randomId());
 
-    toast: CustomEvent<{
-      content: string;
-      type: "info" | "success" | "error" | "warning";
-    }>;
-  }
-}
-
-export function parseConfig(json: string): Config {
-  return parse(ConfigSchema, JSON.parse(json));
-}
-
-export const RuleSchema = object({
+const RuleSchema = object({
   enable: fallback(boolean(), true),
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
+  id: IdSchema,
   name: fallback(string(), ""),
   rule: string(),
   type: fallback(string(), "namespace"),
 });
 export type Rule = InferOutput<typeof RuleSchema>;
 
-export const GroupSchema = object({
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
+const GroupSchema = object({
+  id: IdSchema,
   name: fallback(string(), ""),
   color: fallback(optional(string()), "#ffffff"),
   interface: string(),
@@ -52,31 +35,28 @@ export const GroupSchema = object({
 });
 export type Group = InferOutput<typeof GroupSchema>;
 
-export const SubscriptionRuleSchema = object({
-  enable: fallback(boolean(), true),
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
-  rule: string(),
-  type: fallback(string(), "namespace"),
-});
-export type SubscriptionRule = InferOutput<typeof SubscriptionRuleSchema>;
+export type SubscriptionRule = Omit<Rule, "name">;
 
-export const SubscriptionSchema = object({
-  id: fallback(pipe(string(), length(8), regex(/^[0-9a-f]{8}/)), () => randomId()),
-  name: fallback(string(), ""),
-  interface: string(),
-  enable: fallback(boolean(), true),
-  rules: array(SubscriptionRuleSchema),
-  url: string(),
-  rulesRevision: optional(string()),
-  lastUpdate: fallback(optional(number()), 0),
-  interval: fallback(optional(number()), 86400),
-});
-export type Subscription = InferOutput<typeof SubscriptionSchema>;
+export type Subscription = {
+  id: string;
+  name: string;
+  interface: string;
+  enable: boolean;
+  rules: SubscriptionRule[];
+  url: string;
+  rulesRevision?: string;
+  lastUpdate?: number;
+  interval?: number;
+};
 
-export const ConfigSchema = object({
+const ConfigSchema = object({
   groups: array(GroupSchema),
 });
 export type Config = InferOutput<typeof ConfigSchema>;
+
+export function parseConfig(json: string): Config {
+  return parse(ConfigSchema, JSON.parse(json));
+}
 
 export const RULE_TYPES = [
   { value: "namespace", label: "Namespace" },

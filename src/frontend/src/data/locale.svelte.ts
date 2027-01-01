@@ -5,7 +5,7 @@ import ru from "../locales/ru.json" with { type: "json" };
 export const locales: Record<string, Record<string, string>> = { en: {}, ru };
 
 export const locale = persistedState<string>("locale", "en");
-const translation = $derived(locales[locale.state.value] ?? locales.en);
+const translation = $derived(locales[locale.current] ?? locales.en);
 
 export function t(key: string) {
   return translation[key] ?? key;

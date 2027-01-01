@@ -24,5 +24,3 @@ export function defaultRule(): Rule {
     type: "namespace",
   };
 }
-
-export { randomId } from "./ids";
