@@ -206,7 +206,8 @@ func (a *App) loadConfig(filename string) (err error) {
 	if a.configSnapshot.Load() == nil {
 		a.publishConfigLocked()
 	}
-	nextConfig := a.config
+	// As after a restart, a key that the file no longer has gets its default.
+	nextConfig := constant.DefaultAppConfig
 	if err := applyAppConfig(&nextConfig, &cfg); err != nil {
 		return err
 	}

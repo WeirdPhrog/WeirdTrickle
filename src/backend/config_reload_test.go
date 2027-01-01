@@ -95,6 +95,41 @@ func TestReloadRejectsStartupSettingsBeforeChangingState(t *testing.T) {
 	}
 }
 
+// A reload treats a missing key like a restart, also if the old value is in use.
+func TestReloadReturnsDeletedSettingsToDefaults(t *testing.T) {
+	a := &App{config: constant.DefaultAppConfig}
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	load := func(app string) error {
+		t.Helper()
+		if err := os.WriteFile(filename, []byte("configVersion: 0.7.0\napp:\n"+app), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return a.loadConfig(filename)
+	}
+	const port = "  dnsProxy: {host: {port: 5353}}\n"
+	if err := load(port + "  logLevel: debug\n  showAllInterfaces: true\n  httpWeb: {auth: {enabled: true}, allowedHosts: [router.example]}\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.nfHelper = &netfilterTools.Helper{ChainPrefix: "MT_", IPTables4: iptables.NewIPTables(iptables.NewFakeIPTables(iptables.ProtocolIPv4))}
+	a.enabled.Store(true)
+	a.ready.Store(true)
+	defer a.enabled.Store(false)
+	if err := load(port); err != nil {
+		t.Fatal(err)
+	}
+	want := constant.DefaultAppConfig
+	want.DNSProxy.Host.Port = 5353
+	if got := a.Config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted settings are still in use:\n got %+v\nwant %+v", got, want)
+	}
+	if err := load("  logLevel: debug\n"); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Errorf("a deleted port was accepted without a restart: %v", err)
+	}
+	if got := a.Config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the rejected file changed the settings: %+v", got)
+	}
+}
+
 func TestReloadValidatesAllowedHostsBeforeApplying(t *testing.T) {
 	a := &App{config: constant.DefaultAppConfig}
 	filename := filepath.Join(t.TempDir(), "config.yaml")
