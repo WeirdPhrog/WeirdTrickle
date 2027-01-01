@@ -3,7 +3,6 @@ package v1_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,13 +18,19 @@ import (
 	"magitrickle/utils/intID"
 )
 
-// unsavedApp refuses to write the settings of this machine.
-type unsavedApp struct{ *magitrickle.App }
+// unsavedApp fails the test instead of writing the settings of this machine.
+type unsavedApp struct {
+	*magitrickle.App
+	t *testing.T
+}
 
-func (unsavedApp) SaveConfig() error { return errors.New("saved without a request") }
+func (a unsavedApp) SaveConfig() error {
+	a.t.Error("the settings were saved without a request")
+	return nil
+}
 
 func TestCreateGroup(t *testing.T) {
-	a := unsavedApp{&magitrickle.App{}}
+	a := unsavedApp{&magitrickle.App{}, t}
 	w := httptest.NewRecorder()
 	v1.NewRouter(a).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/groups", strings.NewReader(`{"name":"new"}`)))
 	var created types.GroupRes

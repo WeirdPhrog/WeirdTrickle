@@ -32,6 +32,16 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// ruleValues copies the rules, so that a comparison with them also notices a
+// change in place.
+func ruleValues(rules []*models.SubscriptionRule) []models.SubscriptionRule {
+	values := make([]models.SubscriptionRule, len(rules))
+	for i, rule := range rules {
+		values[i] = *rule
+	}
+	return values
+}
+
 func (a *App) ReplaceGroups(groups []*models.Group) error {
 	_, r := a.GroupSnapshot()
 	_, err := a.ReplaceGroupsIfCurrent(groups, r)

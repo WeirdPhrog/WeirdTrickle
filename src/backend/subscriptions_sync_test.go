@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +25,12 @@ func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			requests := 0
 			id := intID.ID{1}
-			rule := &models.SubscriptionRule{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: false}
-			sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 60, LastCheck: 1, LastUpdate: 1, Rules: []*models.SubscriptionRule{rule}}
+			rules := []*models.SubscriptionRule{
+				{ID: intID.ID{2}, Rule: "off.example", Type: models.RuleTypeDomain, Enable: false},
+				{ID: intID.ID{3}, Rule: "on.example", Type: models.RuleTypeDomain, Enable: true},
+			}
+			unchanged := ruleValues(rules)
+			sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 60, LastCheck: 1, LastUpdate: 1, Rules: rules}
 			a := &App{subscriptions: []*models.Subscription{sub}, subscriptionFetch: func(context.Context, string, string) (string, error) {
 				requests++
 				return body, nil
@@ -39,14 +44,14 @@ func TestEmptyDownloadedSubscriptionRetainsRulesAndBacksOff(t *testing.T) {
 			if _, changed, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); !errors.Is(err, app.ErrSubscriptionFetch) || changed {
 				t.Fatalf("empty manual refresh succeeded: %t, %v", changed, err)
 			}
-			if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || len(sub.Rules) != 1 || sub.Rules[0] != rule || sub.LastCheck != 1 || sub.LastUpdate != 1 {
+			if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || !slices.Equal(ruleValues(sub.Rules), unchanged) || sub.LastCheck != 1 || sub.LastUpdate != 1 {
 				t.Fatal("empty response lost rules, timestamps, or retry backoff")
 			}
-			body = "old.example\n"
+			body = "off.example\non.example\n"
 			if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err != nil {
 				t.Fatal(err)
 			}
-			if requests != 4 || len(a.subscriptionRetries) != 0 || sub.Rules[0] != rule {
+			if requests != 4 || len(a.subscriptionRetries) != 0 || !slices.Equal(ruleValues(sub.Rules), unchanged) {
 				t.Fatal("manual recovery did not retain overrides and clear backoff")
 			}
 		})
@@ -154,8 +159,9 @@ func TestManualSyncLeavesSavingToCaller(t *testing.T) {
 func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.T) {
 	requests, fetchErr := 0, errors.New("unavailable")
 	id := intID.ID{1}
-	rule := &models.SubscriptionRule{ID: intID.ID{2}, Rule: "vpn.example", Type: models.RuleTypeDomain, Enable: true}
-	sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 86400, LastUpdate: 1, Rules: []*models.SubscriptionRule{rule}}
+	rules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "vpn.example", Type: models.RuleTypeDomain, Enable: true}}
+	unchanged := ruleValues(rules)
+	sub := &models.Subscription{ID: id, URL: "https://a.example", Enable: true, Interval: 86400, LastUpdate: 1, Rules: rules}
 	a := &App{subscriptions: []*models.Subscription{sub}, subscriptionFetch: func(context.Context, string, string) (string, error) {
 		requests++
 		return "vpn.example", fetchErr
@@ -169,7 +175,7 @@ func TestSubscriptionFailureBackoffPreservesRulesAndAllowsManualSync(t *testing.
 	if requests != 2 {
 		t.Fatalf("retry was not delayed after repeated failures: %d attempts", requests)
 	}
-	if sub.Rules[0] != rule || sub.LastUpdate != 1 || sub.LastCheck != 0 {
+	if !slices.Equal(ruleValues(sub.Rules), unchanged) || sub.LastUpdate != 1 || sub.LastCheck != 0 {
 		t.Fatal("failed download changed the last good subscription")
 	}
 	fetchErr = nil
@@ -278,6 +284,7 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	requests := 0
 	id := intID.ID{1}
 	oldRules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: true}}
+	unchanged := ruleValues(oldRules)
 	// Duplicate runtime IDs cause a deterministic apply failure without kernel
 	// privileges. Successful downloads must not reset the apply backoff.
 	a := &App{subscriptions: []*models.Subscription{
@@ -299,14 +306,14 @@ func TestSubscriptionApplyFailureBackoffAndManualRecovery(t *testing.T) {
 	if requests != 2 || a.subscriptionRetries[id].delay != 2*time.Minute {
 		t.Fatalf("apply failures kept fetching every minute: %d requests, retry=%+v", requests, a.subscriptionRetries[id])
 	}
-	if a.subscriptions[0].Rules[0] != oldRules[0] || a.subscriptions[0].LastCheck != 0 || a.subscriptions[0].RulesRevision != "" || a.subscriptionRevision != "" {
+	if !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) || a.subscriptions[0].LastCheck != 0 || a.subscriptions[0].RulesRevision != "" || a.subscriptionRevision != "" {
 		t.Fatal("failed apply changed the last good subscription")
 	}
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err == nil {
 		t.Fatal("manual apply unexpectedly succeeded")
 	}
-	if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute {
-		t.Fatal("a failed manual apply reset the retry delay")
+	if requests != 3 || a.subscriptionRetries[id].delay != 4*time.Minute || !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) {
+		t.Fatal("a failed manual apply changed the rules or reset the retry delay")
 	}
 	a.subscriptions = a.subscriptions[:1]
 	if _, _, err := a.SyncSubscriptionByID(id, now.Add(2*time.Minute), ""); err != nil {
@@ -355,6 +362,7 @@ func TestUnsupportedDownloadedRuleRetainsRulesAndBacksOff(t *testing.T) {
 	requests := 0
 	id := intID.ID{1}
 	rules := []*models.SubscriptionRule{{ID: intID.ID{2}, Rule: "old.example", Type: models.RuleTypeDomain, Enable: true}}
+	unchanged := ruleValues(rules)
 	a := &App{subscriptions: []*models.Subscription{{ID: id, URL: "https://a.example", Enable: true, Interval: 60, Rules: rules}},
 		subscriptionFetch: func(context.Context, string, string) (string, error) {
 			requests++
@@ -366,7 +374,7 @@ func TestUnsupportedDownloadedRuleRetainsRulesAndBacksOff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if requests != 2 || a.subscriptions[0].Rules[0] != rules[0] || a.subscriptions[0].LastUpdate != 0 {
+	if requests != 2 || !slices.Equal(ruleValues(a.subscriptions[0].Rules), unchanged) || a.subscriptions[0].LastUpdate != 0 {
 		t.Fatal("an unsupported downloaded rule was published or retried without backoff")
 	}
 }

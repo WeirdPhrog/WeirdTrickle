@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 		if err := a.AddSubscription(sub); err != nil {
 			t.Fatal(err)
 		}
-		oldRules := sub.Rules
+		oldRules := ruleValues(sub.Rules)
 		now := time.Now()
 		_, _, err := a.SyncSubscriptionByID(sub.ID, now, "")
 		if (err != nil) != fail {
@@ -110,7 +111,7 @@ func TestSubscriptionFetchFailurePreservesRules(t *testing.T) {
 		if _, err := a.SyncDueSubscriptions(now.Add(2 * time.Minute)); err != nil || fetches != 2 {
 			t.Fatalf("scheduled fetch: %v, %d fetches", err, fetches)
 		}
-		if !reflect.DeepEqual(oldRules, sub.Rules) || sub.LastUpdate != 1 {
+		if !slices.Equal(oldRules, ruleValues(sub.Rules)) || sub.LastUpdate != 1 {
 			t.Fatal("download lost previous rules")
 		}
 		if fail && sub.LastCheck != 0 {
