@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
+
 for (const kind of ["groups", "subscriptions"] as const) {
   test(`${kind}: corner selection, bulk interface, clear and delete`, async ({ page, context }) => {
     const items = ["First", "Second", "Third"].map((name, i) => ({
@@ -16,20 +18,10 @@ for (const kind of ["groups", "subscriptions"] as const) {
     let saved: typeof items = [];
     let puts = 0;
     const deleted: string[] = [];
-    await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/system/interfaces**", (route) =>
-      route.fulfill({
-        json: {
-          interfaces: [
-            { id: "eth0", name: "" },
-            { id: "wlan0", name: "Wi-Fi" },
-          ],
-        },
-      }),
-    );
-    await page.route("**/groups?with_rules=true", (route) =>
-      route.fulfill({ json: { groups: kind === "groups" ? items : [] } }),
-    );
+    await mockApi(page, {
+      interfaces: [{ id: "eth0" }, { id: "wlan0", name: "Wi-Fi" }],
+      [kind]: items,
+    });
     await page.route(
       kind === "groups" ? "**/groups?save=true" : "**/subscriptions",
       async (route) => {
@@ -48,9 +40,6 @@ for (const kind of ["groups", "subscriptions"] as const) {
       await route.fulfill({ json: { status: "ok" } });
     });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.route("**/subscriptions/settings", (route) =>
-      route.fulfill({ json: { fetchInterface: "" } }),
-    );
     await page.goto("/");
     if (kind === "subscriptions") await page.getByRole("tab", { name: "Subscriptions" }).click();
     const frames = page.locator(".selection-frame");
@@ -112,11 +101,9 @@ for (const kind of ["groups", "subscriptions"] as const) {
     await frames.nth(0).hover();
     await page.getByRole("button", { name: "Select item: First", exact: true }).click();
     const bar = page.getByRole("region", { name: "Bulk actions" });
+    // Unlike the bounding rectangle, these do not depend on the entry animation.
     const barGeometry = () =>
-      bar.evaluate((node) => {
-        const { x, width } = node.getBoundingClientRect();
-        return { x, width };
-      });
+      bar.evaluate((node: HTMLElement) => ({ x: node.offsetLeft, width: node.offsetWidth }));
     await expect(bar).toBeVisible();
     const singleSelectionGeometry = await barGeometry();
     await frames.nth(2).hover();

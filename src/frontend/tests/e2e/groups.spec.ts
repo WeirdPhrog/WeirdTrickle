@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Groups Management", () => {
@@ -8,21 +9,7 @@ test.describe("Groups Management", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    // Mock Auth to be disabled
-    await page.route("**/auth", async (route) => {
-      await route.fulfill({ json: { enabled: false } });
-    });
-
-    // Mock initial empty groups
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({ json: { groups: [] } });
-    });
-
-    // Mock Interfaces fetch (it's called in App.svelte)
-    await page.route("**/interfaces", async (route) => {
-      await route.fulfill({ json: { interfaces: ["eth0", "wlan0"] } });
-    });
-
+    await mockApi(page);
     await groupsPage.goto();
   });
 
@@ -293,47 +280,18 @@ test.describe("Groups Management", () => {
   }
 
   test("should copy non-empty rule patterns to clipboard", async ({ page, context }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-      origin: "http://localhost:5173",
-    });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "12345678",
-              name: "Clipboard Group",
-              rules: [
-                {
-                  id: "11111111",
-                  name: "First",
-                  rule: "example.com",
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "22222222",
-                  name: "Empty",
-                  rule: "   ",
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "33333333",
-                  name: "Second",
-                  rule: "192.168.1.1",
-                  type: "subnet",
-                  enable: true,
-                },
-              ],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          rules: [
+            rule(1, { rule: "example.com", type: "namespace" }),
+            rule(2, { rule: "   ", type: "namespace" }),
+            rule(3, { rule: "192.168.1.1", type: "subnet" }),
           ],
-        },
-      });
+        }),
+      ],
     });
 
     await groupsPage.goto();
@@ -353,40 +311,17 @@ test.describe("Groups Management", () => {
     page,
     context,
   }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-      origin: "http://localhost:5173",
-    });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "12345678",
-              name: "Empty Clipboard Group",
-              rules: [
-                {
-                  id: "11111111",
-                  name: "Empty first",
-                  rule: "",
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "22222222",
-                  name: "Empty second",
-                  rule: "   ",
-                  type: "namespace",
-                  enable: true,
-                },
-              ],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          rules: [
+            rule(1, { rule: "", type: "namespace" }),
+            rule(2, { rule: "   ", type: "namespace" }),
           ],
-        },
-      });
+        }),
+      ],
     });
 
     await groupsPage.goto();
@@ -401,35 +336,11 @@ test.describe("Groups Management", () => {
   });
 
   test("should paginate rules", async ({ page }) => {
-    // Generate 60 rules
-    const rules = Array.from({ length: 60 }, (_, i) => ({
-      id: (10000000 + i).toString(), // 8 digit decimal string is mostly valid? Hex is safer.
-      // 10000000 is 8 chars.
-      name: `Rule ${i}`,
-      rule: `rule${i}`,
-      type: "namespace",
-      enable: true,
-    }));
-
-    // Override mock
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "12345678",
-              name: "Large Group",
-              rules: rules,
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-          ],
-        },
-      });
+    await mockApi(page, {
+      groups: [group({ rules: Array.from({ length: 60 }, (_, i) => rule(i)) })],
     });
 
-    await groupsPage.goto(); // Reload to get new mock
+    await groupsPage.goto();
 
     // Check total count header
     await expect(page.locator(".group-rules-header-column.total")).toHaveText("#60");

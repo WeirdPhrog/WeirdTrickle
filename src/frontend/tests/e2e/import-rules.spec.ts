@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Import Rules Dialog", () => {
@@ -8,36 +9,12 @@ test.describe("Import Rules Dialog", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    // Mock Auth
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-
-    // Mock initial groups (1 group)
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "g1",
-              name: "Test Group",
-              rules: [],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-          ],
-        },
-      });
-    });
-
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page, { groups: [group({ rules: [] })] });
     await groupsPage.goto();
   });
 
   test("localizes the imported count and subscription search", async ({ page }) => {
     await page.evaluate(() => localStorage.setItem("locale", JSON.stringify({ value: "ru" })));
-    await page.route("**/api/v1/subscriptions**", (route) =>
-      route.fulfill({ json: { subscriptions: [] } }),
-    );
     await page.reload();
     await page.locator('[data-value="Импортировать список"] button').click();
     await page.locator("[data-dialog-content] textarea").fill("one.example.com\ntwo.example.com");

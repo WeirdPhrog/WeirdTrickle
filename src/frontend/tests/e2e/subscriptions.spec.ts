@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
+
 type Subscription = {
   id: string;
   name: string;
@@ -32,15 +34,9 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
   let failSettingsSave = false;
   let failSync = false;
 
-  await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-  await page.route("**/groups?with_rules=true", async (route) =>
-    route.fulfill({ json: { groups: [] } }),
-  );
-  await page.route("**/interfaces", async (route) =>
-    route.fulfill({
-      json: { interfaces: [{ id: "blackhole" }, { id: "eth0" }, { id: "wg0", name: "My VPN" }] },
-    }),
-  );
+  await mockApi(page, {
+    interfaces: [{ id: "blackhole" }, { id: "eth0" }, { id: "wg0", name: "My VPN" }],
+  });
   await page.route("**/subscriptions/settings", async (route) => {
     if (route.request().method() === "PUT") {
       if (failSettingsSave) {

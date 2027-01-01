@@ -1,16 +1,10 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
+
 for (const tab of ["Groups", "Subscriptions"]) {
   test(`${tab}: search stays open on desktop and supports system shortcuts`, async ({ page }) => {
-    await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/subscriptions", (route) => route.fulfill({ json: { subscriptions: [] } }));
-    await page.route("**/subscriptions/settings", (route) =>
-      route.fulfill({ json: { fetchInterface: "" } }),
-    );
-    await page.route("**/interfaces", (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page);
     await page.goto("/");
     await page.getByRole("tab", { name: tab, exact: true }).click();
 

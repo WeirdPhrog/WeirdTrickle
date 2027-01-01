@@ -1,7 +1,7 @@
 import fs from "fs";
-import path from "path";
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Import/Export", () => {
@@ -9,11 +9,7 @@ test.describe("Import/Export", () => {
 
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", async (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page);
     await groupsPage.goto();
   });
 
@@ -68,31 +64,17 @@ test.describe("Import/Export", () => {
   });
 
   test("should import config", async ({ page }) => {
-    // Create dummy config file with valid hex ID (8 chars)
-    const configData = {
-      groups: [
-        {
-          id: "12345678",
-          name: "Imported Group",
-          rules: [],
-          color: "#123456",
-          enable: true,
-          interface: "",
-        },
-      ],
-    };
-    const testDir = "tests/e2e/fixtures";
-    if (!fs.existsSync(testDir)) fs.mkdirSync(testDir, { recursive: true });
-    const filePath = path.join(testDir, "config.mtrickle");
-    fs.writeFileSync(filePath, JSON.stringify(configData));
-
     // Handle file chooser
     const fileChooserPromise = page.waitForEvent("filechooser");
     // Click Import button (2nd button)
     await page.locator(".group-controls-actions button").nth(1).click();
 
     const fileChooser = await fileChooserPromise;
-    await fileChooser.setFiles(filePath);
+    await fileChooser.setFiles({
+      name: "config.mtrickle",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ groups: [group({ name: "Imported Group" })] })),
+    });
 
     // Dialog should appear
     await expect(page.getByRole("dialog")).toBeVisible();

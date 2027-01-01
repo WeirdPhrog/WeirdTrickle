@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Groups Search", () => {
@@ -8,40 +9,12 @@ test.describe("Groups Search", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    await page.route("**/auth", async (route) => {
-      await route.fulfill({ json: { enabled: false } });
+    await mockApi(page, {
+      groups: [
+        group({ id: "1", name: "Group Alpha", rules: [] }),
+        group({ id: "2", name: "Group Beta", rules: [] }),
+      ],
     });
-
-    // Mock initial groups with known data
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "1",
-              name: "Group Alpha",
-              rules: [],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-            {
-              id: "2",
-              name: "Group Beta",
-              rules: [],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-          ],
-        },
-      });
-    });
-
-    await page.route("**/interfaces", async (route) => {
-      await route.fulfill({ json: { interfaces: [] } });
-    });
-
     await groupsPage.goto();
   });
 
@@ -70,13 +43,6 @@ test.describe("Groups Search", () => {
 
     await groupsPage.search("");
     await expect(page.locator(".group-wrapper:visible")).toHaveCount(2);
-  });
-
-  test("should focus the page search instead of browser search on Ctrl+F", async ({ page }) => {
-    await expect(groupsPage.searchInput).toBeAttached();
-    await page.keyboard.press("Control+f");
-
-    await expect(groupsPage.searchInput).toBeFocused();
   });
 
   test("should not intercept Ctrl+F while a dialog is open", async ({ page }) => {
@@ -110,25 +76,15 @@ test.describe("Groups Search", () => {
   });
 
   test("should filter rules by name", async ({ page }) => {
-    // Override mock to have rules
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "1",
-              name: "Group A",
-              rules: [
-                { id: "12345671", name: "Alpha Rule", rule: "a", type: "namespace", enable: true },
-                { id: "12345672", name: "Beta Rule", rule: "b", type: "namespace", enable: true },
-              ],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          rules: [
+            rule(1, { name: "Alpha Rule", rule: "a" }),
+            rule(2, { name: "Beta Rule", rule: "b" }),
           ],
-        },
-      });
+        }),
+      ],
     });
 
     await groupsPage.goto();
@@ -146,37 +102,15 @@ test.describe("Groups Search", () => {
   });
 
   test("should filter rules by pattern", async ({ page }) => {
-    // Override mock to have rules with distinct patterns
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "1",
-              name: "Group A",
-              rules: [
-                {
-                  id: "12345671",
-                  name: "Google",
-                  rule: "google.com",
-                  type: "domain",
-                  enable: true,
-                },
-                {
-                  id: "12345672",
-                  name: "Local",
-                  rule: "192.168.1.1",
-                  type: "subnet",
-                  enable: true,
-                },
-              ],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          rules: [
+            rule(1, { name: "Google", rule: "google.com" }),
+            rule(2, { name: "Local", rule: "192.168.1.1", type: "subnet" }),
           ],
-        },
-      });
+        }),
+      ],
     });
 
     await groupsPage.goto();
@@ -194,53 +128,33 @@ test.describe("Groups Search", () => {
   });
 
   test("should highlight matched text in group name, rule name, and pattern", async ({ page }) => {
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "g-highlight",
-              name: "Zeta Group",
-              rules: [
-                {
-                  id: "r-name",
-                  name: "Alpha Rule",
-                  rule: "first.example.com",
-                  type: "domain",
-                  enable: true,
-                },
-                {
-                  id: "r-pattern",
-                  name: "Network Rule",
-                  rule: "needle.example.com",
-                  type: "domain",
-                  enable: true,
-                },
-              ],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          name: "Zeta Group",
+          rules: [
+            rule(1, { id: "r-name", name: "Alpha Rule", rule: "first.example.com" }),
+            rule(2, { id: "r-pattern", name: "Network Rule", rule: "needle.example.com" }),
           ],
-        },
-      });
+        }),
+      ],
     });
 
     await groupsPage.goto();
 
-    const group = page.locator(".group-wrapper").first();
-    const groupNameOverlay = group.locator(".group-name-field .group-name-search-overlay");
-    await group.locator("[data-collapsible-trigger]").click();
+    const card = page.locator(".group-wrapper").first();
+    const groupNameOverlay = card.locator(".group-name-field .group-name-search-overlay");
+    await card.locator("[data-collapsible-trigger]").click();
 
     await groupsPage.search("zeta");
     await expect(page.locator(".group-wrapper:visible")).toHaveCount(1);
     await expect(groupNameOverlay.locator("mark")).toHaveCount(1);
     await expect(groupNameOverlay.locator("mark").first()).toHaveText("Zeta");
-    await expect(group.locator(".rule .search-highlight-overlay mark")).toHaveCount(0);
+    await expect(card.locator(".rule .search-highlight-overlay mark")).toHaveCount(0);
 
     await groupsPage.search("alpha");
-    await expect(group.locator(".rule")).toHaveCount(1);
-    const nameMatchedRule = group.locator('.rule[data-uuid="r-name"]');
+    await expect(card.locator(".rule")).toHaveCount(1);
+    const nameMatchedRule = card.locator('.rule[data-uuid="r-name"]');
     await expect(nameMatchedRule.locator(".name .search-highlight-overlay mark")).toHaveCount(1);
     await expect(
       nameMatchedRule.locator(".name .search-highlight-overlay mark").first(),
@@ -249,8 +163,8 @@ test.describe("Groups Search", () => {
     await expect(groupNameOverlay.locator("mark")).toHaveCount(0);
 
     await groupsPage.search("needle");
-    await expect(group.locator(".rule")).toHaveCount(1);
-    const patternMatchedRule = group.locator('.rule[data-uuid="r-pattern"]');
+    await expect(card.locator(".rule")).toHaveCount(1);
+    const patternMatchedRule = card.locator('.rule[data-uuid="r-pattern"]');
     await expect(patternMatchedRule.locator(".pattern .search-highlight-overlay mark")).toHaveCount(
       1,
     );

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Drag and Drop", () => {
@@ -7,11 +8,7 @@ test.describe("Drag and Drop", () => {
 
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", async (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page);
     await groupsPage.goto();
   });
 

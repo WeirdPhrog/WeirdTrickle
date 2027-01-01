@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
 import { AuthPage } from "./pages/AuthPage";
 
 test.describe("Authentication", () => {
@@ -7,18 +8,8 @@ test.describe("Authentication", () => {
 
   test.beforeEach(async ({ page }) => {
     authPage = new AuthPage(page);
-    // Mock Auth enabled
-    await page.route("**/auth", async (route) => {
-      if (route.request().method() === "GET") {
-        await route.fulfill({ json: { enabled: true } });
-      } else {
-        await route.continue();
-      }
-    });
-    // Mock Interfaces
-    await page.route("**/interfaces", async (route) => {
-      await route.fulfill({ json: { interfaces: [] } });
-    });
+    await mockApi(page);
+    await page.route("**/auth", (route) => route.fulfill({ json: { enabled: true } }));
   });
 
   test("should display login form", async ({ page }) => {
@@ -39,18 +30,11 @@ test.describe("Authentication", () => {
 
   test("should login successfully", async ({ page }) => {
     // Mock login success
-    await page.route("**/auth", async (route) => {
-      if (route.request().method() === "POST") {
-        await route.fulfill({ json: { token: "fake-token" } });
-      } else {
-        await route.fulfill({ json: { enabled: true } });
-      }
-    });
-    // Mock Groups request (happens after login)
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({ json: { groups: [] } });
-    });
-
+    await page.route("**/auth", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ json: { token: "fake-token" } })
+        : route.fallback(),
+    );
     await authPage.goto();
     await authPage.login("admin", "admin");
 
@@ -60,13 +44,11 @@ test.describe("Authentication", () => {
 
   test("should show error on failure", async ({ page }) => {
     // Mock login failure
-    await page.route("**/auth", async (route) => {
-      if (route.request().method() === "POST") {
-        await route.fulfill({ status: 403, json: { error: "Invalid credentials" } });
-      } else {
-        await route.fulfill({ json: { enabled: true } });
-      }
-    });
+    await page.route("**/auth", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 403, json: { error: "Invalid credentials" } })
+        : route.fallback(),
+    );
 
     await authPage.goto();
     await authPage.login("admin", "wrong");
@@ -77,9 +59,7 @@ test.describe("Authentication", () => {
 
   test("shows only the request error if the login service fails", async ({ page }) => {
     await page.route("**/auth", (route) =>
-      route.request().method() === "POST"
-        ? route.fulfill({ status: 503 })
-        : route.fulfill({ json: { enabled: true } }),
+      route.request().method() === "POST" ? route.fulfill({ status: 503 }) : route.fallback(),
     );
     await authPage.goto();
     await authPage.login("admin", "test");
