@@ -12,13 +12,22 @@ import (
 )
 
 func TestHTTPHostProtection(t *testing.T) {
+	defer func() { interfaceAddrs = net.InterfaceAddrs }()
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.IPv4(198, 51, 100, 1), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("2001:db8:1::1"), Mask: net.CIDRMask(64, 128)},
+		}, nil
+	}
 	config := models.AppConfigHTTPWeb{AllowedHosts: []string{"router.example", "пример.рф"}}
 	for _, test := range []struct {
 		host    string
 		allowed bool
 	}{
 		{"localhost:8080", true}, {"127.0.0.1:8080", true}, {"[::1]:8080", true},
-		{"192.0.2.1:8080", true}, {"[2001:db8::1]:8080", true},
+		{"192.0.2.1:8080", true}, {"[2001:db8::1]:8080", true}, // the address of the connection
+		{"198.51.100.1:8080", true}, {"[2001:db8:1::1]:8080", true}, // others of the router, as behind a port forward
+		{"198.51.100.2:8080", false}, {"[2001:db8:1::2]:8080", false},
 		{"ROUTER.EXAMPLE.:8443", true}, {"xn--e1afmkfd.xn--p1ai", true},
 		{"evil.example:8080", false}, {"evil.router.example:8080", false},
 		{"router.example.evil:8080", false}, {"203.0.113.2:8080", false},
@@ -38,22 +47,6 @@ func TestHTTPHostProtection(t *testing.T) {
 				t.Fatalf("host=%s allowed=%t want=%t", test.host, got, test.allowed)
 			}
 		})
-	}
-}
-
-// The router may be reached at an address other than that of the connection, for
-// example behind a port forward.
-func TestHTTPHostMayBeAnyAddressOfTheRouter(t *testing.T) {
-	addresses, err := net.InterfaceAddrs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, address := range addresses {
-		r := httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/auth", nil)
-		r.Host = net.JoinHostPort(address.(*net.IPNet).IP.String(), "8080")
-		if !allowedHTTPHost(r, models.AppConfigHTTPWeb{}) {
-			t.Errorf("%s is rejected", r.Host)
-		}
 	}
 }
 

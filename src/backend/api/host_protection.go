@@ -11,6 +11,8 @@ import (
 	"magitrickle/models"
 )
 
+var interfaceAddrs = net.InterfaceAddrs // Tests replace it.
+
 func hostProtection(a app.Main) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +52,7 @@ func allowedHTTPHost(r *http.Request, config models.AppConfigHTTPWeb) bool {
 	if local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && local.IP.Equal(net.IP(ip.AsSlice())) {
 		return true
 	}
-	addresses, err := net.InterfaceAddrs()
+	addresses, err := interfaceAddrs()
 	if err != nil {
 		return false
 	}
