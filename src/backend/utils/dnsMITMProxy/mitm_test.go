@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -216,33 +217,36 @@ func TestClosedUpstreamConnectionIsRetriedOnce(t *testing.T) {
 	}
 }
 
-// An idle socket fails after the router has lost the address that it is bound to.
-func TestStaleUDPSocketIsReplaced(t *testing.T) {
+// A kept UDP socket would go on asking from an address that the router has lost.
+// This upstream answers each port once, like one that no longer reaches it.
+func TestUDPSocketsAreNotReused(t *testing.T) {
 	upstream, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer upstream.Close()
+	var ports sync.Map
 	srv := &dns.Server{PacketConn: upstream, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
-		_ = w.WriteMsg(answer(r))
+		if _, seen := ports.LoadOrStore(w.RemoteAddr().String(), true); !seen {
+			_ = w.WriteMsg(answer(r))
+		}
 	})}
 	go func() { _ = srv.ActivateAndServe() }()
-	defer upstream.Close()
-	p := NewDNSMITMProxy(upstream.LocalAddr().String(), 1, 1, 2*time.Second)
+	p := NewDNSMITMProxy(upstream.LocalAddr().String(), 1, 1, 200*time.Millisecond)
 	defer p.Close()
-	stale, err := p.udpConnPool.Dial(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	failed := 0
+	for range 5 {
+		query, err := new(dns.Msg).SetQuestion("moved.example.", dns.TypeA).Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.requestUpstreamDNS(t.Context(), query, "udp"); err != nil {
+			failed++
+		}
 	}
-	_ = stale.Close()
-	p.udpConnPool.Put(stale)
-	query, err := new(dns.Msg).SetQuestion("stale.example.", dns.TypeA).Pack()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	if _, err := p.processReq(ctx, nil, query, "udp"); err != nil {
-		t.Fatal(err)
+	// By chance the kernel may choose the same port again.
+	if failed > 1 {
+		t.Errorf("%d of 5 queries got no answer", failed)
 	}
 }
 

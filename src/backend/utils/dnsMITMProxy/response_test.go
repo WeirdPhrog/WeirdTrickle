@@ -14,15 +14,15 @@ import (
 	"github.com/miekg/dns"
 )
 
-func TestReusedUDPSocketIgnoresUnrelatedResponses(t *testing.T) {
+func TestUDPIgnoresUnrelatedResponses(t *testing.T) {
 	for _, reuseID := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reuseID=%t", reuseID), func(t *testing.T) {
-			testReusedUDPSocketIgnoresUnrelatedResponses(t, reuseID)
+			testUDPIgnoresUnrelatedResponses(t, reuseID)
 		})
 	}
 }
 
-func testReusedUDPSocketIgnoresUnrelatedResponses(t *testing.T, reuseID bool) {
+func testUDPIgnoresUnrelatedResponses(t *testing.T, reuseID bool) {
 	t.Helper()
 	server, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -34,18 +34,12 @@ func testReusedUDPSocketIgnoresUnrelatedResponses(t *testing.T, reuseID bool) {
 		defer close(done)
 		buf := make([]byte, dns.MaxMsgSize)
 		var previous []byte
-		var firstClient string
 		for i := 0; i < 2; i++ {
 			server.SetReadDeadline(time.Now().Add(2 * time.Second))
 			n, client, err := server.ReadFrom(buf)
 			if err != nil {
 				t.Error(err)
 				return
-			}
-			if i == 0 {
-				firstClient = client.String()
-			} else if client.String() != firstClient {
-				t.Error("UDP socket was not reused")
 			}
 			var query dns.Msg
 			if err := query.Unpack(buf[:n]); err != nil {
