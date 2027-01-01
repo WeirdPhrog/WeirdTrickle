@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi, openApp, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Drag and Drop", () => {
@@ -7,11 +8,7 @@ test.describe("Drag and Drop", () => {
 
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", async (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page);
     await groupsPage.goto();
   });
 
@@ -179,4 +176,28 @@ test.describe("Drag and Drop", () => {
     await visitSlot(0, false);
     await page.mouse.up();
   });
+});
+
+test("moving a same-ID rule between groups keeps the list editable and saveable", async ({
+  page,
+}) => {
+  await openApp(page, {
+    groups: [
+      group({ rules: [rule(1, { name: "Moving" })] }),
+      group({ id: "abcdef13", rules: [rule(1, { name: "Existing" })] }),
+    ],
+  });
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  const groups = page.locator(".group-wrapper");
+  await groups.first().locator(".rule .grip").dragTo(groups.last().locator(".group-header"));
+  await expect(groups.first().locator(".rule")).toHaveCount(0);
+  await groups.last().locator("[data-collapsible-trigger]").click();
+  const rules = groups.last().locator(".rule");
+  await expect(rules).toHaveCount(2);
+  await expect(rules.nth(0).locator(".name input")).toHaveValue("Moving");
+  await expect(rules.nth(1).locator(".name input")).toHaveValue("Existing");
+  expect(await rules.nth(0).getAttribute("data-uuid")).not.toBe(
+    await rules.nth(1).getAttribute("data-uuid"),
+  );
+  await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
 });

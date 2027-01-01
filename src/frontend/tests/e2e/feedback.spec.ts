@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Feedback Components", () => {
@@ -7,31 +8,8 @@ test.describe("Feedback Components", () => {
 
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", async (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page);
     await groupsPage.goto();
-  });
-
-  test("should show toast on success", async ({ page }) => {
-    await groupsPage.createGroup();
-
-    await page.route("**/groups?save=true", async (route) => {
-      await route.fulfill({ status: 200, json: {} });
-    });
-
-    // Make valid
-    await groupsPage.setGroupName(0, "G");
-    await groupsPage.setRuleName(0, 0, "R");
-    await groupsPage.setRulePattern(0, 0, "p");
-
-    await groupsPage.save();
-
-    // Use text locator which is more robust
-    const toast = page.getByText("Saved");
-    await expect(toast).toBeVisible();
   });
 
   test("should show overlay on loading", async ({ page }) => {

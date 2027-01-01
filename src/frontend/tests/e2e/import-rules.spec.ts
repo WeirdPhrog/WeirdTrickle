@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi, openApp } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Import Rules Dialog", () => {
@@ -8,36 +9,12 @@ test.describe("Import Rules Dialog", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    // Mock Auth
-    await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
-
-    // Mock initial groups (1 group)
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "g1",
-              name: "Test Group",
-              rules: [],
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-          ],
-        },
-      });
-    });
-
-    await page.route("**/interfaces", async (route) => route.fulfill({ json: { interfaces: [] } }));
+    await mockApi(page, { groups: [group({ rules: [] })] });
     await groupsPage.goto();
   });
 
   test("localizes the imported count and subscription search", async ({ page }) => {
     await page.evaluate(() => localStorage.setItem("locale", JSON.stringify({ value: "ru" })));
-    await page.route("**/api/v1/subscriptions**", (route) =>
-      route.fulfill({ json: { subscriptions: [] } }),
-    );
     await page.reload();
     await page.locator('[data-value="Импортировать список"] button').click();
     await page.locator("[data-dialog-content] textarea").fill("one.example.com\ntwo.example.com");
@@ -239,4 +216,35 @@ valid.com`);
     await expect(page.locator(".rule")).toHaveCount(1);
     await expect(page.locator(".rule .pattern-input")).toHaveValue("example.com");
   });
+});
+
+test("import immediately after a type change uses the current type", async ({ page }) => {
+  await openApp(page, { groups: [group({ rules: [] })] });
+  await page.locator('[data-value="Import Rule List"] button').click();
+  const dialog = page.locator("[data-dialog-content]");
+  await dialog.locator("textarea").fill("example.com");
+  await dialog.locator("textarea").blur();
+  await expect(dialog.locator(".results-view .badge")).toHaveText("namespace");
+  await dialog.locator("[data-select-trigger]").click();
+  await page.getByRole("option", { name: "Wildcard", exact: true }).click();
+  await page.keyboard.press("Control+Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".rule .type")).toContainText("Wildcard");
+});
+
+test("closing an import preview leaves the next dialog empty", async ({ page }) => {
+  await openApp(page, { groups: [group({ rules: [] })] });
+  const importButton = page.locator('[data-value="Import Rule List"] button');
+  await importButton.click();
+  const dialog = page.locator("[data-dialog-content]");
+  await dialog.locator("textarea").fill("old.example.com");
+  await dialog.locator("textarea").blur();
+  await dialog.locator(".close").click();
+  await importButton.click();
+  await expect(dialog.locator("textarea")).toBeEnabled();
+  await expect(dialog.locator("textarea")).toHaveValue("");
+  await dialog.locator("textarea").fill("new.example.com");
+  await page.keyboard.press("Control+Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".rule .pattern-input")).toHaveValue("new.example.com");
 });

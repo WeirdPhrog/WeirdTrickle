@@ -1,28 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
+import { group, mockApi, openApp, rule } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 const DUPLICATE_PATTERN = "shared.example.com";
-
-function buildLargeGroupRules() {
-  return Array.from({ length: 60 }, (_, i) => ({
-    id: `900000${i.toString().padStart(2, "0")}`,
-    name: `Large Rule ${i}`,
-    rule: i === 0 || i === 55 ? DUPLICATE_PATTERN : `unique-${i}.example.com`,
-    type: "namespace",
-    enable: true,
-  }));
-}
-
-async function mockBaseRoutes(page: Page) {
-  await page.route("**/auth", async (route) => {
-    await route.fulfill({ json: { enabled: false } });
-  });
-
-  await page.route("**/interfaces", async (route) => {
-    await route.fulfill({ json: { interfaces: [] } });
-  });
-}
 
 test.describe("Duplicate Indicators", () => {
   let groupsPage: GroupsPage;
@@ -30,62 +11,23 @@ test.describe("Duplicate Indicators", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    await mockBaseRoutes(page);
-
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "g-large",
-              name: "Large Group",
-              rules: buildLargeGroupRules(),
-              color: "#000000",
-              enable: true,
-              interface: "",
-            },
-            {
-              id: "g-second",
-              name: "Second Group",
-              rules: [
-                {
-                  id: "81000001",
-                  name: "Second Duplicate",
-                  rule: DUPLICATE_PATTERN,
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "81000002",
-                  name: "Second Unique",
-                  rule: "another-unique.example.com",
-                  type: "namespace",
-                  enable: true,
-                },
-              ],
-              color: "#111111",
-              enable: true,
-              interface: "",
-            },
-            {
-              id: "g-clean",
-              name: "Clean Group",
-              rules: [
-                {
-                  id: "82000001",
-                  name: "Clean Rule",
-                  rule: "clean-only.example.com",
-                  type: "namespace",
-                  enable: true,
-                },
-              ],
-              color: "#222222",
-              enable: true,
-              interface: "",
-            },
+    await mockApi(page, {
+      groups: [
+        group({
+          id: "g-large",
+          rules: Array.from({ length: 60 }, (_, i) =>
+            rule(i, i === 0 || i === 55 ? { rule: DUPLICATE_PATTERN } : {}),
+          ),
+        }),
+        group({
+          id: "g-second",
+          rules: [
+            rule(101, { id: "81000001", name: "Second Duplicate", rule: DUPLICATE_PATTERN }),
+            rule(102),
           ],
-        },
-      });
+        }),
+        group({ id: "g-clean", rules: [rule(103)] }),
+      ],
     });
 
     await groupsPage.goto();
@@ -148,67 +90,19 @@ test.describe("Duplicate Indicators - empty patterns", () => {
   test.beforeEach(async ({ page }) => {
     groupsPage = new GroupsPage(page);
 
-    await mockBaseRoutes(page);
-
-    await page.route("**/groups?with_rules=true", async (route) => {
-      await route.fulfill({
-        json: {
-          groups: [
-            {
-              id: "g-empty-a",
-              name: "Empty Group A",
-              rules: [
-                {
-                  id: "91000001",
-                  name: "Empty Rule A",
-                  rule: "",
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "91000002",
-                  name: "Whitespace Rule A",
-                  rule: "   ",
-                  type: "namespace",
-                  enable: true,
-                },
-              ],
-              color: "#333333",
-              enable: true,
-              interface: "",
-            },
-            {
-              id: "g-empty-b",
-              name: "Empty Group B",
-              rules: [
-                {
-                  id: "92000001",
-                  name: "Empty Rule B",
-                  rule: "",
-                  type: "namespace",
-                  enable: true,
-                },
-                {
-                  id: "92000002",
-                  name: "Whitespace Rule B",
-                  rule: "   ",
-                  type: "namespace",
-                  enable: true,
-                },
-              ],
-              color: "#444444",
-              enable: true,
-              interface: "",
-            },
-          ],
-        },
-      });
+    await mockApi(page, {
+      groups: [
+        group({ id: "g-empty-a", rules: [rule(1, { rule: "" }), rule(2, { rule: "   " })] }),
+        group({ id: "g-empty-b", rules: [rule(3, { rule: "" }), rule(4, { rule: "   " })] }),
+      ],
     });
 
     await groupsPage.goto();
   });
 
-  test("should ignore empty and whitespace-only patterns in duplicate detection", async ({ page }) => {
+  test("should ignore empty and whitespace-only patterns in duplicate detection", async ({
+    page,
+  }) => {
     const groupHeaders = page.locator(".group-header");
     await expect(groupHeaders).toHaveCount(2);
 
@@ -220,4 +114,38 @@ test.describe("Duplicate Indicators - empty patterns", () => {
 
     await expect(page.locator(".duplicate-indicator")).toHaveCount(0);
   });
+});
+
+test("group-scoped IDs prevent false duplicate markers", async ({ page }) => {
+  await openApp(page, {
+    groups: [
+      group(),
+      group({ id: "abcdef13", rules: [rule(1, { rule: "unique.example" })] }),
+      group({ id: "abcdef14", rules: [rule(1, { id: "22222222", rule: "RULE1.Example.COM" })] }),
+    ],
+  });
+  await expect(page.locator(".group-duplicate-indicator")).toHaveCount(2);
+  await page.locator(".group [data-collapsible-trigger]").nth(1).click();
+  const unique = page.locator('.rule[data-group-index="1"]');
+  await expect(unique).toBeVisible();
+  await expect(unique.locator(".duplicate-indicator")).toHaveCount(0);
+});
+
+test("group-scoped IDs keep duplicate menu and focus on the right row", async ({ page }) => {
+  await openApp(page, {
+    groups: [group(), group({ id: "abcdef13", rules: [rule(1, { name: "Other copy" })] })],
+  });
+  await page.locator(".group [data-collapsible-trigger]").first().click();
+  await page.locator(".group-duplicate-indicator").first().click();
+  const choices = page.locator(".duplicate-conflict-button");
+  await expect(choices).toHaveCount(2);
+  await choices.filter({ hasText: "Other copy" }).click();
+  await expect(page.locator('.rule[data-group-index="1"]')).toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
+  await expect(page.locator('.rule[data-group-index="0"]')).not.toHaveAttribute(
+    "data-duplicate-highlighted",
+    "true",
+  );
 });

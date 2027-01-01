@@ -137,7 +137,7 @@ npm ci
 npm run dev:frontend    # Vite dev server (needs separate backend or mock)
 npm run dev:backend     # Deno mock backend (API mock for local UI dev)
 npm run build           # production build → dist/
-npm run check           # svelte-check + tsc type check
+npm run check           # type check of components, tests and config files
 npm run format          # Prettier format
 npm run format:check    # Prettier check
 npm run test:e2e        # Playwright end-to-end tests

@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { group, mockApi } from "./mock-api";
+
 test("suspended routing stays visible across tabs and clears after recovery without losing edits", async ({
   page,
 }) => {
@@ -20,30 +22,7 @@ test("suspended routing stays visible across tabs and clears after recovery with
     },
   ];
   let fail = false;
-  await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-  await page.route("**/interfaces", (route) =>
-    route.fulfill({ json: { interfaces: [{ id: "wg0" }] } }),
-  );
-  await page.route("**/groups?with_rules=true", (route) =>
-    route.fulfill({
-      json: {
-        groups: [
-          {
-            id: "abcdef12",
-            name: "Group VPN",
-            interface: "wg0",
-            color: "#ffffff",
-            enable: true,
-            rules: [],
-          },
-        ],
-      },
-    }),
-  );
-  await page.route("**/subscriptions", (route) => route.fulfill({ json: { subscriptions: [] } }));
-  await page.route("**/subscriptions/settings", (route) =>
-    route.fulfill({ json: { fetchInterface: "" } }),
-  );
+  await mockApi(page, { groups: [group({ id: "abcdef12", name: "Group VPN", rules: [] })] });
   await page.route("**/system/routing", (route) =>
     fail
       ? route.fulfill({ status: 503, json: {} })
@@ -81,14 +60,7 @@ test("suspended routing stays visible across tabs and clears after recovery with
 });
 
 test("healthy routing keeps the panel free of recovery warnings", async ({ page }) => {
-  await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-  await page.route("**/interfaces", (route) => route.fulfill({ json: { interfaces: [] } }));
-  await page.route("**/groups?with_rules=true", (route) => route.fulfill({ json: { groups: [] } }));
-  await page.route("**/subscriptions", (route) => route.fulfill({ json: { subscriptions: [] } }));
-  await page.route("**/subscriptions/settings", (route) =>
-    route.fulfill({ json: { fetchInterface: "" } }),
-  );
-  await page.route("**/system/routing", (route) => route.fulfill({ json: { suspended: [] } }));
+  await mockApi(page);
   const status = page.waitForResponse("**/system/routing");
   await page.goto("/");
   await status;

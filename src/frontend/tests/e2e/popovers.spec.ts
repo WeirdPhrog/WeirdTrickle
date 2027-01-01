@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { mockApi, subscription } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 for (const viewport of [
@@ -10,33 +11,10 @@ for (const viewport of [
     page,
   }) => {
     await page.setViewportSize(viewport);
-    await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", (route) =>
-      route.fulfill({
-        json: { interfaces: Array.from({ length: 10 }, (_, i) => ({ id: `eth${i}` })) },
-      }),
-    );
-    await page.route("**/subscriptions/settings", (route) =>
-      route.fulfill({ json: { fetchInterface: "" } }),
-    );
-    await page.route("**/subscriptions", (route) =>
-      route.fulfill({
-        json: {
-          subscriptions: [1, 2].map((i) => ({
-            id: String(10000000 + i),
-            name: `List ${i}`,
-            url: `https://test.example/${i}`,
-            enable: true,
-            interface: "eth0",
-            interval: 86400,
-            rules: [],
-          })),
-        },
-      }),
-    );
+    await mockApi(page, {
+      interfaces: Array.from({ length: 10 }, (_, i) => ({ id: `eth${i}` })),
+      subscriptions: [subscription({ id: "10000001" }), subscription({ id: "10000002" })],
+    });
     await page.goto("/");
     if (viewport.width < 700) await page.getByRole("button", { name: "Open menu" }).click();
     await page.getByRole("tab", { name: "Subscriptions" }).click();
@@ -53,20 +31,9 @@ for (const viewport of [
     page,
   }) => {
     await page.setViewportSize(viewport);
-    await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
-    await page.route("**/groups?with_rules=true", (route) =>
-      route.fulfill({ json: { groups: [] } }),
-    );
-    await page.route("**/interfaces", (route) =>
-      route.fulfill({
-        json: {
-          interfaces: Array.from({ length: 8 }, (_, i) => ({
-            id: `eth${i}`,
-            name: `Network ${i}`,
-          })),
-        },
-      }),
-    );
+    await mockApi(page, {
+      interfaces: Array.from({ length: 8 }, (_, i) => ({ id: `eth${i}`, name: `Network ${i}` })),
+    });
     const groups = new GroupsPage(page);
     await groups.goto();
     await groups.createGroup();
