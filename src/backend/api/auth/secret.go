@@ -11,9 +11,14 @@ import (
 	"sync"
 
 	"magitrickle/constant"
+
+	"github.com/rs/zerolog/log"
 )
 
-const secretFileName = "auth_secret"
+const (
+	secretFileName = "auth_secret"
+	secretSize     = 32
+)
 
 var (
 	secretLock  sync.Mutex
@@ -39,16 +44,18 @@ func loadOrCreateSecret(secretPath string) ([]byte, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("failed to read auth secret: %w", err)
 	}
-	// An interrupted write leaves an empty file. No token depends on it yet.
-	if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
-		decoded, err := base64.StdEncoding.DecodeString(trimmed)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode auth secret: %w", err)
-		}
-		return decoded, nil
+	// A write that a full disk or a power loss has interrupted leaves an empty or
+	// a cut file. A new secret only ends the sessions, but without one nobody
+	// could log in.
+	secret, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
+	if decodeErr == nil && len(secret) == secretSize {
+		return secret, nil
+	}
+	if err == nil {
+		log.Warn().Str("file", secretPath).Msg("replacing a damaged login key, all users have to log in again")
 	}
 
-	secret := make([]byte, 32)
+	secret = make([]byte, secretSize)
 	if _, err := rand.Read(secret); err != nil {
 		return nil, fmt.Errorf("failed to generate auth secret: %w", err)
 	}
