@@ -49,7 +49,7 @@ test("suspended routing stays visible across tabs and clears after recovery with
   fail = true;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(warning).toContainText(/last known|последнее известное/i);
-  await expect(page.locator(".toast")).toHaveCount(0);
+  expect(await page.locator(".toast").count()).toBe(0);
   fail = false;
   statuses = [];
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
