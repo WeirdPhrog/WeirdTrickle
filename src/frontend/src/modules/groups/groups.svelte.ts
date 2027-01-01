@@ -9,20 +9,14 @@ import { fetcher } from "../../utils/fetcher";
 import { randomId } from "../../utils/ids";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
 import {
-  cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
-  cloneGroupWithNewIds as cloneGroupWithNewIdsData,
-  prependGroups as prependGroupsData,
-  prependRules as prependRulesData,
+  prependGroups,
+  prependRules,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
   sortGroupRules as sortGroupRulesData,
 } from "./groups-data";
 import { captureRuleMove } from "./rule-motion";
 
 export const GROUPS_STORE_CONTEXT = Symbol("groups-store");
-
-const IMPORT_RULES_CHUNK_SIZE = 300 as const;
-const IMPORT_GROUPS_CLONE_CHUNK_SIZE = 20 as const;
-const IMPORT_GROUPS_INSERT_CHUNK_SIZE = 25 as const;
 
 // Rule IDs are unique only within their group.
 export const ruleKey = (groupId: string, ruleId: string) => groupId + ":" + ruleId;
@@ -93,11 +87,7 @@ export class GroupsStore extends ListStore<Group> {
     return groups;
   }
 
-  // Imports yield between batches. Do not persist a partial draft.
-  importing = $state(false);
-  canSave = $derived(
-    this.ready && !this.importing && !this.saving && this.tracker.isDirty && this.valid_rules,
-  );
+  canSave = $derived(this.ready && !this.saving && this.tracker.isDirty && this.valid_rules);
 
   duplicateRules = $state<Set<string>>(new Set());
   duplicateConflictsByGroup = $state<Map<string, GroupDuplicateConflict[]>>(new Map());
@@ -410,10 +400,6 @@ export class GroupsStore extends ListStore<Group> {
     if (confirm(t("Delete this group?"))) this.removeItems([this.data[index].id]);
   };
 
-  cloneGroupWithNewIds(group: Group): Group {
-    return cloneGroupWithNewIdsData(group);
-  }
-
   sortGroupRules(groupIndex: number, field: SortField, direction: SortDirection) {
     const group = this.data[groupIndex];
     if (!group) return false;
@@ -436,48 +422,24 @@ export class GroupsStore extends ListStore<Group> {
     return { groups: this.snapshotForSave() };
   }
 
-  async cloneGroupsWithNewIds(groups: Group[]) {
-    return cloneGroupsWithNewIdsData(
-      groups,
-      () => this.#yieldToMain(),
-      IMPORT_GROUPS_CLONE_CHUNK_SIZE,
-    );
-  }
-
-  async addGroups(groups: Group[]) {
+  addGroups(groups: Group[]) {
     if (!groups.length) return;
-    await prependGroupsData(
-      this.data,
-      this.open_state,
-      groups,
-      () => this.#yieldToMain(),
-      IMPORT_GROUPS_INSERT_CHUNK_SIZE,
-    );
+    prependGroups(this.data, this.open_state, groups);
     this.markOrderChanged();
   }
 
-  async overwriteGroups(groups: Group[]) {
+  overwriteGroups(groups: Group[]) {
     this.data.splice(0, this.data.length);
     this.open_state = {};
-    await this.addGroups(groups);
-    if (!groups.length) {
-      this.markOrderChanged();
-    }
+    this.addGroups(groups);
   }
 
-  async addRulesToGroup(groupIndex: number, rules: Rule[]) {
+  addRulesToGroup(groupIndex: number, rules: Rule[]) {
     const group = this.data[groupIndex];
     if (!group || !rules.length) return;
 
-    await prependRulesData(group, rules, () => this.#yieldToMain(), IMPORT_RULES_CHUNK_SIZE);
+    prependRules(group, rules);
     this.open_state[group.id] = true;
     this.markOrderChanged();
-  }
-
-  async #yieldToMain() {
-    if (typeof window === "undefined") return;
-    await new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 0);
-    });
   }
 }

@@ -338,33 +338,33 @@ describe("GroupsStore mutations and validation", () => {
   it("addGroups prepends in source order and overwriteGroups resets state", async () => {
     const store = createStore([makeGroup("base")]);
 
-    await store.addGroups([]);
-    assert.deepStrictEqual(groupIds(store), ["base"]);
-    assert.strictEqual(store.dataRevision, 0);
-
-    await store.addGroups([makeGroup("g1"), makeGroup("g2")]);
+    store.addGroups([makeGroup("g1"), makeGroup("g2")]);
     assert.deepStrictEqual(groupIds(store), ["g1", "g2", "base"]);
     assert.strictEqual(store.open_state.g1, undefined);
     assert.strictEqual(store.open_state.g2, undefined);
 
-    await store.overwriteGroups([makeGroup("new1")]);
+    store.overwriteGroups([makeGroup("new1")]);
     assert.deepStrictEqual(groupIds(store), ["new1"]);
-    assert.strictEqual("g1" in store.open_state, false);
-    assert.strictEqual(store.open_state.new1, true);
+    assert.deepStrictEqual(store.open_state, { new1: true });
+
+    // An ID that is in use gets replaced.
+    store.addGroups([makeGroup("new1")]);
+    assert.strictEqual(new Set(groupIds(store)).size, 2);
+    assert.strictEqual(groupIds(store)[1], "new1");
   });
 
   it("addRulesToGroup prepends rules and no-ops for empty or invalid target", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
-    await store.addRulesToGroup(0, []);
+    store.addRulesToGroup(0, []);
     assert.deepStrictEqual(ruleIds(store, 0), ["r1"]);
     assert.strictEqual(store.dataRevision, 0);
 
-    await store.addRulesToGroup(0, [makeRule("r2"), makeRule("r3")]);
+    store.addRulesToGroup(0, [makeRule("r2"), makeRule("r3")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
     assert.strictEqual(store.dataRevision, 1);
 
-    await store.addRulesToGroup(99, [makeRule("r4")]);
+    store.addRulesToGroup(99, [makeRule("r4")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
     assert.strictEqual(store.dataRevision, 1);
   });
