@@ -33,6 +33,7 @@
   import { type Rule } from "../../../types";
   import { copyRulePatternsToClipboard } from "../../../utils/copy-rule-patterns";
   import { defaultRule } from "../../../utils/defaults";
+  import { highlightParts } from "../../../utils/highlight";
   import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
 
   type Props = {
@@ -64,14 +65,9 @@
   let group = $derived(store.data[group_index]);
   let searchActive = $derived(store.searchActive);
   let searchQuery = $derived(store.normalizedSearch);
-  let isGroupSearchMatched = $derived(group ? store.searchMatchedGroupIds.has(group.id) : false);
-  let groupNameHighlightParts = $derived(
-    group && isGroupSearchMatched
-      ? store.getSearchHighlightParts(group.name ?? "", searchQuery)
-      : undefined,
-  );
+  let groupNameHighlightParts = $derived(group && highlightParts(group.name, searchQuery));
   let hasGroupNameSearchHighlight = $derived(Boolean(groupNameHighlightParts));
-  let visibleRuleIndices = $derived(store.visibilityMap.get(group_index));
+  let visibleRuleIndices = $derived(store.found?.get(group_index));
   let effectiveOpen = $derived(group ? (store.open_state[group.id] ?? false) : false);
   let invalidRule = $derived(group && store.firstInvalidRule.get(group.id));
   let duplicateConflicts = $derived(group ? store.getDuplicateConflictsForGroup(group.id) : []);
@@ -139,15 +135,6 @@
       }
     }
     return rulesToRender;
-  });
-
-  let reportedFinished = false;
-  $effect(() => {
-    if (searchActive) return;
-    if (!reportedFinished && group) {
-      reportedFinished = true;
-      store.handleItemFinished();
-    }
   });
 
   let sortField = $state<SortField | null>(null);

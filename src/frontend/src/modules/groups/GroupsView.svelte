@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, setContext, tick } from "svelte";
+  import { onMount, setContext, tick } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
@@ -36,13 +36,9 @@
     for (const item of selectedItems) Object.assign(item, update);
     store.markDataRevision();
   }
-  async function deleteSelected() {
+  function deleteSelected() {
     if (!confirm(`${t("Delete selected items?")} (${selectedItems.length})`)) return;
-    const ids = selectedItems.map((item) => item.id);
-    for (const id of ids) {
-      const index = store.data.findIndex((item) => item.id === id);
-      if (index >= 0) await store.deleteGroup(index, true);
-    }
+    store.removeItems(selectedItems.map((item) => item.id));
     selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
   }
 
@@ -191,10 +187,6 @@
   onMount(() => {
     void store.mount();
   });
-
-  onDestroy(() => {
-    store.destroy();
-  });
 </script>
 
 <div class="groups-page" inert={store.importing}>
@@ -245,9 +237,7 @@
     onchange={store.markDataRevision}
   >
     {#each store.data.slice(0, store.renderLimit) as group, group_index (group.id)}
-      {@const isVisible = !store.searchActive || store.visibilityMap.has(group_index)}
-
-      <div class="group-wrapper" class:is-hidden={!isVisible}>
+      <div class="group-wrapper" class:is-hidden={!store.isVisible(group_index)}>
         {#if group_index === store.firstVisibleIndex}
           <div
             class="group-drop-slot group-drop-slot--top"
@@ -326,7 +316,7 @@
     oncopy={() => copyRulePatternsToClipboard(selectedItems.flatMap((item) => item.rules))}
     onselectall={() =>
       (selectedIds = store.data
-        .filter((_, index) => !store.searchActive || store.visibilityMap.has(index))
+        .filter((_, index) => store.isVisible(index))
         .map((item) => item.id))}
   />
 {/if}

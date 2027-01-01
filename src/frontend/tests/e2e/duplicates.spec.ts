@@ -81,6 +81,7 @@ test.describe("Duplicate Indicators", () => {
     const focusedRule = page.locator('.rule[data-group-uuid="g-second"][data-uuid="81000001"]');
     await expect(focusedRule).toBeVisible();
     await expect(focusedRule).toHaveAttribute("data-duplicate-highlighted", "true");
+    await expect(focusedRule).not.toHaveAttribute("data-duplicate-highlighted", "true");
   });
 });
 

@@ -1,7 +1,7 @@
 import { tick } from "svelte";
 
 import { t } from "../../data/locale.svelte";
-import { ListStore, type VisibleItem } from "../list-store.svelte";
+import { ListStore } from "../list-store.svelte";
 
 import { type Subscription, type SubscriptionRule } from "../../types";
 import { overlay, toast } from "../../utils/events";
@@ -113,11 +113,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       .some((saved) => saved.id !== exceptId && normalizeSubscriptionUrl(saved.url) === url);
   }
 
-  constructor() {
-    super();
-    this.setupEffects();
-  }
-
   protected async fetchItems() {
     const response = await fetcher.get<{ subscriptions: Subscription[]; revision?: string }>(
       "/subscriptions",
@@ -186,52 +181,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       : url;
   }
 
-  performSearch() {
-    const query = this.normalizedSearch;
-
-    if (!query) {
-      this.showAllItems();
-      this.searchPending = false;
-      return;
-    }
-
-    const subscriptions = this.data;
-    const nextVisible: VisibleItem[] = [];
-
-    for (let i = 0; i < subscriptions.length; i++) {
-      const subscription = subscriptions[i];
-      const isForcedSubscription = this.forcedItemIds.has(subscription.id);
-
-      const nameMatches = (subscription.name || "").toLowerCase().includes(query);
-      const urlMatches = (subscription.url || "").toLowerCase().includes(query);
-
-      if (isForcedSubscription || nameMatches || urlMatches) {
-        nextVisible.push({ group_index: i, ruleIndices: null });
-        continue;
-      }
-
-      const matchedRuleIndices: number[] = [];
-      const forcedRules = this.forcedRuleIdsByItem.get(subscription.id);
-      const rules = subscription.rules;
-
-      for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
-        const rule = rules[ruleIndex];
-        const isForcedRule = forcedRules?.has(rule.id);
-        const patternMatches = (rule.rule || "").toLowerCase().includes(query);
-        if (isForcedRule || patternMatches) {
-          matchedRuleIndices.push(ruleIndex);
-        }
-      }
-
-      if (matchedRuleIndices.length > 0 || this.keptItemIds.has(subscription.id)) {
-        nextVisible.push({ group_index: i, ruleIndices: matchedRuleIndices });
-      }
-    }
-
-    this.visibleItems = nextVisible;
-    this.searchPending = false;
-  }
-
   normalizeSubscriptionUrl(index: number) {
     const subscription = this.data[index];
     if (!subscription) return;
@@ -272,8 +221,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         normalizedUrl,
       );
       this.tracker.acknowledgeUpdate(subscription, { url, rules, rulesRevision, lastUpdate });
-
-      this.markDataRevision();
+      this.markOrderChanged();
       toast.success(t("Synced"));
     } catch (error) {
       console.error(error);
@@ -290,16 +238,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
         ? t("Delete this subscription?")
         : `${t("Delete selected items?")} (${ids.length})`;
     if (!confirm(`${question}\n${t("Deletions take effect when you save.")}`)) return;
-
-    const remove = new Set(ids);
-    for (let i = this.data.length - 1; i >= 0; i--) {
-      const { id } = this.data[i];
-      if (!remove.has(id)) continue;
-      this.data.splice(i, 1);
-      delete this.open_state[id];
-      this.removeForcedGroup(id);
-    }
-    this.markDataRevision();
+    this.removeItems(ids);
   }
 
   async addSubscription(payload: AddSubscriptionPayload) {
@@ -327,12 +266,8 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       this.data.push(item);
       this.tracker.acknowledgeNewItem(this.data, item, "end");
       this.open_state[item.id] = true;
-      this.renderLimit = this.data.length;
-      if (this.searchActive) {
-        this.forceVisibleGroup(item.id);
-        this.performSearch();
-      }
-      this.markDataRevision();
+      this.forceVisibleGroup(item.id);
+      this.markOrderChanged();
       toast.success(t("Added"));
     } catch (error) {
       console.error(error);

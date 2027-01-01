@@ -174,6 +174,50 @@ test("a list that shrinks after a sync still shows rules", async ({ page }) => {
   await expect(page.locator(".subscription-rule-value").first()).toHaveText("rule1.example.com");
 });
 
+test("a sync during a search shows the rules that match now", async ({ page }) => {
+  const rules = (...patterns: string[]) => patterns.map((p, i) => rule(i + 1, { rule: p }));
+  const before = rules("one.example", "found.example", "two.example");
+  await openApp(page, { subscriptions: [subscription({ rules: before })] });
+  let after = rules("two.example", "three.example", "four.example", "found.example");
+  await page.route("**/subscriptions/*/sync*", (route) =>
+    route.fulfill({ json: { ...subscription(), rules: after, rulesRevision: "new" } }),
+  );
+  await openSubscriptions(page);
+  await page.locator(".action.collapse button").click();
+  await page.locator("[data-page-search]:visible").fill("found");
+  const shown = page.locator(".subscription-rule-value:visible");
+  await expect(shown).toHaveText(["found.example"]);
+  await page.locator(".subscription-name").click();
+
+  // Every text that appears, also for one frame only.
+  const texts = page.evaluate(async () => {
+    const texts = new Set<string>();
+    document.querySelector<HTMLElement>('[data-value="Sync Subscription"] button')!.click();
+    const end = performance.now() + 700;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      for (const el of document.querySelectorAll(".subscription-rule-value"))
+        texts.add(el.textContent!.trim());
+    }
+    return [...texts];
+  });
+  expect(await texts).toEqual(["found.example"]);
+  await expect(page.locator(".subscription-rule:visible")).toHaveAttribute("data-index", "3");
+
+  // Its name was edited, so it stays even when nothing in it matches any more.
+  after = rules("two.example");
+  await page.locator('[data-value="Sync Subscription"] button').click();
+  await expect(shown).toHaveCount(0);
+  await expect(page.locator(".subscription-header")).toBeInViewport();
+  await expect(page.getByText("No matches found")).toHaveCount(0);
+
+  // Saving another address loads its rules too.
+  after = rules("four.example", "found.again");
+  await page.locator(".subscription-url-input").fill("https://other.example/list");
+  await page.locator("#save-subscriptions").click();
+  await expect(shown).toHaveText(["found.again"]);
+});
+
 test("a failed load can be repeated", async ({ page }) => {
   let fail = true;
   await mockApi(page, { groups: cards("Alpha") });
@@ -185,4 +229,53 @@ test("a failed load can be repeated", async ({ page }) => {
   fail = false;
   await page.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => names(page)).toEqual(["Alpha"]);
+});
+
+test("adding a group keeps the page of the others", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1));
+  await openApp(page, { groups: [group({ name: "Long", rules })] });
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await page.getByRole("button", { name: "Next Page" }).click();
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+  await new GroupsPage(page).createGroup();
+  await expect(page.locator(".group-wrapper")).toHaveCount(2);
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+});
+
+test("an import keeps the page of the other groups", async ({ page }) => {
+  const rules = Array.from({ length: 160 }, (_, i) => rule(i + 1));
+  await openApp(page, { groups: [group({ name: "Long", rules })] });
+  await page.locator(".group [data-collapsible-trigger]").click();
+  await page.getByRole("button", { name: "Next Page" }).click();
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+  await page.locator(".group-controls input[type=file]").setInputFiles({
+    name: "groups.mtrickle",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ groups: [group({ name: "Imported" })] })),
+  });
+  await page.getByRole("dialog").getByRole("button", { name: "Import", exact: true }).click();
+  await expect.poll(() => names(page)).toEqual(["Imported", "Long"]);
+  await expect(page.locator(".page-number")).toHaveText("2 / 4");
+});
+
+test("deleting a group during a search never shows groups that do not match", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  // Enough rules that searching again takes more than one frame.
+  const rules = Array.from({ length: 20000 }, (_, i) => rule(i + 1));
+  const [first, second, third, last] = cards("Match A", "Other", "Match B", "Large");
+  await openApp(page, { groups: [first, second, third, { ...last, rules }] });
+  await new GroupsPage(page).search("match");
+  await expect(page.locator(".group-wrapper:visible")).toHaveCount(2);
+  const shown = await page.evaluate(async () => {
+    const names = new Set<string>();
+    document.querySelector<HTMLElement>('[data-value="Delete Group"] button')!.click();
+    const end = performance.now() + 700;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      for (const input of document.querySelectorAll<HTMLInputElement>("input.group-name"))
+        if (input.checkVisibility()) names.add(input.value);
+    }
+    return [...names];
+  });
+  expect(shown).toEqual(["Match B"]);
 });
