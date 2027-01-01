@@ -9,15 +9,14 @@ import (
 	"time"
 )
 
-func TestLoop(t *testing.T) {
+func TestCNAMELoopEnds(t *testing.T) {
 	r := New()
 	r.AddAlias("1", "2", 60)
 	r.AddAlias("2", "1", 60)
-	if r.GetAddresses("1") != nil {
-		t.Fatal("loop detected")
-	}
-	if r.GetAddresses("2") != nil {
-		t.Fatal("loop detected")
+	for _, name := range []string{"1", "2"} {
+		if names, addresses := r.IssueTargets(name); len(names) != 2 || addresses != nil {
+			t.Fatalf("%s leads to %v, known as %v", name, addresses, names)
+		}
 	}
 }
 
@@ -42,17 +41,15 @@ func TestA(t *testing.T) {
 		t.Fatal("no records")
 	}
 	if !bytes.Equal(records[0].Address, []byte{1, 2, 3, 4}) {
-		t.Fatal("cname mismatch")
+		t.Fatal("address mismatch")
 	}
 }
 
-func TestDeprecated(t *testing.T) {
+func TestExpiredAddress(t *testing.T) {
 	r := New()
-	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 0)
-	time.Sleep(time.Second)
-	records := r.GetAddresses("example.com")
-	if records != nil {
-		t.Fatal("deprecated records")
+	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 0) // expires immediately
+	if records := r.GetAddresses("example.com"); records != nil {
+		t.Fatal("expired address returned")
 	}
 }
 
@@ -64,12 +61,11 @@ func TestNotExistedA(t *testing.T) {
 	}
 }
 
-func TestNotExistedCNameAlias(t *testing.T) {
+func TestCNAMEWithoutTargetAddress(t *testing.T) {
 	r := New()
 	r.AddAlias("gateway.example.com", "example.com", 60)
-	records := r.GetAddresses("gateway.example.com")
-	if records != nil {
-		t.Fatal("not existed records")
+	if _, records := r.IssueTargets("gateway.example.com"); records != nil {
+		t.Fatal("address of an unknown target")
 	}
 }
 
@@ -91,23 +87,9 @@ func TestAliases(t *testing.T) {
 	r.AddAlias("4", "2", 60)
 	r.AddAlias("5", "1", 60)
 	aliases := r.GetAliases("1")
-	if aliases == nil {
-		t.Fatal("no aliases")
-	}
-	if !slices.Contains(aliases, "1") {
-		t.Fatal("no 1")
-	}
-	if !slices.Contains(aliases, "2") {
-		t.Fatal("no 2")
-	}
-	if !slices.Contains(aliases, "3") {
-		t.Fatal("no 3")
-	}
-	if !slices.Contains(aliases, "4") {
-		t.Fatal("no 4")
-	}
-	if !slices.Contains(aliases, "5") {
-		t.Fatal("no 5")
+	slices.Sort(aliases)
+	if !slices.Equal(aliases, []string{"1", "2", "3", "4", "5"}) {
+		t.Fatalf("names that lead to 1: %v", aliases)
 	}
 }
 
@@ -124,20 +106,22 @@ func TestMultipleAddresses(t *testing.T) {
 }
 
 func TestAddressDeadlineUpdate(t *testing.T) {
-	r := New()
-	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 1)
-	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60) // same IP, longer TTL
+	synctest.Test(t, func(t *testing.T) {
+		r := New()
+		r.AddAddress("example.com", []byte{1, 2, 3, 4}, 1)
+		r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60) // same IP, longer TTL
 
-	records := r.GetAddresses("example.com")
-	if len(records) != 1 {
-		t.Fatalf("expected 1 address, got %d", len(records))
-	}
+		records := r.GetAddresses("example.com")
+		if len(records) != 1 {
+			t.Fatalf("expected 1 address, got %d", len(records))
+		}
 
-	time.Sleep(time.Second * 2)
-	records = r.GetAddresses("example.com")
-	if records == nil {
-		t.Fatal("address should still be valid after TTL update")
-	}
+		time.Sleep(time.Second * 2)
+		records = r.GetAddresses("example.com")
+		if records == nil {
+			t.Fatal("address should still be valid after TTL update")
+		}
+	})
 }
 
 // A rule set rebuilds its ipsets from this cache, and the two forms go to
@@ -220,16 +204,12 @@ func TestAliasesWithExpiredAddress(t *testing.T) {
 	r := New()
 	r.AddAddress("1", []byte{1, 2, 3, 4}, 0)
 	r.AddAlias("2", "1", 60)
-
-	time.Sleep(time.Second)
 	r.cleanupRecords()
 
-	aliases := r.GetAliases("1")
-	if aliases == nil {
-		t.Fatal("no aliases")
+	if aliases := r.GetAliases("1"); !slices.Contains(aliases, "2") {
+		t.Fatalf("lost a live alias: %v", aliases)
 	}
-	records := r.GetAddresses("2")
-	if records != nil {
+	if _, records := r.IssueTargets("2"); records != nil {
 		t.Fatal("no addresses should be here")
 	}
 }
@@ -240,10 +220,7 @@ func TestExpiredAliasInChain(t *testing.T) {
 	r.AddAlias("middle", "target", 0) // expires immediately
 	r.AddAlias("start", "middle", 60)
 
-	time.Sleep(time.Second)
-
-	records := r.GetAddresses("start")
-	if records != nil {
+	if _, records := r.IssueTargets("start"); records != nil {
 		t.Fatal("should not resolve through expired alias")
 	}
 }
@@ -292,7 +269,7 @@ func TestSelfAlias(t *testing.T) {
 	r.AddAddress("example.com", []byte{1, 2, 3, 4}, 60)
 	r.AddAlias("example.com", "example.com", 60) // self-reference should be ignored
 
-	records := r.GetAddresses("example.com")
+	_, records := r.IssueTargets("example.com")
 	if records == nil {
 		t.Fatal("self-alias should not break resolution")
 	}
@@ -305,8 +282,6 @@ func TestPartialExpiredAddresses(t *testing.T) {
 	r := New()
 	r.AddAddress("example.com", []byte{1, 1, 1, 1}, 0)  // expires immediately
 	r.AddAddress("example.com", []byte{2, 2, 2, 2}, 60) // valid
-
-	time.Sleep(time.Second)
 
 	records := r.GetAddresses("example.com")
 	if len(records) != 1 {
@@ -324,8 +299,6 @@ func TestCleanup(t *testing.T) {
 	r.AddAlias("expired-alias.com", "valid.com", 0)
 	r.AddAlias("valid-alias.com", "valid.com", 60)
 	r.AddAlias("valid-expired-alias.com", "expired.com", 60)
-
-	time.Sleep(time.Second)
 	r.cleanupRecords()
 
 	domains := r.ListKnownDomains()
