@@ -85,9 +85,11 @@ func (p *DNSMITMProxy) requestUpstreamDNS(ctx context.Context, req []byte, netwo
 	}
 
 	resp, err := p.exchange(ctx, upstreamConn, req, network)
-	if err != nil && reused && network == "tcp" && connectionClosed(err) {
-		// A server may close an idle connection at any moment, which shows only
-		// on reuse. DNS queries are safe to repeat, so try once on a new one.
+	if err != nil && reused && connectionClosed(err) {
+		// A server may close an idle connection at any moment, and a UDP socket
+		// fails once the router has lost the address that it is bound to. This
+		// shows only on reuse. DNS queries are safe to repeat, so try once on a
+		// new one.
 		_ = upstreamConn.Close()
 		upstreamConn, err = pool.Dial(ctx)
 		if err != nil {

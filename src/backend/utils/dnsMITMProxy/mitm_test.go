@@ -216,6 +216,36 @@ func TestClosedUpstreamConnectionIsRetriedOnce(t *testing.T) {
 	}
 }
 
+// An idle socket fails after the router has lost the address that it is bound to.
+func TestStaleUDPSocketIsReplaced(t *testing.T) {
+	upstream, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &dns.Server{PacketConn: upstream, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		_ = w.WriteMsg(answer(r))
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	defer upstream.Close()
+	p := NewDNSMITMProxy(upstream.LocalAddr().String(), 1, 1, 2*time.Second)
+	defer p.Close()
+	stale, err := p.udpConnPool.Dial(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stale.Close()
+	p.udpConnPool.Put(stale)
+	query, err := new(dns.Msg).SetQuestion("stale.example.", dns.TypeA).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := p.processReq(ctx, nil, query, "udp"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A connection that was never reused has no excuse: the failure is real.
 func TestNewUpstreamConnectionIsNotRetried(t *testing.T) {
 	upstream, accepted := startScriptedUpstream(t, func(_ int32, conn net.Conn) { _ = conn.Close() })
