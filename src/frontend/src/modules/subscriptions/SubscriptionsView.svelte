@@ -14,7 +14,6 @@
   import { droppable } from "../../lib/dnd";
   import type { SubscriptionRule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
-  import { observeScrollList } from "../../utils/overlay-scrollbar";
 
   type AddSubscriptionEvent = {
     url: string;
@@ -97,7 +96,6 @@
 
   <div
     class="subscription-list"
-    use:observeScrollList
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
     oninput={store.markDataRevision}

@@ -15,7 +15,6 @@
   import { parseConfig, type Group, type Rule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { toast } from "../../utils/events";
-  import { observeScrollList } from "../../utils/overlay-scrollbar";
   import { cloneGroupsWithNewIds } from "./groups-data";
 
   const store = new GroupsStore();
@@ -200,7 +199,6 @@
 
   <div
     class="group-list"
-    use:observeScrollList
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
     oninput={store.markDataRevision}
