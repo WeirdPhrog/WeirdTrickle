@@ -37,4 +37,22 @@ test.describe("Feedback Components", () => {
     // Check overlay hidden after finish
     await expect(overlay).toBeHidden();
   });
+
+  test("messages show whether something failed", async ({ page }) => {
+    const message = (text: string) => page.locator(".toast", { hasText: text });
+    await page.locator('[data-value="Export Config"] button').click();
+    await expect(message("Empty config exported")).toHaveAttribute("style", /yellow/);
+    await expect(message("Empty config exported")).toHaveRole("status");
+
+    await groupsPage.createGroup();
+    await groupsPage.save();
+    await expect(message("Saved")).toHaveAttribute("style", /green/);
+    await expect(message("Saved")).toHaveRole("status");
+
+    await page.route("**/groups?save=true", (route) => route.fulfill({ status: 500, json: {} }));
+    await groupsPage.setGroupName(0, "Renamed");
+    await groupsPage.save();
+    await expect(message("Request failed")).toHaveAttribute("style", /red/);
+    await expect(message("Request failed")).toHaveRole("alert");
+  });
 });

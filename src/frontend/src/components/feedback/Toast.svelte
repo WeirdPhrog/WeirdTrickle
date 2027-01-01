@@ -3,9 +3,9 @@
   import { flip } from "svelte/animate";
   import { cubicInOut } from "svelte/easing";
 
+  import type { ToastType } from "../../utils/events";
   import { CircleCheck, CircleInfo, CircleX } from "../ui/icons";
 
-  type ToastType = "info" | "success" | "error" | "warning";
   type ToastItem = {
     id: string;
     content: string;
@@ -19,8 +19,6 @@
 
   function toastAccent(type: ToastType) {
     switch (type) {
-      case "info":
-        return "var(--accent)";
       case "success":
         return "var(--green-vibrant)";
       case "error":

@@ -1,4 +1,3 @@
-// deno-lint-ignore-file prefer-const
 export function persistedState<T>(key: string, defaults: T) {
   let value = { value: defaults };
   try {
@@ -34,6 +33,5 @@ export function persistedState<T>(key: string, defaults: T) {
     reset() {
       state.value = defaults;
     },
-    state,
   };
 }

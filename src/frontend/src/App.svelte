@@ -1,6 +1,4 @@
 <script lang="ts">
-  import "./app.css";
-
   import { onMount } from "svelte";
 
   import AuthPage from "./components/AuthPage.svelte";

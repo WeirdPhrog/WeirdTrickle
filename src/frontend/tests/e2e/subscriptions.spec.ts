@@ -484,7 +484,9 @@ test("closing a subscription preview cancels stale results before reopening", as
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect.poll(() => Boolean(oldRequest)).toBe(true);
   await expect(dialog.locator("#sub-url")).toBeDisabled();
+  const aborted = page.waitForEvent("requestfailed");
   await dialog.locator(".close").click();
+  expect((await aborted).url()).toContain("old.example");
   await add.click();
   await dialog.locator("#sub-url").fill("https://new.example/list");
   await oldRequest!.fulfill({ json: { rules: [rule(99)] } }).catch(() => {});
@@ -492,6 +494,7 @@ test("closing a subscription preview cancels stale results before reopening", as
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect(dialog.locator(".rules-count-row .total")).toHaveText("Found rules: 2");
   await expect(dialog.locator(".helper-text")).not.toHaveClass(/visible/);
+  expect(await page.locator(".toast").count()).toBe(0);
 });
 
 test("manual sync of unchanged feed must preserve a pending disable", async ({ page }) => {

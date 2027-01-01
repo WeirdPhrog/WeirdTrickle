@@ -4,8 +4,9 @@ import { t } from "../../data/locale.svelte";
 import { clamp, ListStore, type VisibleItem } from "../list-store.svelte";
 
 import { type Group, type Rule } from "../../types";
-import { defaultGroup, defaultRule, randomId } from "../../utils/defaults";
+import { defaultGroup, defaultRule } from "../../utils/defaults";
 import { fetcher } from "../../utils/fetcher";
+import { randomId } from "../../utils/ids";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
 import {
   cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,

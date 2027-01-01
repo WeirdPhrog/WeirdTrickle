@@ -24,6 +24,15 @@ test.describe("Header Settings", () => {
     await expect(localeBtn).toHaveText(flag);
   });
 
+  test("keeps the chosen language after a reload", async ({ page }) => {
+    const groups = (name: string) => page.getByRole("tab", { name, exact: true });
+    await expect(groups("Groups")).toBeVisible();
+    await page.locator(".locale button").click();
+    await expect(groups("Группы")).toBeVisible();
+    await page.reload();
+    await expect(groups("Группы")).toBeVisible();
+  });
+
   test("should open info dialog", async ({ page }) => {
     const infoBtn = page.locator(".info button");
     await expect(infoBtn).toBeVisible();

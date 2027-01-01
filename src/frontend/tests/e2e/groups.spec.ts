@@ -445,3 +445,31 @@ test("failed groups load must not allow replacing the server list with an append
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.locator("input.group-name")).toHaveValue("saved");
 });
+
+test.describe("in a language that ignores punctuation", () => {
+  test.use({ locale: "th-TH" });
+
+  test("sorting by pattern does not depend on the order before", async ({ page }) => {
+    const sorted = ["?.a.example.com", "*.a.example.com", "*.a-b.example.com", "*.ab.example.com"];
+    const rules = sorted.map((pattern, i) => rule(i + 1, { type: "wildcard", rule: pattern }));
+    await openApp(page, {
+      groups: [
+        group({ id: "00000001", rules }),
+        group({ id: "00000002", rules: [...rules].reverse() }),
+      ],
+    });
+    const groups = page.locator(".group");
+    await expect(groups).toHaveCount(2);
+    for (const card of await groups.all()) {
+      await card.locator("[data-collapsible-trigger]").click();
+      await card.locator(".group-rules-header-column.clickable", { hasText: "Pattern" }).click();
+      await expect
+        .poll(() =>
+          card
+            .locator(".pattern-input")
+            .evaluateAll((inputs: HTMLInputElement[]) => inputs.map((input) => input.value)),
+        )
+        .toEqual(sorted);
+    }
+  });
+});
