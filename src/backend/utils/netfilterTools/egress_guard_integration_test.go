@@ -86,6 +86,7 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 		for table, chain := range map[string]string{"mangle": "PREROUTING", "filter": "FORWARD", "nat": "POSTROUTING"} {
 			check(ipt.RegisterChainPatch(table, chain))
 		}
+		check(ipt.RegisterChainPatch("nat", "PREROUTING"))
 	}
 	check(nh.InitRouting())
 	defer nh.CleanIPTables()
@@ -111,6 +112,15 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 	exemption := nh.IPSetToLink("direct", Direct, direct, false)
 	check(exemption.Link(Direct))
 	defer exemption.Disable()
+	var lan []netlink.Addr
+	for _, address := range []string{"192.0.2.1/24", "2001:db8:c::1/64"} {
+		addr, err := netlink.ParseAddr(address)
+		check(err)
+		lan = append(lan, *addr)
+	}
+	remap := nh.PortRemap("DNSOR", 53, 3553, lan)
+	check(remap.Enable())
+	defer remap.Disable()
 
 	for _, f := range []struct {
 		command, flag, client, router, target, direct, other string
@@ -165,7 +175,7 @@ func TestRealRoutingEgressGuard(t *testing.T) {
 		check(f.ipt.Commit()) // The netfilter.d hook.
 		expect("restored", f.client, f.target, "VPN")
 
-		// iptables-save must print the guard as we write it, or every hook
+		// iptables-save must print our rules as we write them, or every hook
 		// would rewrite the chains.
 		recorder := recorders[f.command]
 		recorder.restored.Reset()

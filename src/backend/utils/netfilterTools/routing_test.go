@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"magitrickle/utils/iptables"
@@ -347,7 +348,7 @@ func traceRouting(t *testing.T, fake *iptables.FakeIPTables, sets map[string]boo
 			case "RETURN":
 				return
 			case "MARK":
-				value, err := strconv.ParseUint(arg("--set-mark"), 10, 32)
+				value, err := strconv.ParseUint(strings.TrimSuffix(arg("--set-xmark"), "/0xffffffff"), 0, 32)
 				must(t, err)
 				trace.mark = uint32(value)
 			case "CONNMARK":

@@ -96,7 +96,7 @@ func checkReferences(f *iptables.FakeIPTables) error {
 	return nil
 }
 
-var markPattern = regexp.MustCompile(`(--set-mark|--mark) \S+`)
+var markPattern = regexp.MustCompile(`(--set-xmark|--mark) \S+`)
 
 // rules returns the comparable content of a table. Marks depend on the history
 // of a set, and the order of jumps in FORWARD and POSTROUTING has no effect.
@@ -514,7 +514,7 @@ func TestRealRuleSetSyncRollback(t *testing.T) {
 						for _, f := range firewalls {
 							for _, g := range a.userRuleSets {
 								for _, rule := range f.GetRules("mangle", "RB_"+g.RuntimeKey()) {
-									if i := slices.Index(rule, "--set-mark"); i >= 0 && !markIsRouted(t, f.Proto(), rule[i+1]) {
+									if i := slices.Index(rule, "--set-xmark"); i >= 0 && !markIsRouted(t, f.Proto(), rule[i+1]) {
 										fatal("mark %s of group %s has no table", rule[i+1], g.IDValue())
 									}
 								}
@@ -617,7 +617,7 @@ func (f *strictFirewall) route(t *testing.T, addr string) string {
 	for _, chain := range []string{"RB_SUBS", "RB_GROUPS"} {
 		for _, rule := range f.GetRules("mangle", chain) {
 			if contains(rule) {
-				mark, _ = strconv.Atoi(f.GetRules("mangle", rule[len(rule)-1])[0][3])
+				mark, _ = markOf(f.GetRules("mangle", rule[len(rule)-1])[0][3])
 			}
 		}
 	}
@@ -668,10 +668,16 @@ func familyOf(proto iptables.Protocol) int {
 	return unix.AF_INET
 }
 
+// markOf reads the value of MARK --set-xmark.
+func markOf(value string) (int, error) {
+	mark, err := strconv.ParseUint(strings.TrimSuffix(value, "/0xffffffff"), 0, 32)
+	return int(mark), err
+}
+
 func markIsRouted(t *testing.T, proto iptables.Protocol, value string) bool {
 	t.Helper()
 	family := familyOf(proto)
-	mark, err := strconv.Atoi(value)
+	mark, err := markOf(value)
 	if err != nil {
 		t.Fatal(err)
 	}

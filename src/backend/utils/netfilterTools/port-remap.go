@@ -125,8 +125,8 @@ func (r *PortRemap) insertIPTablesRules(ipt *iptables.IPTables) error {
 		}
 
 		for _, iptablesArgs := range [][]string{
-			{"-p", "tcp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
-			{"-p", "udp", "-d", addr.IP.String(), "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
+			{"-d", addr.IPNet.String(), "-p", "tcp", "-m", "tcp", "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
+			{"-d", addr.IPNet.String(), "-p", "udp", "-m", "udp", "--dport", strconv.Itoa(int(r.from)), "-j", "DNAT", "--to-destination", fmt.Sprintf(":%d", r.to)},
 		} {
 			err = ipt.Append("nat", r.chainName, iptablesArgs...)
 			if err != nil {

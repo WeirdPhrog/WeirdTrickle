@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -77,8 +76,8 @@ func (r *IPSetToLink) stageRules(ipt *iptables.IPTables) error {
 	// The tier checks membership before entering this chain, so MARK and
 	// CONNMARK share one lookup. Fall through to preserve last-match priority.
 	for _, rule := range [][]string{
-		{"-j", "MARK", "--set-mark", strconv.Itoa(int(r.mark))},
-		{"-j", "CONNMARK", "--save-mark"}, // Required for Keenetic routing; keep saving on every match.
+		{"-j", "MARK", "--set-xmark", fmt.Sprintf("%#x/0xffffffff", r.mark)},
+		{"-j", "CONNMARK", "--save-mark", "--nfmask", "0xffffffff", "--ctmask", "0xffffffff"}, // Required for Keenetic routing; keep saving on every match.
 	} {
 		if err := ipt.Append("mangle", r.chainName, rule...); err != nil {
 			return fmt.Errorf("failed to append a mark rule: %w", err)
