@@ -107,7 +107,6 @@ const makeGroup = (id: string, rules: Rule[] = []): Group => ({
 const createStore = (groups: Group[] = []) => {
   const store = new GroupsStore();
   store.data.splice(0, store.data.length, ...structuredClone(groups));
-  store.dataRevision = 0;
   store.open_state = {};
   for (const group of store.data) {
     store.open_state[group.id] = false;
@@ -167,13 +166,6 @@ describe("GroupsStore mutations and validation", () => {
     });
   });
 
-  it("markDataRevision increments revision counter", () => {
-    const store = createStore();
-    store.markDataRevision();
-    store.markDataRevision();
-    assert.strictEqual(store.dataRevision, 2);
-  });
-
   it("addGroup prepends group, adds default rule and opens it", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
@@ -185,7 +177,6 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.data[0].rules.length, 1);
     assert.strictEqual(store.open_state[store.data[0].id], true);
     assert.deepStrictEqual(groupIds(store).slice(1), ["g1"]);
-    assert.strictEqual(store.dataRevision, 2);
   });
 
   it("deleteGroup respects confirm and removes open_state entry", async () => {
@@ -199,7 +190,6 @@ describe("GroupsStore mutations and validation", () => {
       () => {
         store.deleteGroup(0);
         assert.deepStrictEqual(groupIds(store), ["g1", "g2"]);
-        assert.strictEqual(store.dataRevision, 0);
       },
     );
 
@@ -210,7 +200,6 @@ describe("GroupsStore mutations and validation", () => {
         store.deleteGroup(0);
         assert.deepStrictEqual(groupIds(store), ["g2"]);
         assert.strictEqual("g1" in store.open_state, false);
-        assert.strictEqual(store.dataRevision, 1);
       },
     );
   });
@@ -221,7 +210,6 @@ describe("GroupsStore mutations and validation", () => {
     assert.deepStrictEqual(groupIds(store), ["g2", "g3"]);
     assert.deepStrictEqual(Object.keys(store.open_state), ["g2", "g3"]);
     // Searching, checking and comparing again for each group would take seconds.
-    assert.strictEqual(store.dataRevision, 1);
   });
 
   it("changeIndex supports before/after and clamps target indexes", () => {
@@ -235,7 +223,6 @@ describe("GroupsStore mutations and validation", () => {
 
     store.changeIndex(0, 0, "before");
     assert.deepStrictEqual(groupIds(store), ["a", "c", "b"]);
-    assert.strictEqual(store.dataRevision, 2);
   });
 
   it("dropping a group into a slot reorders the groups", () => {
@@ -244,7 +231,6 @@ describe("GroupsStore mutations and validation", () => {
     store.dropItem({ group_index: 0 }, { group_index: 2, insert: "before" });
 
     assert.deepStrictEqual(groupIds(store), ["b", "a", "c"]);
-    assert.strictEqual(store.dataRevision, 1);
   });
 
   it("omits a blank new row from the detached export, but keeps existing and named rows", async () => {
@@ -263,11 +249,9 @@ describe("GroupsStore mutations and validation", () => {
     store.checkRulesValidityState();
     assert.strictEqual(store.firstInvalidRule.size > 0, true);
     assert.strictEqual(store.toConfigPayload().groups[0].rules.length, 2);
-    assert.strictEqual(store.dataRevision, 1);
 
     await store.addRuleToGroup(99, makeRule("r3"), false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
-    assert.strictEqual(store.dataRevision, 1);
   });
 
   it("deleteRuleFromGroup removes by index and keeps out-of-range behavior", () => {
@@ -275,11 +259,9 @@ describe("GroupsStore mutations and validation", () => {
 
     store.deleteRuleFromGroup(0, 1);
     assert.deepStrictEqual(ruleIds(store, 0), ["r1", "r3"]);
-    assert.strictEqual(store.dataRevision, 1);
 
     store.deleteRuleFromGroup(0, 99);
     assert.deepStrictEqual(ruleIds(store, 0), ["r1", "r3"]);
-    assert.strictEqual(store.dataRevision, 2);
   });
 
   it("changeRuleIndex reorders rules inside and across groups", () => {
@@ -294,7 +276,6 @@ describe("GroupsStore mutations and validation", () => {
     store.changeRuleIndex(0, 0, 1, 0, "d", "after");
     assert.deepStrictEqual(ruleIds(store, 0), ["a", "c"]);
     assert.deepStrictEqual(ruleIds(store, 1), ["d", "b"]);
-    assert.strictEqual(store.dataRevision, 2);
   });
 
   it("moving a same-ID rule into another group keeps both rules with unique IDs", () => {
@@ -312,7 +293,6 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(rules[1].id, "abcdef12");
     assert.notStrictEqual(rules[0].id, rules[1].id);
     assert.match(rules[0].id, /^[0-9a-f]{8}$/);
-    assert.strictEqual(store.dataRevision, 1);
   });
 
   it("sortGroupRules and restoreGroupRulesOrder update order with return flags", () => {
@@ -366,15 +346,12 @@ describe("GroupsStore mutations and validation", () => {
 
     store.addRulesToGroup(0, []);
     assert.deepStrictEqual(ruleIds(store, 0), ["r1"]);
-    assert.strictEqual(store.dataRevision, 0);
 
     store.addRulesToGroup(0, [makeRule("r2"), makeRule("r3")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
-    assert.strictEqual(store.dataRevision, 1);
 
     store.addRulesToGroup(99, [makeRule("r4")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
-    assert.strictEqual(store.dataRevision, 1);
   });
 
   it("toConfigPayload returns detached snapshot of current groups", () => {

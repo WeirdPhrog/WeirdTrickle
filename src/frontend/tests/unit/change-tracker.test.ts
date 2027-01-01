@@ -181,7 +181,9 @@ describe("ChangeTracker", () => {
 
     it("adds an item without touching a pending deletion", () => {
       const tracker = new ChangeTracker(getComplexData());
+      const { version } = tracker;
       tracker.acknowledgeNewItem({ id: "g3", name: "Group 3", rules: [createItem()] });
+      assert.notStrictEqual(tracker.version, version);
       assert.strictEqual(tracker.isDirty, false);
       tracker.data[2].rules[0].name = "Edited";
       assert.strictEqual(tracker.isDirty, true);

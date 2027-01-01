@@ -22,7 +22,6 @@ export class ChangeTracker<T extends object> {
   /** A shallow copy of each saved object and array, by its state proxy. */
   #saved = new WeakMap<object, any>();
   #dirty = new Set<object>();
-  /** Makes the two collections above reactive. */
   #version = $state(0);
 
   #proxies = new WeakMap<object, any>();
@@ -32,6 +31,11 @@ export class ChangeTracker<T extends object> {
     const state = $state(items);
     this.#save(state, items);
     this.data = this.#wrap(state);
+  }
+
+  /** Changes with every edit. Read it to depend on the whole list. */
+  get version() {
+    return this.#version;
   }
 
   get isDirty() {

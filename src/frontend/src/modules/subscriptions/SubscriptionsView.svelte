@@ -35,7 +35,6 @@
   }
   function applyToSelected(update: { interface: string } | { enable: boolean }) {
     for (const item of selectedItems) Object.assign(item, update);
-    store.markDataRevision();
   }
   function deleteSelected() {
     store.deleteSubscriptions(selectedItems.map((item) => item.id));
@@ -98,8 +97,6 @@
     class="subscription-list"
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
-    oninput={store.markDataRevision}
-    onchange={store.markDataRevision}
   >
     {#each store.data.slice(0, store.renderLimit) as sub, sub_index (sub.id)}
       <div class="subscription-wrapper" class:is-hidden={!store.isVisible(sub_index)}>

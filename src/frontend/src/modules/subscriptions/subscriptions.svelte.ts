@@ -42,7 +42,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   ruleChanged(index: number) {
     const item = this.data[index];
     if (item) this.#invalidByRules.delete(item.rules);
-    this.markDataRevision();
   }
 
   subscriptionUrlErrors = $derived.by(() => {

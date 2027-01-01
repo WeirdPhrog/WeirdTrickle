@@ -29,7 +29,6 @@
   }
   function applyToSelected(update: { interface: string } | { enable: boolean }) {
     for (const item of selectedItems) Object.assign(item, update);
-    store.markDataRevision();
   }
   function deleteSelected() {
     if (!confirm(`${t("Delete selected items?")} (${selectedItems.length})`)) return;
@@ -201,8 +200,6 @@
     class="group-list"
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
-    oninput={store.markDataRevision}
-    onchange={store.markDataRevision}
   >
     {#each store.data.slice(0, store.renderLimit) as group, group_index (group.id)}
       <div class="group-wrapper" class:is-hidden={!store.isVisible(group_index)}>
