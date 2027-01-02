@@ -263,7 +263,7 @@ describe("GroupsStore mutations and validation", () => {
   it("dropping a group into a slot reorders the groups", () => {
     const store = createStore([makeGroup("a"), makeGroup("b"), makeGroup("c")]);
 
-    store.dropItem({ group_index: 0 }, { group_index: 2, insert: "before" });
+    store.dropItem({ index: 0 }, { index: 2, insert: "before" });
 
     assert.deepStrictEqual(groupIds(store), ["b", "a", "c"]);
   });

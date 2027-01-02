@@ -204,7 +204,7 @@
     role="listitem"
     data-uuid={group.id}
     use:draggable={{
-      data: { group_index },
+      data: { index: group_index },
       scope: "group",
       handle: ".group-grip",
       dragImage: (node) =>
@@ -454,6 +454,28 @@
       background-color: var(--bg-light);
       position: relative;
     }
+  }
+
+  /* The line that shows where a dragged rule goes. */
+  .group :global([data-droppable="rule"]) {
+    position: relative;
+  }
+
+  .group :global([data-droppable="rule"].dragover)::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0.25rem;
+    bottom: -1.5px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  .group :global([data-droppable="rule"][data-drop-edge="before"].dragover)::after {
+    top: -1.5px;
+    bottom: auto;
   }
 
   .group-left {

@@ -172,7 +172,7 @@
     role="listitem"
     data-uuid={subscription.id}
     use:draggable={{
-      data: { group_index: subscription_index },
+      data: { index: subscription_index },
       scope: "subscription",
       handle: ".subscription-grip",
       dragImage: (node) =>

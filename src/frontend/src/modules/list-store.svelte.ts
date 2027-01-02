@@ -11,8 +11,8 @@ const SEARCH_DEBOUNCE_MS = 150 as const;
 export const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
-export type DragData = { group_index: number };
-export type DropSlotData = { group_index: number; insert: "before" | "after" };
+export type DragData = { index: number };
+export type DropSlotData = { index: number; insert: "before" | "after" };
 
 export type ListItem = {
   id: string;
@@ -263,12 +263,12 @@ export abstract class ListStore<T extends ListItem> {
 
   /** The slots on both sides of an item do not move it. */
   canDropItem = (source: DragData, slot: DropSlotData) => {
-    const index = slot.group_index + (slot.insert === "after" ? 1 : 0);
-    return source.group_index !== index && source.group_index + 1 !== index;
+    const index = slot.index + (slot.insert === "after" ? 1 : 0);
+    return source.index !== index && source.index + 1 !== index;
   };
 
   dropItem = (source: DragData, slot: DropSlotData) =>
-    this.changeIndex(source.group_index, slot.group_index, slot.insert);
+    this.changeIndex(source.index, slot.index, slot.insert);
 
   changeIndex(from_index: number, to_index: number, insert: "before" | "after" = "before") {
     if (from_index === to_index && insert !== "after") return;

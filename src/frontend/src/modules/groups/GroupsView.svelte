@@ -2,16 +2,15 @@
   import { onMount, setContext } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
-  import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
+  import CardList from "../CardList.svelte";
   import GroupPanel from "./components/GroupPanel.svelte";
   import ImportConfigDialog from "./dialogs/ImportConfigDialog.svelte";
   import ImportRulesDialog from "./dialogs/ImportRulesDialog.svelte";
   import { GROUPS_STORE_CONTEXT, GroupsStore } from "./groups.svelte";
 
-  import { droppable } from "../../lib/dnd";
   import { parseConfig, type Group, type Rule } from "../../types";
   import { toast } from "../../utils/events";
   import { cloneGroupsWithNewIds } from "./groups-data";
@@ -179,47 +178,11 @@
     </Placeholder>
   {/if}
 
-  <div
-    class="group-list"
-    class:visible={store.isAllRendered}
-    style={store.isAllRendered ? "" : "display: none;"}
-  >
-    {#each store.data.slice(0, store.renderLimit) as group, group_index (group.id)}
-      <div class="group-wrapper" class:is-hidden={!store.isVisible(group_index)}>
-        {#if group_index === store.firstVisibleIndex}
-          <div
-            class="group-drop-slot group-drop-slot--top"
-            aria-hidden="true"
-            use:droppable={{
-              data: { group_index, insert: "before" },
-              scope: "group",
-              canDrop: store.canDropItem,
-              onDrop: store.dropItem,
-            }}
-          ></div>
-        {/if}
-
-        <SelectionFrame
-          selected={store.selectedIds.has(group.id)}
-          name={group.name}
-          ontoggle={() => store.toggleSelection(group.id)}
-        >
-          <GroupPanel {group_index} on:importRules={() => openImportRulesModal(group_index)} />
-        </SelectionFrame>
-
-        <div
-          class="group-drop-slot group-drop-slot--bottom"
-          aria-hidden="true"
-          use:droppable={{
-            data: { group_index, insert: "after" },
-            scope: "group",
-            canDrop: store.canDropItem,
-            onDrop: store.dropItem,
-          }}
-        ></div>
-      </div>
-    {/each}
-  </div>
+  <CardList {store} kind="group">
+    {#snippet card(index)}
+      <GroupPanel group_index={index} on:importRules={() => openImportRulesModal(index)} />
+    {/snippet}
+  </CardList>
 </div>
 
 <ImportRulesDialog
@@ -240,107 +203,3 @@
 {#if store.selectedItems.length}
   <BulkActions {store} includeDirect />
 {/if}
-
-<style>
-  .group-list {
-    min-height: 1px;
-    opacity: 0;
-  }
-
-  .group-list.visible {
-    opacity: 1;
-  }
-
-  .group-wrapper {
-    position: relative;
-    margin: 1rem 0;
-  }
-
-  .group-wrapper.is-hidden {
-    display: none;
-  }
-
-  .group-drop-slot {
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 1rem;
-    pointer-events: none;
-    opacity: 0;
-  }
-
-  /* Fill the gap, including the space around the rounded card corners. */
-  .group-drop-slot::before {
-    content: "";
-    position: absolute;
-    inset: -0.5rem 0;
-    pointer-events: none;
-    background: color-mix(in oklab, var(--accent) 35%, transparent);
-    mask:
-      radial-gradient(circle at 100% 0, transparent 0.5rem, black calc(0.5rem + 0.5px)) top left /
-        0.5rem 0.5rem,
-      radial-gradient(circle at 0 0, transparent 0.5rem, black calc(0.5rem + 0.5px)) top right /
-        0.5rem 0.5rem,
-      radial-gradient(circle at 100% 100%, transparent 0.5rem, black calc(0.5rem + 0.5px)) bottom
-        left / 0.5rem 0.5rem,
-      radial-gradient(circle at 0 100%, transparent 0.5rem, black calc(0.5rem + 0.5px)) bottom
-        right / 0.5rem 0.5rem,
-      linear-gradient(black, black) center / 100% 1rem;
-    mask-repeat: no-repeat;
-  }
-
-  .group-drop-slot--top::before {
-    mask:
-      radial-gradient(circle at 100% 100%, transparent 0.5rem, black calc(0.5rem + 0.5px)) bottom
-        left / 0.5rem 0.5rem no-repeat,
-      radial-gradient(circle at 0 100%, transparent 0.5rem, black calc(0.5rem + 0.5px)) bottom
-        right / 0.5rem 0.5rem no-repeat,
-      linear-gradient(black, black) center / 100% 1rem no-repeat;
-  }
-
-  .group-wrapper:not(:has(~ .group-wrapper:not(.is-hidden))) .group-drop-slot--bottom::before {
-    mask:
-      radial-gradient(circle at 100% 0, transparent 0.5rem, black calc(0.5rem + 0.5px)) top left /
-        0.5rem 0.5rem no-repeat,
-      radial-gradient(circle at 0 0, transparent 0.5rem, black calc(0.5rem + 0.5px)) top right /
-        0.5rem 0.5rem no-repeat,
-      linear-gradient(black, black) center / 100% 1rem no-repeat;
-  }
-
-  .group-list :global([data-droppable="rule"]) {
-    position: relative;
-  }
-
-  .group-list :global([data-droppable="rule"].dragover)::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0.25rem;
-    bottom: -1.5px;
-    height: 3px;
-    border-radius: 999px;
-    background: var(--accent);
-    z-index: 1;
-    pointer-events: none;
-  }
-
-  .group-list :global([data-droppable="rule"][data-drop-edge="before"].dragover)::after {
-    top: -1.5px;
-    bottom: auto;
-  }
-
-  .group-drop-slot--top {
-    top: -1rem;
-  }
-
-  .group-drop-slot--bottom {
-    bottom: -1rem;
-  }
-
-  :global(html[data-dnd-scope="group"]) .group-drop-slot {
-    pointer-events: auto;
-  }
-
-  :global(html[data-dnd-scope="group"]) .group-drop-slot:global(.dragover) {
-    opacity: 1;
-  }
-</style>
