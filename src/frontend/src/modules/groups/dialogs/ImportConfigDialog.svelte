@@ -106,7 +106,7 @@
         <label class="group-option">
           <Checkbox
             checked={selection.has(index)}
-            on:change={(event) => toggleGroup(index, event.detail.checked)}
+            onchange={(checked) => toggleGroup(index, checked)}
           />
           <div class="group-info">
             <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
