@@ -74,5 +74,10 @@ test.describe("Header Settings", () => {
     // Close dialog
     await page.keyboard.press("Escape");
     await expect(dialog).not.toBeVisible();
+
+    // It can be opened again.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await infoBtn.click();
+    await expect(dialog).toBeVisible();
   });
 });
