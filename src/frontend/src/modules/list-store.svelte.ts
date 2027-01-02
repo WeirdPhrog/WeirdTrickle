@@ -11,12 +11,14 @@ const SEARCH_DEBOUNCE_MS = 150 as const;
 export const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
-export type DragData = { group_index: number };
-export type DropSlotData = { group_index: number; insert: "before" | "after" };
+export type DragData = { index: number };
+export type DropSlotData = { index: number; insert: "before" | "after" };
 
-type ListItem = {
+export type ListItem = {
   id: string;
   name: string;
+  interface: string;
+  enable: boolean;
   url?: string;
   rules: { id: string; enable: boolean; type: string; rule: string; name?: string }[];
 };
@@ -24,8 +26,8 @@ type ListItem = {
 /**
  * Shared state and lifecycle of the groups and subscriptions pages: loading,
  * change tracking, debounced search with forced visibility, progressive
- * rendering, reordering and saving. Create it while a component initializes:
- * its effects belong to that component.
+ * rendering, selection, reordering, deletion and saving. Create it while a
+ * component initializes: its effects belong to that component.
  */
 export abstract class ListStore<T extends ListItem> {
   tracker = $state(new ChangeTracker<T>([]));
@@ -45,6 +47,11 @@ export abstract class ListStore<T extends ListItem> {
   found = $state.raw<Map<number, number[] | null> | null>(null);
   firstVisibleIndex = $derived(this.found ? (this.found.keys().next().value ?? -1) : 0);
   noVisibleItems = $derived(this.found?.size === 0);
+  /** The query has changed since the last search, which waits for the end of typing. */
+  #searchPending = false;
+
+  selectedIds = $state.raw(new Set<string>());
+  selectedItems = $derived(this.data.filter((item) => this.selectedIds.has(item.id)));
 
   fetchError = $state(false);
   dataLoaded = $state(false);
@@ -83,6 +90,8 @@ export abstract class ListStore<T extends ListItem> {
   }
   /** Plural noun used in load error logs. */
   protected abstract readonly itemsName: string;
+  /** Asks to confirm the deletion of a single item. */
+  protected abstract readonly deleteQuestion: string;
   protected abstract fetchItems(): Promise<T[]>;
   protected abstract persist(items: T[]): Promise<T[]>;
 
@@ -109,11 +118,12 @@ export abstract class ListStore<T extends ListItem> {
       this.forcedItemIds.clear();
       this.keptItemIds.clear();
       this.forcedRuleIdsByItem.clear();
+      this.#searchPending = Boolean(query);
       if (!query) {
         this.found = null;
         return;
       }
-      const timer = setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
+      const timer = setTimeout(() => this.#finishSearch(), SEARCH_DEBOUNCE_MS);
       return () => clearTimeout(timer);
     });
 
@@ -191,18 +201,6 @@ export abstract class ListStore<T extends ListItem> {
     this.firstInvalidRule = invalid;
   };
 
-  /** Removes all of them at once: each change of the order searches again. */
-  removeItems(ids: string[]) {
-    const remove = new Set(ids);
-    for (let i = this.data.length - 1; i >= 0; i--) {
-      const { id } = this.data[i];
-      if (!remove.has(id)) continue;
-      this.data.splice(i, 1);
-      delete this.open_state[id];
-    }
-    this.performSearch();
-  }
-
   isVisible(index: number) {
     return !this.found || this.found.has(index);
   }
@@ -241,6 +239,11 @@ export abstract class ListStore<T extends ListItem> {
       if (rules.length || this.keptItemIds.has(item.id)) found.set(index, rules);
     }
     this.found = found;
+    this.#searchPending = false;
+  }
+
+  #finishSearch() {
+    if (this.#searchPending) this.performSearch();
   }
 
   forceVisibleGroup(groupId: string) {
@@ -268,12 +271,12 @@ export abstract class ListStore<T extends ListItem> {
 
   /** The slots on both sides of an item do not move it. */
   canDropItem = (source: DragData, slot: DropSlotData) => {
-    const index = slot.group_index + (slot.insert === "after" ? 1 : 0);
-    return source.group_index !== index && source.group_index + 1 !== index;
+    const index = slot.index + (slot.insert === "after" ? 1 : 0);
+    return source.index !== index && source.index + 1 !== index;
   };
 
   dropItem = (source: DragData, slot: DropSlotData) =>
-    this.changeIndex(source.group_index, slot.group_index, slot.insert);
+    this.changeIndex(source.index, slot.index, slot.insert);
 
   changeIndex(from_index: number, to_index: number, insert: "before" | "after" = "before") {
     if (from_index === to_index && insert !== "after") return;
@@ -290,6 +293,45 @@ export abstract class ListStore<T extends ListItem> {
     target = clamp(target, 0, this.data.length);
     this.data.splice(target, 0, item);
 
+    this.performSearch();
+  }
+
+  toggleSelection(id: string) {
+    const ids = new Set(this.selectedIds);
+    if (!ids.delete(id)) ids.add(id);
+    this.selectedIds = ids;
+  }
+
+  clearSelection() {
+    this.selectedIds = new Set();
+  }
+
+  /** Selects all items, or those that the current search shows. */
+  selectVisible() {
+    this.#finishSearch();
+    const visible = this.data.filter((_, i) => this.isVisible(i));
+    this.selectedIds = new Set(visible.map((item) => item.id));
+  }
+
+  updateSelected(update: { interface: string } | { enable: boolean }) {
+    for (const item of this.selectedItems) Object.assign(item, update);
+  }
+
+  /** Removes all of them in one step: each change of the order searches again. */
+  deleteItems(ids: string[]) {
+    if (this.saving || !ids.length) return;
+    const question =
+      ids.length === 1 ? t(this.deleteQuestion) : `${t("Delete selected items?")} (${ids.length})`;
+    if (!confirm(`${question}\n${t("Deletions take effect when you save.")}`)) return;
+
+    const remove = new Set(ids);
+    for (let i = this.data.length - 1; i >= 0; i--) {
+      const { id } = this.data[i];
+      if (!remove.has(id)) continue;
+      this.data.splice(i, 1);
+      delete this.open_state[id];
+    }
+    this.selectedIds = new Set([...this.selectedIds].filter((id) => !remove.has(id)));
     this.performSearch();
   }
 }

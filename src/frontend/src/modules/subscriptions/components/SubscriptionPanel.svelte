@@ -172,7 +172,7 @@
     role="listitem"
     data-uuid={subscription.id}
     use:draggable={{
-      data: { group_index: subscription_index },
+      data: { index: subscription_index },
       scope: "subscription",
       handle: ".subscription-grip",
       dragImage: (node) =>
@@ -277,7 +277,7 @@
           <div class="action delete">
             {#if is_desktop}
               <Tooltip value={t("Delete Subscription")}>
-                <Button small onclick={() => store.deleteSubscriptions([subscription.id])}>
+                <Button small onclick={() => store.deleteItems([subscription.id])}>
                   <Delete size={20} />
                 </Button>
               </Tooltip>
@@ -293,7 +293,7 @@
                   </Button>
                 {/snippet}
                 {#snippet item2()}
-                  <Button general onclick={() => store.deleteSubscriptions([subscription.id])}>
+                  <Button general onclick={() => store.deleteItems([subscription.id])}>
                     <div class="dd-icon"><Delete size={20} /></div>
                     <div class="dd-label">{t("Delete Subscription")}</div>
                   </Button>

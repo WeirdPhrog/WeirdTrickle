@@ -4,9 +4,11 @@
 
   import { interfaceLabel, interfaceOptions, interfaces } from "../../data/interfaces.svelte";
   import { t } from "../../data/locale.svelte";
+  import type { ListItem, ListStore } from "../../modules/list-store.svelte";
   import Button from "../ui/Button.svelte";
   import Select from "../ui/Select.svelte";
 
+  import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import {
     Check,
     Copy,
@@ -18,32 +20,22 @@
     X,
   } from "../ui/icons";
 
-  let {
-    count,
-    totalCount,
-    currentInterface,
-    includeDirect = false,
-    currentEnabled,
-    onclear,
-    onapply,
-    ondelete,
-    oncopy,
-    onenable,
-    onselectall,
-  }: {
-    count: number;
-    totalCount: number;
-    currentInterface?: string;
+  type Props = {
+    store: ListStore<ListItem>;
     includeDirect?: boolean;
-    currentEnabled?: boolean;
-    onclear: () => void;
-    onapply: (value: string) => void;
-    ondelete: () => void | Promise<void>;
-    oncopy?: () => void | Promise<void>;
-    onenable: (enabled: boolean) => void;
-    onselectall: () => void;
-  } = $props();
-  let busy = $state(false);
+  };
+
+  let { store, includeDirect = false }: Props = $props();
+
+  let bar = $state<HTMLElement>();
+  const items = $derived(store.selectedItems);
+  const currentInterface = $derived(commonValue(items.map((item) => item.interface)));
+  const currentEnabled = $derived(commonValue(items.map((item) => item.enable)));
+
+  /** The value that all selected items have, or undefined if they differ. */
+  function commonValue<V>(values: V[]) {
+    return values.every((value) => value === values[0]) ? values[0] : undefined;
+  }
 
   function panelMotion(node: HTMLElement, { entering }: { entering: boolean }) {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -55,16 +47,6 @@
       opacity: 0,
     });
   }
-
-  async function run(action: () => void | Promise<void>) {
-    if (busy) return;
-    busy = true;
-    try {
-      await action();
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <svelte:window
@@ -72,43 +54,47 @@
     if (
       event.key === "Escape" &&
       !event.defaultPrevented &&
-      !busy &&
+      bar?.closest('[data-tabs-content][data-state="active"]') &&
       !document.querySelector(
         '[data-select-content], [data-dropdown-menu-content], [data-popover-content], [role="dialog"]',
       )
     )
-      onclear();
+      store.clearSelection();
   }}
 />
 
 <div
+  bind:this={bar}
   class="bulk-actions"
   role="region"
   aria-label={t("Bulk actions")}
-  aria-busy={busy}
   in:panelMotion|global={{ entering: true }}
   out:panelMotion|global={{ entering: false }}
 >
-  <fieldset class="selection-controls" disabled={busy} aria-label={t("Selection")}>
+  <fieldset class="selection-controls" aria-label={t("Selection")}>
     <div class="selection-count" role="status">
       <strong>
         <span class="count-placeholder" aria-hidden="true"
-          >{"0".repeat(String(totalCount).length)} {t("selected")}</span
+          >{"0".repeat(String(store.data.length).length)} {t("selected")}</span
         >
-        <span>{count} {t("selected")}</span>
+        <span>{items.length} {t("selected")}</span>
       </strong>
     </div>
-    <Button class="bulk-button" onclick={onselectall}><Check size={18} />{t("Select all")}</Button>
-    <Button class="bulk-button" onclick={onclear}><X size={18} />{t("Clear selection")}</Button>
+    <Button class="bulk-button" onclick={() => store.selectVisible()}
+      ><Check size={18} />{t("Select all")}</Button
+    >
+    <Button class="bulk-button" onclick={() => store.clearSelection()}
+      ><X size={18} />{t("Clear selection")}</Button
+    >
   </fieldset>
-  <fieldset class="item-actions" disabled={busy} aria-label={t("Actions for selected items")}>
+  <fieldset class="item-actions" aria-label={t("Actions for selected items")}>
     <Select
       ariaLabel={t("Interface")}
       triggerClass="bulk-button"
       selected={currentInterface ?? ""}
-      disabled={busy || !interfaces.list.length}
+      disabled={!interfaces.list.length}
       options={interfaceOptions(includeDirect)}
-      onValueChange={onapply}
+      onValueChange={(value) => store.updateSelected({ interface: value })}
     >
       {#snippet trigger()}
         <Network size={18} />{currentInterface
@@ -120,12 +106,11 @@
       ariaLabel={t("State")}
       triggerClass="bulk-button"
       selected={currentEnabled === undefined ? "" : String(currentEnabled)}
-      disabled={busy}
       options={[
         { value: "true", label: t("Enabled") },
         { value: "false", label: t("Disabled") },
       ]}
-      onValueChange={(value) => onenable(value === "true")}
+      onValueChange={(value) => store.updateSelected({ enable: value === "true" })}
     >
       {#snippet trigger()}
         {#if currentEnabled === false}<ToggleLeft size={18} />{:else}<ToggleRight size={18} />{/if}
@@ -133,15 +118,17 @@
         <SelectOpen size={16} />
       {/snippet}
     </Select>
-    {#if oncopy}
-      <Button class="bulk-button" aria-label={t("Copy to Clipboard")} onclick={() => run(oncopy!)}
-        ><Copy size={18} />{t("Copy")}</Button
-      >
-    {/if}
+    <Button
+      class="bulk-button"
+      aria-label={t("Copy to Clipboard")}
+      onclick={() => copyRulePatternsToClipboard(items.flatMap((item) => item.rules))}
+      ><Copy size={18} />{t("Copy")}</Button
+    >
     <Button
       class="bulk-button delete"
       aria-label={t("Delete selected")}
-      onclick={() => run(ondelete)}><Delete size={18} />{t("Delete")}</Button
+      onclick={() => store.deleteItems(items.map((item) => item.id))}
+      ><Delete size={18} />{t("Delete")}</Button
     >
   </fieldset>
 </div>

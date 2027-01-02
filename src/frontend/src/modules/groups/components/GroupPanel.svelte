@@ -38,17 +38,9 @@
 
   type Props = {
     group_index: number;
-    selectionActive?: boolean;
-    selected?: boolean;
-    ontoggleSelection?: () => void;
   };
 
-  let {
-    group_index,
-    selectionActive = false,
-    selected = false,
-    ontoggleSelection,
-  }: Props = $props();
+  let { group_index }: Props = $props();
 
   const store = getContext<GroupsStore>(GROUPS_STORE_CONTEXT);
   if (!store) {
@@ -63,6 +55,7 @@
   let is_desktop = $derived(client_width > 668);
 
   let group = $derived(store.data[group_index]);
+  let selected = $derived(group ? store.selectedIds.has(group.id) : false);
   let searchActive = $derived(store.searchActive);
   let searchQuery = $derived(store.normalizedSearch);
   let groupNameHighlightParts = $derived(group && highlightParts(group.name, searchQuery));
@@ -211,7 +204,7 @@
     role="listitem"
     data-uuid={group.id}
     use:draggable={{
-      data: { group_index },
+      data: { index: group_index },
       scope: "group",
       handle: ".group-grip",
       dragImage: (node) =>
@@ -237,7 +230,7 @@
         }}
       >
         <div class="group-left">
-          {#if selectionActive}
+          {#if store.selectedItems.length}
             <button
               class="group-color"
               style="background: {group.color}"
@@ -245,7 +238,7 @@
               aria-label={`${t("Toggle selection")}: ${group.name}`}
               aria-pressed={selected}
               title={t(selected ? "Deselect item" : "Select item")}
-              onclick={ontoggleSelection}
+              onclick={() => store.toggleSelection(group.id)}
             ></button>
           {:else}
             <label class="group-color" style="background: {group.color}">
@@ -305,7 +298,7 @@
 
           {#if is_desktop}
             <Tooltip value={t("Delete Group")}>
-              <Button small onclick={() => store.deleteGroup(group_index)}>
+              <Button small onclick={() => store.deleteItems([group.id])}>
                 <Delete size={20} />
               </Button>
             </Tooltip>
@@ -348,7 +341,7 @@
                 </Button>
               {/snippet}
               {#snippet item4()}
-                <Button general onclick={() => store.deleteGroup(group_index)}>
+                <Button general onclick={() => store.deleteItems([group.id])}>
                   <div class="dd-icon"><Delete size={20} /></div>
                   <div class="dd-label">{t("Delete Group")}</div>
                 </Button>
@@ -461,6 +454,28 @@
       background-color: var(--bg-light);
       position: relative;
     }
+  }
+
+  /* The line that shows where a dragged rule goes. */
+  .group :global([data-droppable="rule"]) {
+    position: relative;
+  }
+
+  .group :global([data-droppable="rule"].dragover)::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0.25rem;
+    bottom: -1.5px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  .group :global([data-droppable="rule"][data-drop-edge="before"].dragover)::after {
+    top: -1.5px;
+    bottom: auto;
   }
 
   .group-left {

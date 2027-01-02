@@ -1,6 +1,5 @@
 import { tick } from "svelte";
 
-import { t } from "../../data/locale.svelte";
 import { clamp, ListStore } from "../list-store.svelte";
 
 import { type Group, type Rule } from "../../types";
@@ -60,6 +59,7 @@ export class GroupsStore extends ListStore<Group> {
   ruleFocusRequest = $state.raw<{ groupId: string; ruleId: string } | null>(null);
 
   protected readonly itemsName = "groups";
+  protected readonly deleteQuestion = "Delete this group?";
 
   constructor() {
     super();
@@ -252,10 +252,6 @@ export class GroupsStore extends ListStore<Group> {
     el?.querySelector<HTMLInputElement>("input.group-name")?.focus();
   }
 
-  deleteGroup = (index: number) => {
-    if (confirm(t("Delete this group?"))) this.removeItems([this.data[index].id]);
-  };
-
   sortGroupRules(groupIndex: number, field: SortField, direction: SortDirection) {
     const group = this.data[groupIndex];
     if (!group) return false;
@@ -287,6 +283,7 @@ export class GroupsStore extends ListStore<Group> {
   overwriteGroups(groups: Group[]) {
     this.data.splice(0, this.data.length);
     this.open_state = {};
+    this.clearSelection();
     this.addGroups(groups);
   }
 

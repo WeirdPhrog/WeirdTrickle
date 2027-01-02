@@ -56,7 +56,7 @@ test.describe("Drag and Drop", () => {
     // Target: Bottom slot of second group (Group A)
     // Note: Slots might be hidden or 0 height until drag starts?
     // Code says opacity 0, but height 1rem. Pointer events none until drag?
-    // css: :global(html[data-dnd-scope="group"]) .group-drop-slot { pointer-events: auto; }
+    // css: :global(html[data-dnd-scope="group"]) .drop-slot { pointer-events: auto; }
     // So we need to start drag first.
 
     const sourceBox = await source.boundingBox();
@@ -68,7 +68,7 @@ test.describe("Drag and Drop", () => {
 
     // Now slots should be active.
     const targetGroup = groupsPage.page.locator(".group-wrapper").nth(1);
-    const dropSlot = targetGroup.locator(".group-drop-slot--bottom");
+    const dropSlot = targetGroup.locator(".drop-slot.after");
     const targetBox = await dropSlot.boundingBox();
 
     if (!targetBox) throw new Error("Target slot not found");
@@ -267,6 +267,11 @@ const rulesOf = (card: Locator) => values(card.locator(".rule .name input"));
 test("a rule goes to the line that is shown while it is dragged", async ({ page }) => {
   const [first, second] = await openTwoGroups(page);
   const lines = page.locator(".rule.dragover");
+  const drawn = (edge: "top" | "bottom") =>
+    lines.evaluate((row, edge) => {
+      const line = getComputedStyle(row, "::after");
+      return `${line.content} ${line.height} at ${line[edge]}`;
+    }, edge);
   await startDrag(page, first.locator(".grip").first());
 
   // A rule cannot be dropped onto itself.
@@ -279,9 +284,11 @@ test("a rule goes to the line that is shown while it is dragged", async ({ page 
   await expect(lines).toHaveCount(1);
   await expect(second.locator(".rule").first()).toHaveClass(/dragover/);
   await expect(lines).toHaveAttribute("data-drop-edge", "before");
+  expect(await drawn("top")).toBe('"" 3px at -1.5px');
 
   await pointAt(page, second.locator(".rule").first(), 0.75);
   await expect(lines).toHaveAttribute("data-drop-edge", "after");
+  expect(await drawn("bottom")).toBe('"" 3px at -1.5px');
   await page.mouse.up();
   await expect.poll(() => rulesOf(second)).toEqual(["B 1", "A 1", "B 2"]);
   expect(await rulesOf(first)).toEqual(["A 2", "A 3"]);
@@ -422,7 +429,7 @@ for (const kind of ["group", "subscription"]) {
     if (kind === "subscription") await openSubscriptions(page);
     const cards = page.locator(`.${kind}-wrapper:visible`);
     await expect(cards).toHaveCount(3);
-    const slots = page.locator(`.${kind}-drop-slot:visible`);
+    const slots = page.locator(".drop-slot:visible");
     await expect(slots).toHaveCount(4);
 
     await startDrag(page, cards.nth(1).locator(`.${kind}-grip`));
@@ -460,19 +467,21 @@ for (const kind of ["group", "subscription"]) {
       });
     });
     const order = () => values(cards.locator(`input.${kind}-name`));
-    const drag = async (from: number, to: number, side: "top" | "bottom") => {
+    const drag = async (from: number, to: number, side: "before" | "after") => {
       await startDrag(page, cards.nth(from).locator(`.${kind}-grip`));
-      await pointAt(page, cards.nth(to).locator(`.${kind}-drop-slot--${side}`));
+      await pointAt(page, cards.nth(to).locator(`.drop-slot.${side}`));
       await expect(page.locator(".dragover")).toHaveCount(1);
+      await expect(page.locator(".dragover")).toHaveCSS("opacity", "1");
       await page.mouse.up();
       await expect(page.locator("body")).toHaveAttribute("data-taken", "true");
       await expect(page.locator(".dragging")).toHaveCount(0);
+      await expect(cards.nth(to).locator(`.drop-slot.${side}`)).toHaveCSS("opacity", "0");
     };
-    await drag(2, 0, "top");
+    await drag(2, 0, "before");
     await expect.poll(order).toEqual(["c", "a", "b"]);
-    await drag(0, 1, "bottom");
+    await drag(0, 1, "after");
     await expect.poll(order).toEqual(["a", "c", "b"]);
-    await drag(2, 0, "bottom");
+    await drag(2, 0, "after");
     await expect.poll(order).toEqual(["a", "b", "c"]);
   });
 }

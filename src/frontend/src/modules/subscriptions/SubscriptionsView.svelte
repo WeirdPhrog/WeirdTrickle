@@ -2,18 +2,16 @@
   import { onMount, setContext } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
-  import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import { t } from "../../data/locale.svelte";
+  import CardList from "../CardList.svelte";
   import SubscriptionFetchSettings from "./components/SubscriptionFetchSettings.svelte";
   import SubscriptionPanel from "./components/SubscriptionPanel.svelte";
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
   import { SUBSCRIPTIONS_STORE_CONTEXT, SubscriptionsStore } from "./subscriptions.svelte";
 
-  import { droppable } from "../../lib/dnd";
   import type { SubscriptionRule } from "../../types";
-  import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
 
   type AddSubscriptionEvent = {
     url: string;
@@ -25,21 +23,6 @@
 
   const store = new SubscriptionsStore();
   setContext(SUBSCRIPTIONS_STORE_CONTEXT, store);
-
-  let selectedIds = $state<string[]>([]);
-  let selectedItems = $derived(store.data.filter((item) => selectedIds.includes(item.id)));
-  function toggleSelection(id: string) {
-    selectedIds = selectedIds.includes(id)
-      ? selectedIds.filter((value) => value !== id)
-      : [...selectedIds, id];
-  }
-  function applyToSelected(update: { interface: string } | { enable: boolean }) {
-    for (const item of selectedItems) Object.assign(item, update);
-  }
-  function deleteSelected() {
-    store.deleteSubscriptions(selectedItems.map((item) => item.id));
-    selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
-  }
 
   let addSubscriptionModal = $state(false);
 
@@ -93,49 +76,11 @@
     </Placeholder>
   {/if}
 
-  <div
-    class="subscription-list"
-    class:visible={store.isAllRendered}
-    style={store.isAllRendered ? "" : "display: none;"}
-  >
-    {#each store.data.slice(0, store.renderLimit) as sub, sub_index (sub.id)}
-      <div class="subscription-wrapper" class:is-hidden={!store.isVisible(sub_index)}>
-        <div class="subscription-wrapper-inner">
-          {#if sub_index === store.firstVisibleIndex}
-            <div
-              class="subscription-drop-slot subscription-drop-slot--top"
-              aria-hidden="true"
-              use:droppable={{
-                data: { group_index: sub_index, insert: "before" },
-                scope: "subscription",
-                canDrop: store.canDropItem,
-                onDrop: store.dropItem,
-              }}
-            ></div>
-          {/if}
-
-          <SelectionFrame
-            selected={selectedIds.includes(sub.id)}
-            name={sub.name}
-            ontoggle={() => toggleSelection(sub.id)}
-          >
-            <SubscriptionPanel subscription_index={sub_index} />
-          </SelectionFrame>
-
-          <div
-            class="subscription-drop-slot subscription-drop-slot--bottom"
-            aria-hidden="true"
-            use:droppable={{
-              data: { group_index: sub_index, insert: "after" },
-              scope: "subscription",
-              canDrop: store.canDropItem,
-              onDrop: store.dropItem,
-            }}
-          ></div>
-        </div>
-      </div>
-    {/each}
-  </div>
+  <CardList {store} kind="subscription">
+    {#snippet card(index)}
+      <SubscriptionPanel subscription_index={index} />
+    {/snippet}
+  </CardList>
 </div>
 
 <AddSubscriptionDialog
@@ -146,101 +91,6 @@
   on:add={handleAdd}
 />
 
-{#if selectedItems.length}
-  <BulkActions
-    count={selectedItems.length}
-    totalCount={store.data.length}
-    currentInterface={selectedItems.every((item) => item.interface === selectedItems[0]?.interface)
-      ? selectedItems[0]?.interface
-      : undefined}
-    onclear={() => (selectedIds = [])}
-    onapply={(value) => applyToSelected({ interface: value })}
-    currentEnabled={selectedItems.every((item) => item.enable === selectedItems[0]?.enable)
-      ? selectedItems[0]?.enable
-      : undefined}
-    onenable={(enable) => applyToSelected({ enable })}
-    ondelete={deleteSelected}
-    oncopy={() => copyRulePatternsToClipboard(selectedItems.flatMap((item) => item.rules))}
-    onselectall={() =>
-      (selectedIds = store.data
-        .filter((_, index) => store.isVisible(index))
-        .map((item) => item.id))}
-  />
+{#if store.selectedItems.length}
+  <BulkActions {store} />
 {/if}
-
-<style>
-  .subscription-list {
-    min-height: 1px;
-    opacity: 0;
-  }
-
-  .subscription-list.visible {
-    opacity: 1;
-  }
-
-  .subscription-wrapper {
-    position: relative;
-    margin: 1rem 0;
-    display: grid;
-    grid-template-rows: 1fr;
-    opacity: 1;
-    transition: none;
-  }
-
-  .subscription-wrapper-inner {
-    min-height: 0;
-    overflow: hidden;
-  }
-
-  .subscription-wrapper:not(.is-hidden) .subscription-wrapper-inner {
-    overflow: visible;
-  }
-
-  .subscription-wrapper.is-hidden {
-    grid-template-rows: 0fr;
-    opacity: 0;
-    margin-top: 0;
-    margin-bottom: 0;
-    pointer-events: none;
-  }
-
-  .subscription-wrapper:has(:global([data-select-trigger][data-state="open"])),
-  .subscription-wrapper:has(:global([data-dropdown-menu-trigger][data-state="open"])) {
-    z-index: 1;
-  }
-
-  .subscription-wrapper:first-of-type {
-    margin-top: 1rem;
-  }
-
-  .subscription-wrapper:last-of-type {
-    margin-bottom: 1rem;
-  }
-
-  .subscription-drop-slot {
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 1rem;
-    pointer-events: none;
-    background: color-mix(in oklab, var(--accent) 28%, transparent);
-    box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 54%, transparent);
-    opacity: 0;
-  }
-
-  .subscription-drop-slot--top {
-    top: -1rem;
-  }
-
-  .subscription-drop-slot--bottom {
-    bottom: -1rem;
-  }
-
-  :global(html[data-dnd-scope="subscription"]) .subscription-drop-slot {
-    pointer-events: auto;
-  }
-
-  :global(html[data-dnd-scope="subscription"]) .subscription-drop-slot:global(.dragover) {
-    opacity: 1;
-  }
-</style>
