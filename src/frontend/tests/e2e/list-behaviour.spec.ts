@@ -80,7 +80,8 @@ for (const kind of ["groups", "subscriptions"] as const) {
     const title = kind === "groups" ? "Delete Group" : "Delete Subscription";
     await page.locator(`[data-value="${title}"] button`).first().click();
     await expect.poll(() => questions.length).toBe(1);
-    expect(questions[0]).toContain(`Delete this ${kind.slice(0, -1)}?`);
+    const note = "Deletions take effect when you save.";
+    expect(questions[0]).toBe(`Delete this ${kind.slice(0, -1)}?\n${note}`);
 
     for (const index of [0, 2]) {
       await page.locator(".selection-frame").nth(index).hover();
@@ -88,7 +89,7 @@ for (const kind of ["groups", "subscriptions"] as const) {
     }
     await page.getByRole("button", { name: "Delete selected", exact: true }).click();
     await expect.poll(() => questions.length).toBe(2);
-    expect(questions[1]).toContain("Delete selected items? (2)");
+    expect(questions[1]).toBe(`Delete selected items? (2)\n${note}`);
     expect(await names(page)).toEqual(all);
     expect(await selected(page)).toEqual(["Alpha", "Gamma"]);
     const save = page.locator(kind === "groups" ? "#save-changes" : "#save-subscriptions");

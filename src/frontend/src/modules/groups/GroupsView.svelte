@@ -13,28 +13,11 @@
 
   import { droppable } from "../../lib/dnd";
   import { parseConfig, type Group, type Rule } from "../../types";
-  import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { toast } from "../../utils/events";
   import { cloneGroupsWithNewIds } from "./groups-data";
 
   const store = new GroupsStore();
   setContext(GROUPS_STORE_CONTEXT, store);
-
-  let selectedIds = $state<string[]>([]);
-  let selectedItems = $derived(store.data.filter((item) => selectedIds.includes(item.id)));
-  function toggleSelection(id: string) {
-    selectedIds = selectedIds.includes(id)
-      ? selectedIds.filter((value) => value !== id)
-      : [...selectedIds, id];
-  }
-  function applyToSelected(update: { interface: string } | { enable: boolean }) {
-    for (const item of selectedItems) Object.assign(item, update);
-  }
-  function deleteSelected() {
-    if (!confirm(`${t("Delete selected items?")} (${selectedItems.length})`)) return;
-    store.removeItems(selectedItems.map((item) => item.id));
-    selectedIds = selectedIds.filter((id) => store.data.some((item) => item.id === id));
-  }
 
   let importRulesModal = $state<{ open: boolean; groupIndex: number | null }>({
     open: false,
@@ -217,17 +200,11 @@
         {/if}
 
         <SelectionFrame
-          selected={selectedIds.includes(group.id)}
+          selected={store.selectedIds.has(group.id)}
           name={group.name}
-          ontoggle={() => toggleSelection(group.id)}
+          ontoggle={() => store.toggleSelection(group.id)}
         >
-          <GroupPanel
-            {group_index}
-            selectionActive={selectedItems.length > 0}
-            selected={selectedIds.includes(group.id)}
-            ontoggleSelection={() => toggleSelection(group.id)}
-            on:importRules={() => openImportRulesModal(group_index)}
-          />
+          <GroupPanel {group_index} on:importRules={() => openImportRulesModal(group_index)} />
         </SelectionFrame>
 
         <div
@@ -260,27 +237,8 @@
   onimport={handleImportConfig}
 />
 
-{#if selectedItems.length}
-  <BulkActions
-    count={selectedItems.length}
-    totalCount={store.data.length}
-    currentInterface={selectedItems.every((item) => item.interface === selectedItems[0]?.interface)
-      ? selectedItems[0]?.interface
-      : undefined}
-    includeDirect
-    onclear={() => (selectedIds = [])}
-    onapply={(value) => applyToSelected({ interface: value })}
-    currentEnabled={selectedItems.every((item) => item.enable === selectedItems[0]?.enable)
-      ? selectedItems[0]?.enable
-      : undefined}
-    onenable={(enable) => applyToSelected({ enable })}
-    ondelete={deleteSelected}
-    oncopy={() => copyRulePatternsToClipboard(selectedItems.flatMap((item) => item.rules))}
-    onselectall={() =>
-      (selectedIds = store.data
-        .filter((_, index) => store.isVisible(index))
-        .map((item) => item.id))}
-  />
+{#if store.selectedItems.length}
+  <BulkActions {store} includeDirect />
 {/if}
 
 <style>

@@ -179,7 +179,7 @@ describe("GroupsStore mutations and validation", () => {
     assert.deepStrictEqual(groupIds(store).slice(1), ["g1"]);
   });
 
-  it("deleteGroup respects confirm and removes open_state entry", async () => {
+  it("deleteItems respects confirm and removes open_state entry", async () => {
     const store = createStore([makeGroup("g1"), makeGroup("g2")]);
     store.open_state.g1 = true;
     store.open_state.g2 = true;
@@ -188,7 +188,7 @@ describe("GroupsStore mutations and validation", () => {
       "confirm",
       () => false,
       () => {
-        store.deleteGroup(0);
+        store.deleteItems(["g1"]);
         assert.deepStrictEqual(groupIds(store), ["g1", "g2"]);
       },
     );
@@ -197,18 +197,23 @@ describe("GroupsStore mutations and validation", () => {
       "confirm",
       () => true,
       () => {
-        store.deleteGroup(0);
+        store.deleteItems(["g1"]);
         assert.deepStrictEqual(groupIds(store), ["g2"]);
         assert.strictEqual("g1" in store.open_state, false);
       },
     );
   });
 
-  it("removeItems removes several groups in one step", () => {
+  it("deleteItems removes several groups and asks once", async () => {
     const store = createStore(["g1", "g2", "g3", "g4"].map((id) => makeGroup(id)));
-    store.removeItems(["g4", "g1", "missing"]);
+    for (const id of groupIds(store)) store.open_state[id] = true;
+    const questions: string[] = [];
+    const confirm = (question: string) => Boolean(questions.push(question));
+    await withPatchedGlobal("confirm", confirm, () => store.deleteItems(["g4", "g1"]));
     assert.deepStrictEqual(groupIds(store), ["g2", "g3"]);
     assert.deepStrictEqual(Object.keys(store.open_state), ["g2", "g3"]);
+    assert.strictEqual(questions.length, 1);
+    assert.match(questions[0], /\(2\)/);
   });
 
   it("searches once after an edit, however many groups or rules it concerns", async () => {
@@ -217,7 +222,7 @@ describe("GroupsStore mutations and validation", () => {
     const added = () => [makeGroup("g5"), makeGroup("g6")];
     type Store = ReturnType<typeof createStore>;
     const edits: [string, (store: Store) => unknown][] = [
-      ["removeItems", (store) => store.removeItems(["g4", "g1", "g2"])],
+      ["deleteItems", (store) => store.deleteItems(["g4", "g1", "g2"])],
       ["addGroups", (store) => store.addGroups(added())],
       ["overwriteGroups", (store) => store.overwriteGroups(added())],
       ["addRulesToGroup", (store) => store.addRulesToGroup(0, [makeRule("d"), makeRule("e")])],
@@ -233,7 +238,11 @@ describe("GroupsStore mutations and validation", () => {
       // Each search reads all rules. One for each group would take seconds.
       const sizes: number[] = [];
       store.performSearch = () => void sizes.push(store.data.length);
-      await edit(store);
+      await withPatchedGlobal(
+        "confirm",
+        () => true,
+        () => edit(store),
+      );
       assert.deepStrictEqual(sizes, [store.data.length], name);
     }
   });

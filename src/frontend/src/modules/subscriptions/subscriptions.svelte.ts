@@ -66,6 +66,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   }
 
   protected readonly itemsName = "subscriptions";
+  protected readonly deleteQuestion = "Delete this subscription?";
 
   override get saveLabel() {
     const error = this.subscriptionUrlErrors.values().next().value;
@@ -152,16 +153,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       );
       this.tracker.acknowledgeUpdate(subscription, { url, rules, rulesRevision, lastUpdate });
     });
-  }
-
-  deleteSubscriptions(ids: string[]) {
-    if (!this.ready || this.saving || !ids.length) return;
-    const question =
-      ids.length === 1
-        ? t("Delete this subscription?")
-        : `${t("Delete selected items?")} (${ids.length})`;
-    if (!confirm(`${question}\n${t("Deletions take effect when you save.")}`)) return;
-    this.removeItems(ids);
   }
 
   async addSubscription(payload: AddSubscriptionPayload) {
