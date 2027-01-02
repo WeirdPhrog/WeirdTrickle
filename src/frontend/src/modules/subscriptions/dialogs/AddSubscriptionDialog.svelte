@@ -1,27 +1,27 @@
 <script lang="ts">
-  import { createEventDispatcher, onDestroy } from "svelte";
+  import { onDestroy } from "svelte";
 
   import Button from "../../../components/ui/Button.svelte";
   import GenericDialog from "../../../components/ui/GenericDialog.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import { interfaceOptions, interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
-  import { handleIntervalChange, intervals } from "../components/SubscriptionPanel.svelte";
-  import { isSubscriptionUrl } from "../subscriptions.svelte";
+  import IntervalSelect from "../components/IntervalSelect.svelte";
+  import { isSubscriptionUrl, type AddSubscriptionPayload } from "../subscriptions.svelte";
 
   import { Info, Link, LoaderCircle, Network, Refresh, Type } from "../../../components/ui/icons";
   import type { SubscriptionRule } from "../../../types";
   import { fetcher } from "../../../utils/fetcher";
 
-  type DialogProps = {
+  type Props = {
     open: boolean;
-    existingUrls?: string[];
+    existingUrls: string[];
     savedUrlInUse: (url: string) => boolean;
+    onclose: () => void;
+    onadd: (subscription: AddSubscriptionPayload) => void;
   };
 
-  let { open, existingUrls = [], savedUrlInUse }: DialogProps = $props();
-
-  const dispatch = createEventDispatcher();
+  let { open, existingUrls, savedUrlInUse, onclose, onadd }: Props = $props();
 
   let step = $state(1);
   let typedUrl = $state("");
@@ -31,8 +31,7 @@
   let selectedInterval = $state(86400);
   let rules = $state<SubscriptionRule[]>([]);
   let isLoading = $state(false);
-  let error = $state<string | null>(null);
-  let fetchError = $state(false);
+  let fetchFailed = $state(false);
   let pendingRequest: AbortController | null = null;
   onDestroy(() => pendingRequest?.abort());
 
@@ -42,7 +41,6 @@
       counts[r.type] = (counts[r.type] || 0) + 1;
     });
     return Object.entries(counts)
-      .filter(([_, count]) => count > 0)
       .map(([type, count]) => `${count} ${t(type)}`)
       .join(", ");
   });
@@ -53,17 +51,15 @@
     step = 1;
     typedUrl = "";
     name = "";
-    selectedInterface = interfaces.list[0]?.id || "";
     selectedInterval = 86400;
     rules = [];
     isLoading = false;
-    error = null;
-    fetchError = false;
+    fetchFailed = false;
   }
 
   function handleClose() {
     reset();
-    dispatch("close");
+    onclose();
   }
 
   let isDuplicate = $derived(existingUrls.includes(url));
@@ -75,25 +71,15 @@
       ? t("Subscription already exists")
       : pendingRemoval
         ? t("Save changes before reusing this URL")
-        : error || t("Request failed"),
+        : t("Failed to fetch rules"),
   );
-  let isErrorVisible = $derived(isDuplicate || pendingRemoval || fetchError);
-  async function handleNext() {
-    if (!open || isLoading) return;
-    if (!isValidUrl) {
-      error = t("Invalid URL");
-      fetchError = true;
-      setTimeout(() => {
-        fetchError = false;
-      }, 3000);
-      return;
-    }
 
+  // The form calls these two only while its button is enabled, also for the Enter key.
+  async function fetchRules() {
     isLoading = true;
     const request = new AbortController();
     pendingRequest = request;
-    error = null;
-    fetchError = false;
+    fetchFailed = false;
     try {
       const res = await fetcher.get<{ rules: SubscriptionRule[] }>(
         `/subscriptions/rules?url=${encodeURIComponent(url)}`,
@@ -102,17 +88,11 @@
       if (pendingRequest !== request) return;
       rules = res.rules;
       step = 2;
-      if (!selectedInterface) {
-        selectedInterface = interfaces.list[0]?.id || "";
-      }
+      selectedInterface = interfaces.list[0]?.id ?? "";
     } catch (e) {
       if (pendingRequest !== request || request.signal.aborted) return;
       console.error(e);
-      error = t("Failed to fetch rules");
-      fetchError = true;
-      setTimeout(() => {
-        fetchError = false;
-      }, 3000);
+      fetchFailed = true;
     } finally {
       if (pendingRequest === request) {
         pendingRequest = null;
@@ -121,9 +101,8 @@
     }
   }
 
-  function handleAdd() {
-    if (!open || isLoading || !isValidUrl || step !== 2 || rules.length === 0) return;
-    dispatch("add", {
+  function add() {
+    onadd({
       url,
       name,
       rules,
@@ -132,29 +111,16 @@
     });
     handleClose();
   }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (!open || e.isComposing) return;
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (step === 1) {
-        if (isValidUrl && !isLoading) handleNext();
-      } else {
-        if (rules.length > 0) {
-          handleAdd();
-        }
-      }
-    }
-  }
 </script>
 
 <GenericDialog
   {open}
   title={step === 1 ? t("Add Subscription") : t("Confirm Subscription")}
-  on:close={handleClose}
   maxWidth={400}
+  onclose={handleClose}
+  onsubmit={step === 1 ? fetchRules : add}
 >
-  <div slot="body" class="subscription-dialog-content">
+  <div class="subscription-dialog-content">
     {#if step === 1}
       <div class="field">
         <label for="sub-url">{t("URL")}</label>
@@ -169,14 +135,10 @@
             autocorrect="off"
             spellcheck="false"
             bind:value={typedUrl}
-            disabled={isLoading}
+            readonly={isLoading}
             placeholder="https://example.com/list.txt"
             class:invalid={url !== "" && !isValidUrl}
-            onkeydown={handleKeydown}
-            oninput={() => {
-              error = null;
-              fetchError = false;
-            }}
+            oninput={() => (fetchFailed = false)}
             autofocus
           />
         </div>
@@ -200,7 +162,6 @@
               type="text"
               bind:value={name}
               placeholder={t("Subscription Name")}
-              onkeydown={handleKeydown}
               autofocus
             />
           </div>
@@ -211,17 +172,9 @@
             <label for="sub-interval">{t("Update every")}</label>
             <div class="subscription-input-wrapper">
               <span class="icon"><Refresh size={18} /></span>
-              <Select
+              <IntervalSelect
                 id="sub-interval"
-                options={intervals.map((item) => ({
-                  value: String(item.value),
-                  label: t(item.labelKey),
-                }))}
-                selected={String(selectedInterval)}
-                onValueChange={(value) =>
-                  handleIntervalChange(value, (next) => {
-                    selectedInterval = next;
-                  })}
+                bind:interval={selectedInterval}
                 class="interval-select"
               />
             </div>
@@ -244,33 +197,34 @@
     {/if}
   </div>
 
-  <div slot="actions" class="subscription-dialog-actions">
-    <div class="helper-text" class:visible={isErrorVisible}>
-      <Info size={16} /><span> {displayedError}</span>
+  {#snippet actions()}
+    <div class="subscription-dialog-actions">
+      <div class="helper-text" class:visible={isDuplicate || pendingRemoval || fetchFailed}>
+        <Info size={16} /><span> {displayedError}</span>
+      </div>
+      <div class="button-container">
+        {#if step === 1}
+          <Button
+            class={fetchFailed ? "fail" : ""}
+            type="submit"
+            disabled={!isValidUrl || isLoading}
+            style="width: 100%"
+          >
+            <div class="button-content">
+              {#if isLoading}
+                <LoaderCircle class="spin" size={18} />
+              {/if}
+              <span>{t("Next")}</span>
+            </div>
+          </Button>
+        {:else}
+          <Button type="submit" disabled={!rules.length} style="width: 100%">
+            {t("Add")}</Button
+          >
+        {/if}
+      </div>
     </div>
-    <div class="button-container">
-      {#if step === 1}
-        <Button
-          class={fetchError ? "fail" : ""}
-          type="button"
-          onclick={handleNext}
-          disabled={!isValidUrl || isLoading}
-          style="width: 100%"
-        >
-          <div class="button-content">
-            {#if isLoading}
-              <LoaderCircle class="spin" size={18} />
-            {/if}
-            <span>{t("Next")}</span>
-          </div>
-        </Button>
-      {:else}
-        <Button type="button" onclick={handleAdd} disabled={rules.length === 0} style="width: 100%">
-          {t("Add")}</Button
-        >
-      {/if}
-    </div>
-  </div>
+  {/snippet}
 </GenericDialog>
 
 <style>
@@ -397,12 +351,15 @@
     align-items: center;
     gap: 0.35rem;
     opacity: 0;
-    transition: opacity 0.3s ease-in-out;
-    pointer-events: none;
+    visibility: hidden;
+    transition:
+      opacity 0.3s ease-in-out,
+      visibility 0.3s;
   }
 
   .helper-text.visible {
     opacity: 1;
+    visibility: visible;
   }
 
   .button-container {

@@ -8,19 +8,15 @@
   import { Check, Scan } from "../../../components/ui/icons";
   import type { Group } from "../../../types";
 
-  let {
-    open = false,
-    groups = [],
-    fileName = "",
-    onclose,
-    onimport,
-  }: {
-    open?: boolean;
-    groups?: Group[];
-    fileName?: string;
-    onclose?: () => void;
-    onimport?: (data: { groups: Group[]; replace: boolean }) => void;
-  } = $props();
+  type Props = {
+    open: boolean;
+    groups: Group[];
+    fileName: string;
+    onclose: () => void;
+    onimport: (data: { groups: Group[]; replace: boolean }) => void;
+  };
+
+  let { open, groups, fileName, onclose, onimport }: Props = $props();
 
   let triedSubmit = $state(false);
   let selection = $state(new Set<number>());
@@ -58,33 +54,14 @@
       return;
     }
 
-    onimport?.({ groups: selectedGroups, replace: replaceMode });
-    close();
-  }
-
-  function close() {
-    onclose?.();
+    onimport({ groups: selectedGroups, replace: replaceMode });
+    onclose();
   }
 </script>
 
-<GenericDialog
-  {open}
-  title={t("Import Config")}
-  textareaValue=""
-  textareaPlaceholder=""
-  {triedSubmit}
-  maxWidth={420}
-  on:close={close}
-  on:submit={submit}
->
-  <div slot="body" class="import-config">
-    <p class="file-name">
-      {#if fileName}
-        {t("Select groups to import")} - <i>{fileName}</i>
-      {:else}
-        {t("Select groups to import")}
-      {/if}
-    </p>
+<GenericDialog {open} title={t("Import Config")} maxWidth={420} {onclose} onsubmit={submit}>
+  <div class="import-config">
+    <p class="file-name">{t("Select groups to import")} - <i>{fileName}</i></p>
     <div class="controls-row">
       <div class="controls">
         <Button type="button" onclick={() => selectAll(true)}>
@@ -106,7 +83,7 @@
         <label class="group-option">
           <Checkbox
             checked={selection.has(index)}
-            on:change={(event) => toggleGroup(index, event.detail.checked)}
+            onchange={(checked) => toggleGroup(index, checked)}
           />
           <div class="group-info">
             <span class="group-name">{group.name || `${t("Group")} ${index + 1}`}</span>
@@ -119,17 +96,19 @@
       <div class="validation">{t("Select at least one group")}</div>
     {/if}
   </div>
-  <div slot="actions" class="dialog-actions">
-    <div class="mode-toggle">
-      <span class:active={!replaceMode}>{t("Append")}</span>
-      <Switch bind:checked={replaceMode} />
-      <span class:active={replaceMode}>{t("Replace")}</span>
+  {#snippet actions()}
+    <div class="dialog-actions">
+      <div class="mode-toggle">
+        <span class:active={!replaceMode}>{t("Append")}</span>
+        <Switch bind:checked={replaceMode} />
+        <span class:active={replaceMode}>{t("Replace")}</span>
+      </div>
+      <div class="buttons">
+        <Button type="button" onclick={onclose}>{t("Cancel")}</Button>
+        <Button type="submit">{t("Import")}</Button>
+      </div>
     </div>
-    <div class="buttons">
-      <Button type="button" onclick={close}>{t("Cancel")}</Button>
-      <Button type="submit">{t("Import")}</Button>
-    </div>
-  </div>
+  {/snippet}
 </GenericDialog>
 
 <style>

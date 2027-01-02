@@ -1,33 +1,29 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import { createEventDispatcher } from "svelte";
+  import type { Snippet } from "svelte";
 
   import { t } from "../../data/locale.svelte";
 
   import { Add } from "./icons";
 
-  export let open = false;
-  export let title = "";
-  export let textareaValue = "";
-  export let textareaPlaceholder = "";
-  export let maxWidth = 300;
+  type Props = {
+    open: boolean;
+    title: string;
+    maxWidth: number;
+    onclose: () => void;
+    onsubmit?: () => void;
+    children: Snippet;
+    actions?: Snippet;
+  };
+
+  let { open, title, maxWidth, onclose, onsubmit, children, actions }: Props = $props();
 
   let modal: HTMLDivElement;
-
-  export let triedSubmit = false;
-
-  const dispatch = createEventDispatcher();
-
-  function handleOpenChange(v: boolean) {
-    if (!v) dispatch("close");
-  }
 </script>
 
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
+<Dialog.Root {open} onOpenChange={(value) => !value && onclose()}>
   <Dialog.Overlay />
   <Dialog.Content
-    class="dialog"
-    escapeKeydownBehavior="close"
     onOpenAutoFocus={(e) => {
       const field =
         modal?.querySelector<HTMLElement>("[autofocus]:enabled") ??
@@ -42,25 +38,24 @@
     style={`--generic-dialog-max-width: ${maxWidth}px`}
   >
     {#snippet child({ props })}
-      <div {...props} bind:this={modal} class="modal">
-        <Dialog.Title class="title">{title}</Dialog.Title>
+      <div {...props} bind:this={modal}>
+        <Dialog.Title>{title}</Dialog.Title>
         <Dialog.Close class="close" aria-label={t("Close")}>
           <Add size={22} style="transform:rotate(45deg)" />
         </Dialog.Close>
-        <form on:submit|preventDefault={() => dispatch("submit")}>
+        <form
+          novalidate
+          onsubmit={(event) => {
+            event.preventDefault();
+            onsubmit?.();
+          }}
+        >
           <div class="body">
-            <slot name="body">
-              <textarea
-                bind:value={textareaValue}
-                placeholder={textareaPlaceholder}
-                class:invalid={triedSubmit && !textareaValue.trim()}
-                on:input={(e) => dispatch("textareaInput", (e.target as HTMLTextAreaElement).value)}
-              ></textarea>
-            </slot>
+            {@render children()}
           </div>
 
           <div class="actions">
-            <slot name="actions" />
+            {@render actions?.()}
           </div>
         </form>
       </div>
@@ -69,33 +64,6 @@
 </Dialog.Root>
 
 <style>
-  textarea {
-    width: 100%;
-    min-height: 120px;
-    height: 120px;
-    max-height: 50vh;
-    margin-top: 1rem;
-    resize: vertical;
-    font: inherit;
-    padding: 0.75rem 1rem;
-    border-radius: 0.5rem;
-    border: 1.5px solid var(--bg-light-extra);
-    background: var(--bg-light);
-    color: var(--text);
-    box-sizing: border-box;
-    transition:
-      border 0.15s,
-      box-shadow 0.15s;
-  }
-  textarea:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent-light, #aaf2ff33);
-  }
-  textarea.invalid {
-    border-color: var(--red) !important;
-  }
-
   .actions {
     display: flex;
     flex-direction: column;
@@ -164,40 +132,6 @@
     padding-right: 32px;
   }
 
-  :global([data-dialog-description]) {
-    font-size: 0.9rem;
-    color: var(--text-2);
-    margin-top: 0.5rem;
-  }
-
-  :global(.footer) {
-    display: flex;
-    justify-content: end;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 1rem;
-  }
-
-  .modal-close {
-    background: none;
-    border: none;
-    padding: 0;
-    cursor: pointer;
-    border-radius: 50%;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.13);
-    transition:
-      box-shadow 0.15s,
-      opacity 0.15s;
-    width: 32px;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-2);
-    opacity: 0.55;
-    position: static;
-  }
-
   :global(button[data-dialog-close].close) {
     position: absolute;
     right: 0.5rem;
@@ -216,25 +150,5 @@
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
     background: var(--bg-light-extra);
     opacity: 1;
-  }
-
-  :global(button[data-dialog-close].submit) {
-    font-size: 1rem;
-    font-weight: 400;
-    font-family: var(--font);
-    color: var(--text);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.4rem;
-    border-radius: 0.5rem;
-    border: 1px solid var(--bg-light-extra);
-    background-color: var(--bg-light);
-    cursor: pointer;
-  }
-  :global(button[data-dialog-close].submit:hover) {
-    background-color: var(--bg-light-extra);
-    color: var(--text);
-    border: 1px solid var(--bg-light-extra);
   }
 </style>

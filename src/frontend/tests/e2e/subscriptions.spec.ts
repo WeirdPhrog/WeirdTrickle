@@ -488,7 +488,7 @@ test("closing a subscription preview cancels stale results before reopening", as
   await dialog.locator("#sub-url").fill("https://old.example/list");
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect.poll(() => Boolean(oldRequest)).toBe(true);
-  await expect(dialog.locator("#sub-url")).toBeDisabled();
+  await expect(dialog.locator("#sub-url")).not.toBeEditable();
   const aborted = page.waitForEvent("requestfailed");
   await dialog.locator(".close").click();
   expect((await aborted).url()).toContain("old.example");

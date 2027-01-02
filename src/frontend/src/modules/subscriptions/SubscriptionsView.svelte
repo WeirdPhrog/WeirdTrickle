@@ -11,24 +11,10 @@
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
   import { SUBSCRIPTIONS_STORE_CONTEXT, SubscriptionsStore } from "./subscriptions.svelte";
 
-  import type { SubscriptionRule } from "../../types";
-
-  type AddSubscriptionEvent = {
-    url: string;
-    name: string;
-    rules: SubscriptionRule[];
-    interface: string;
-    interval: number;
-  };
-
   const store = new SubscriptionsStore();
   setContext(SUBSCRIPTIONS_STORE_CONTEXT, store);
 
   let addSubscriptionModal = $state(false);
-
-  async function handleAdd(event: CustomEvent<AddSubscriptionEvent>) {
-    await store.addSubscription(event.detail);
-  }
 
   onMount(() => {
     void store.mount();
@@ -87,8 +73,8 @@
   open={addSubscriptionModal}
   existingUrls={store.data.map((subscription) => subscription.url)}
   savedUrlInUse={(url) => store.savedUrlInUse(url)}
-  on:close={() => (addSubscriptionModal = false)}
-  on:add={handleAdd}
+  onclose={() => (addSubscriptionModal = false)}
+  onadd={(subscription) => store.addSubscription(subscription)}
 />
 
 {#if store.selectedItems.length}

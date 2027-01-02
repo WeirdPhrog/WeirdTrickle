@@ -1,24 +1,3 @@
-<script module lang="ts">
-  export const intervals = [
-    { value: 3600, labelKey: "hour" },
-    { value: 21600, labelKey: "6 hours" },
-    { value: 86400, labelKey: "day" },
-    { value: 604800, labelKey: "week" },
-  ];
-
-  export function parseIntervalSeconds(value: string) {
-    const next = Number(value);
-    if (!Number.isFinite(next)) return null;
-    return next;
-  }
-
-  export function handleIntervalChange(value: string, apply: (next: number) => void) {
-    const next = parseIntervalSeconds(value);
-    if (next === null) return;
-    apply(next);
-  }
-</script>
-
 <script lang="ts">
   import { Collapsible } from "bits-ui";
   import { getContext, tick } from "svelte";
@@ -34,6 +13,7 @@
   import { interfaceOptions } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
   import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
+  import IntervalSelect from "./IntervalSelect.svelte";
   import SubscriptionRuleRow from "./SubscriptionRuleRow.svelte";
 
   import {
@@ -230,18 +210,9 @@
                 <span class="update-sep">•</span>
                 <span class="update-interval">
                   <span class="interval-label">{t("Update every")}</span>
-                  <Select
-                    options={intervals.map((item) => ({
-                      value: String(item.value),
-                      label: t(item.labelKey),
-                    }))}
-                    selected={String(subscription.interval ?? 86400)}
-                    onValueChange={(value) =>
-                      handleIntervalChange(value, (next) => {
-                        subscription.interval = next;
-                      })}
+                  <IntervalSelect
+                    bind:interval={subscription.interval}
                     class="subscription-interval"
-                    ariaLabel={t("Update every")}
                   />
                 </span>
               </span>

@@ -1,41 +1,9 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
-
-  export let checked = false;
-  export let disabled = false;
-  export let name: string | undefined = undefined;
-  export let value: string | undefined = undefined;
-  export let ariaLabel: string | undefined = undefined;
-  export let ariaLabelledby: string | undefined = undefined;
-  export let tabindex: number | undefined = undefined;
-
-  const dispatch = createEventDispatcher<{
-    change: { checked: boolean };
-  }>();
-
-  function handleInput(event: Event) {
-    const next = (event.currentTarget as HTMLInputElement).checked;
-    checked = next;
-    dispatch("change", { checked: next });
-  }
+  let { checked, onchange }: { checked: boolean; onchange: (checked: boolean) => void } = $props();
 </script>
 
-<div
-  class="checkbox"
-  data-checked={checked ? "true" : undefined}
-  data-disabled={disabled ? "true" : undefined}
->
-  <input
-    type="checkbox"
-    bind:checked
-    {disabled}
-    {name}
-    {value}
-    aria-label={ariaLabel}
-    aria-labelledby={ariaLabelledby}
-    {tabindex}
-    on:input={handleInput}
-  />
+<div class="checkbox">
+  <input type="checkbox" {checked} onchange={(event) => onchange(event.currentTarget.checked)} />
   <span class="box">
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <path d="M3.2 8.2 6.4 11.4 12.8 5" />
@@ -53,11 +21,6 @@
     justify-content: center;
     flex-shrink: 0;
     cursor: pointer;
-  }
-
-  .checkbox[data-disabled] {
-    cursor: not-allowed;
-    opacity: 0.5;
   }
 
   input {
@@ -87,7 +50,7 @@
     position: relative;
   }
 
-  .checkbox:not([data-disabled]):hover .box {
+  .checkbox:hover .box {
     border-color: var(--accent);
   }
 
@@ -128,18 +91,18 @@
       transform 0.2s cubic-bezier(0.19, 1, 0.22, 1);
   }
 
-  .checkbox[data-checked] .box {
+  input:checked + .box {
     background: var(--accent);
     border-color: var(--accent);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
   }
 
-  .checkbox[data-checked] svg {
+  input:checked + .box svg {
     opacity: 1;
     transform: scale(1);
   }
 
-  .checkbox[data-checked] .box::before {
+  input:checked + .box::before {
     opacity: 1;
     transform: scale(1.2);
   }

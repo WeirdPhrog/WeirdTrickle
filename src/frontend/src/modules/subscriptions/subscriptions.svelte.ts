@@ -19,7 +19,7 @@ export function isSubscriptionUrl(value: string) {
   }
 }
 
-type AddSubscriptionPayload = {
+export type AddSubscriptionPayload = {
   url: string;
   name: string;
   rules: SubscriptionRule[];

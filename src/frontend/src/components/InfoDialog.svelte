@@ -14,8 +14,8 @@
   let { open = $bindable() }: Props = $props();
 </script>
 
-<GenericDialog {open} title={t("About")} on:close={() => (open = false)} maxWidth={420}>
-  <div slot="body" class="about-body">
+<GenericDialog {open} title={t("About")} onclose={() => (open = false)} maxWidth={420}>
+  <div class="about-body">
     <div class="container">
       <div class="block">
         <div class="icon">

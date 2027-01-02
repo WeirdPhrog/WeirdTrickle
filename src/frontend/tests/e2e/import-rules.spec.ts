@@ -129,6 +129,24 @@ valid.com`);
     await expect(page.locator(".rule")).toContainText("Wildcard");
   });
 
+  // The press of the mouse opens the preview of the typed rules, which used to move the buttons
+  // away from the pointer, so that its release did not click them.
+  for (const name of ["Import", "Close"]) {
+    test(`"${name}" is clicked at its edge while rules are typed`, async ({ page }) => {
+      const dialog = await openImportDialog(page);
+      await dialog.locator("textarea").pressSequentially("one.example");
+      const box = (await dialog.getByRole("button", { name, exact: true }).boundingBox())!;
+      const edge = name === "Import" ? 3 : box.height - 3;
+      await page.mouse.move(box.x + box.width / 2, box.y + edge);
+      await page.mouse.down();
+      await expect(dialog.locator(".count-badge")).toBeVisible();
+      await page.waitForTimeout(200);
+      await page.mouse.up();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator(".rule")).toHaveCount(name === "Import" ? 1 : 0);
+    });
+  }
+
   test("pasting rules opens a preview and edits update the submitted values", async ({ page }) => {
     const dialog = await openImportDialog(page);
     const input = dialog.locator("textarea");
