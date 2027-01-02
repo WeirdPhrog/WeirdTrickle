@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { slide } from "svelte/transition";
 
   import Button from "../../../components/ui/Button.svelte";
   import GenericDialog from "../../../components/ui/GenericDialog.svelte";
@@ -30,8 +29,6 @@
   let isEditing = $state(true);
   let textAreaRef = $state<HTMLTextAreaElement | null>(null);
   let editorHeight = $state(200);
-  let editorMinHeight = $state(200);
-  let editorMaxHeight = $state(500);
 
   const MIN_EDITOR_HEIGHT = 200;
   const ABSOLUTE_MIN_EDITOR_HEIGHT = 120;
@@ -74,8 +71,6 @@
     requestAnimationFrame(() => {
       if (!textAreaRef) return;
       const { minHeight, maxHeight } = getEditorHeightBounds();
-      editorMinHeight = minHeight;
-      editorMaxHeight = maxHeight;
       const tokens = import_rules_text.split(/[\n,]+/).filter((t) => t.trim().length > 0);
       const lineCount = Math.max(1, tokens.length);
       const { lineHeight, paddingY } = getTextMetrics();
@@ -192,11 +187,8 @@
   onclose={close}
   onsubmit={submit}
 >
-  <div class="dialog-body import-rules-body">
-    <div
-      class="editor-container"
-      style={`--editor-height: ${editorHeight}px; --editor-min-height: ${editorMinHeight}px; --editor-max-height: ${editorMaxHeight}px`}
-    >
+  <div class="import-rules-body">
+    <div class="editor-container" style={`--editor-height: ${editorHeight}px`}>
       {#if isEditing}
         <textarea
           bind:this={textAreaRef}
@@ -243,21 +235,20 @@
             </div>
           {/if}
         </div>
+        {#if parsed.lines.length > 0}
+          <div class="counts">
+            {#each Object.entries(parsed.stats) as [type, count]}
+              <span
+                class="badge count-badge"
+                style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
+              >
+                {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
+              </span>
+            {/each}
+          </div>
+        {/if}
       {/if}
     </div>
-
-    {#if !isEditing && parsed.lines.length > 0}
-      <div class="counts" transition:slide={{ duration: 160 }}>
-        {#each Object.entries(parsed.stats) as [type, count]}
-          <span
-            class="badge count-badge"
-            style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
-          >
-            {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
-          </span>
-        {/each}
-      </div>
-    {/if}
   </div>
 
   {#snippet actions()}
@@ -269,21 +260,14 @@
 </GenericDialog>
 
 <style>
-  .dialog-body {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
   .editor-container {
     position: relative;
     width: 100%;
-    min-height: var(--editor-min-height, 200px);
-    height: var(--editor-height, 200px);
-    max-height: var(--editor-max-height, 500px);
+    /* With room for the counts, so that the preview moves no button under the pointer. */
+    height: calc(var(--editor-height) + 1.65rem);
     display: flex;
     flex-direction: column;
+    gap: 0.5rem;
     transition: height 0.2s ease-in-out;
   }
 
@@ -436,10 +420,6 @@
       left: 50% !important;
       top: 50% !important;
       transform: translate(-50%, -50%) !important;
-    }
-
-    .editor-container {
-      --editor-max-height: calc(100vh - 10rem);
     }
 
     textarea,
