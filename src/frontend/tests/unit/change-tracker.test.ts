@@ -282,6 +282,13 @@ describe("ChangeTracker", () => {
       assert.strictEqual(tracker.isDirty, false);
     });
 
+    it("takes more items than a function takes arguments", () => {
+      const tracker = new ChangeTracker<{ id: string }[]>([]);
+      tracker.reset(Array.from({ length: 200_000 }, (_, i) => ({ id: String(i) })));
+      assert.strictEqual(tracker.data.length, 200_000);
+      assert.strictEqual(tracker.isDirty, false);
+    });
+
     it("should expose a fresh root proxy after reset so added items are tracked against the new baseline", () => {
       const tracker = new ChangeTracker([createItem({ id: "1" })]);
       const firstProxy = tracker.data;

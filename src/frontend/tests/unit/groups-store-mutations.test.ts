@@ -352,6 +352,18 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(groupIds(store)[1], "new1");
   });
 
+  it("imports more groups than a function takes arguments", () => {
+    const store = createStore([makeGroup("base")]);
+    const many = (name: string) => Array.from({ length: 200_000 }, (_, i) => makeGroup(name + i));
+    store.addGroups(many("added"));
+    assert.strictEqual(store.data.length, 200_001);
+    assert.strictEqual(store.data[199_999].id, "added199999");
+    assert.strictEqual(store.data[200_000].id, "base");
+    store.overwriteGroups(many("replaced"));
+    assert.strictEqual(store.data.length, 200_000);
+    assert.strictEqual(store.data[0].id, "replaced0");
+  });
+
   it("addRulesToGroup prepends rules and no-ops for empty or invalid target", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
