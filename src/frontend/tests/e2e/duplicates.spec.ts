@@ -198,3 +198,18 @@ test("the duplicate menu lists every copy and leads to it", async ({ page }) => 
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await expect(long2.locator(".page-number")).toHaveText("2 / 3");
 });
+
+test("duplicate marks follow every edit", async ({ page }) => {
+  await openApp(page, { groups: [group({ rules: [rule(1), rule(2), rule(3)] })] });
+  const groups = new GroupsPage(page);
+  await page.locator("[data-collapsible-trigger]").first().click();
+  const marks = page.locator(".rule .duplicate-indicator");
+  await groups.setRulePattern(0, 1, "rule1.example.com");
+  await expect(marks).toHaveCount(2);
+  await groups.setRuleType(0, 1, "Namespace");
+  await expect(marks).toHaveCount(0);
+  await groups.setRuleType(0, 1, "Domain");
+  await expect(marks).toHaveCount(2);
+  await groups.deleteRule(0, 0);
+  await expect(marks).toHaveCount(0);
+});

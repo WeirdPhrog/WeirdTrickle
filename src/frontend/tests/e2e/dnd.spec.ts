@@ -180,6 +180,37 @@ test("moving a same-ID rule between groups keeps the list editable and saveable"
   await expect(page.locator("#save-changes")).not.toHaveClass(/inactive/);
 });
 
+test("a rule that got a new ID in another group is unsaved after it returns", async ({ page }) => {
+  const puts = await openApp(page, {
+    groups: [
+      group({ rules: [rule(1, { name: "Moving" })] }),
+      group({ id: "abcdef13", rules: [rule(1, { name: "Existing" })] }),
+    ],
+  });
+  const groups = page.locator(".group");
+  await groups.first().locator("[data-collapsible-trigger]").click();
+  await groups.first().locator(".rule .grip").dragTo(groups.last().locator(".group-header"));
+  await expect(groups.first().locator(".rule")).toHaveCount(0);
+  await groups.last().locator("[data-collapsible-trigger]").click();
+  await groups
+    .last()
+    .locator(".rule .grip")
+    .first()
+    .dragTo(groups.first().locator(".group-header"));
+  const name = groups.first().locator(".rule .name input");
+  await expect(name).toHaveValue("Moving");
+
+  const save = page.locator("#save-changes");
+  await expect(save).not.toHaveClass(/inactive/);
+  await name.fill("Renamed");
+  await name.fill("Moving");
+  await expect(save).not.toHaveClass(/inactive/);
+  await save.click();
+  await expect.poll(() => puts.length).toBe(1);
+  expect(puts[0].groups[0].rules[0].id).not.toBe(rule(1).id);
+  await expect(save).toHaveClass(/inactive/);
+});
+
 /** Moves the pointer onto an element. A height of 0.25 means its upper half. */
 async function pointAt(page: Page, element: Locator, height = 0.5) {
   const box = (await element.boundingBox())!;

@@ -41,10 +41,6 @@
     throw new Error("GroupsStore context is missing");
   }
 
-  function patternValidation() {
-    store.markDataRevision();
-  }
-
   let dropEdge = $state<"before" | "after">("before");
 
   const dragData = $derived({ rule_id, group_id, rule_index, group_index });
@@ -162,7 +158,7 @@
     </div>
     <div class="type">
       <div class="label">{t("Type")}</div>
-      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={patternValidation} />
+      <Select options={RULE_TYPES} bind:selected={rule.type} />
     </div>
     <div class="pattern">
       <div class="label">{t("Pattern")}</div>
@@ -174,8 +170,6 @@
           class:invalid={!store.isPlaceholder(rule) && !isValidRule(rule)}
           class:search-text-hidden={hasPatternSearchHighlight}
           bind:value={rule.rule}
-          oninput={patternValidation}
-          onfocusout={patternValidation}
         />
         {#if hasPatternSearchHighlight && patternHighlightParts}
           <div class="search-highlight-overlay" aria-hidden="true">
@@ -201,7 +195,7 @@
         {/if}
       </div>
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
-        <Switch bind:checked={rule.enable} onCheckedChange={store.markDataRevision} />
+        <Switch bind:checked={rule.enable} />
       </Tooltip>
       <Tooltip value={t("Delete Rule")}>
         <Button

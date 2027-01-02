@@ -430,11 +430,13 @@ test.describe("Subscriptions", () => {
       makeSubscription("a1b2c3d4", "https://old.example/list.txt"),
     ]);
 
+    const time = await page.locator(".update-text").textContent();
     await page.locator(".subscription-url-input").first().fill(" https://new.example/list.txt ");
     await page.locator(".action.sync button").first().click();
 
     await expect(page.getByText("Synced", { exact: true })).toBeVisible();
     expect(state.syncBody?.url).toBe("https://new.example/list.txt");
+    await expect(page.locator(".update-text")).not.toHaveText(time!);
     await expect(page.locator(".subscription-url-input").first()).toHaveValue(
       "https://new.example/list.txt",
     );

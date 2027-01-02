@@ -28,9 +28,8 @@ type ListItem = {
  * its effects belong to that component.
  */
 export abstract class ListStore<T extends ListItem> {
-  tracker = $state(new ChangeTracker<T[]>([]));
+  tracker = $state(new ChangeTracker<T>([]));
   data = $derived.by(() => this.tracker.data);
-  dataRevision = $state(0);
   firstInvalidRule = $state.raw(new Map<string, string>());
 
   open_state = $state<Record<string, boolean>>({});
@@ -100,8 +99,7 @@ export abstract class ListStore<T extends ListItem> {
     });
 
     $effect(() => {
-      this.tracker;
-      this.dataRevision;
+      void this.tracker.rulesVersion;
       const timer = setTimeout(() => this.checkRulesValidityState(), 10);
       return () => clearTimeout(timer);
     });
@@ -151,7 +149,7 @@ export abstract class ListStore<T extends ListItem> {
     if (!this.canSave) return;
     await this.runBlocking("saving changes...", "Saved", async () => {
       const saved = await this.persist(this.snapshotForSave());
-      this.tracker.reset(saved);
+      this.tracker = new ChangeTracker(saved);
     });
   }
 
@@ -164,7 +162,7 @@ export abstract class ListStore<T extends ListItem> {
     overlay.show(t(progress));
     try {
       await action();
-      this.markOrderChanged();
+      this.performSearch();
       toast.success(t(done));
       return true;
     } catch (error) {
@@ -193,16 +191,6 @@ export abstract class ListStore<T extends ListItem> {
     this.firstInvalidRule = invalid;
   };
 
-  markDataRevision = () => {
-    this.dataRevision += 1;
-  };
-
-  /** Adding, removing or moving something makes the found indices wrong at once. */
-  protected markOrderChanged() {
-    this.markDataRevision();
-    this.performSearch();
-  }
-
   /** Removes all of them at once: each change of the order searches again. */
   removeItems(ids: string[]) {
     const remove = new Set(ids);
@@ -212,7 +200,7 @@ export abstract class ListStore<T extends ListItem> {
       this.data.splice(i, 1);
       delete this.open_state[id];
     }
-    this.markOrderChanged();
+    this.performSearch();
   }
 
   isVisible(index: number) {
@@ -220,11 +208,11 @@ export abstract class ListStore<T extends ListItem> {
   }
 
   /**
-   * Lower-case texts of all rules, kept until the next edit: reading 100 000
+   * Lower-case texts of all rules, kept until one is edited: reading 100 000
    * rules through the state proxies for each typed letter would freeze a phone.
    */
   #ruleTexts = $derived.by(() => {
-    void this.dataRevision;
+    void this.tracker.rulesVersion;
     const items = this.data;
     return untrack(() =>
       items.map((item) =>
@@ -233,6 +221,7 @@ export abstract class ListStore<T extends ListItem> {
     );
   });
 
+  /** Call it at once after adding, removing or moving something: the indices change. */
   performSearch() {
     const query = this.normalizedSearch;
     if (!query) return;
@@ -301,6 +290,6 @@ export abstract class ListStore<T extends ListItem> {
     target = clamp(target, 0, this.data.length);
     this.data.splice(target, 0, item);
 
-    this.markOrderChanged();
+    this.performSearch();
   }
 }

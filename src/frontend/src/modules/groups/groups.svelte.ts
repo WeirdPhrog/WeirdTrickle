@@ -65,8 +65,7 @@ export class GroupsStore extends ListStore<Group> {
     super();
 
     $effect(() => {
-      this.tracker;
-      this.dataRevision;
+      void this.tracker.rulesVersion;
       const timer = setTimeout(this.refreshDuplicates, 120);
       return () => clearTimeout(timer);
     });
@@ -157,7 +156,7 @@ export class GroupsStore extends ListStore<Group> {
     group.rules.unshift(rule);
     if (!rule.rule && !rule.name) this.#placeholders.add(group.rules[0]);
     this.forceVisibleRule(group.id, rule.id);
-    this.markOrderChanged();
+    this.performSearch();
     if (!focus) return;
     await tick();
     const el = document.querySelector(
@@ -175,7 +174,7 @@ export class GroupsStore extends ListStore<Group> {
     // Another group may have a rule with the same ID, which can move here later.
     const [removed] = group.rules.splice(rule_index, 1);
     if (removed) this.forcedRuleIdsByItem.get(group.id)?.delete(removed.id);
-    this.markOrderChanged();
+    this.performSearch();
   };
 
   changeRuleIndex(
@@ -237,7 +236,7 @@ export class GroupsStore extends ListStore<Group> {
     insertIndex = clamp(insertIndex, 0, targetRules.length);
     targetRules.splice(insertIndex, 0, movedRule);
 
-    this.markOrderChanged();
+    this.performSearch();
     void animateMove();
   }
 
@@ -246,7 +245,6 @@ export class GroupsStore extends ListStore<Group> {
     while (this.data.some((item) => item.id === group.id)) group.id = randomId();
     this.data.unshift(group);
     this.open_state[group.id] = true;
-    this.markDataRevision();
     this.forceVisibleGroup(group.id);
     await this.addRuleToGroup(0, defaultRule(), false);
     await tick();
@@ -262,7 +260,7 @@ export class GroupsStore extends ListStore<Group> {
     const group = this.data[groupIndex];
     if (!group) return false;
     sortGroupRulesData(group, field, direction);
-    this.markOrderChanged();
+    this.performSearch();
     return true;
   }
 
@@ -272,7 +270,7 @@ export class GroupsStore extends ListStore<Group> {
 
     const restored = restoreGroupRulesOrderData(group, ruleIds);
     if (!restored) return false;
-    this.markOrderChanged();
+    this.performSearch();
     return true;
   }
 
@@ -283,7 +281,7 @@ export class GroupsStore extends ListStore<Group> {
   addGroups(groups: Group[]) {
     if (!groups.length) return;
     prependGroups(this.data, this.open_state, groups);
-    this.markOrderChanged();
+    this.performSearch();
   }
 
   overwriteGroups(groups: Group[]) {
@@ -298,6 +296,6 @@ export class GroupsStore extends ListStore<Group> {
 
     prependRules(group, rules);
     this.open_state[group.id] = true;
-    this.markOrderChanged();
+    this.performSearch();
   }
 }

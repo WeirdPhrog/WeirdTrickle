@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { group, openApp, openSubscriptions, subscription } from "./mock-api";
+import { group, openApp, openSubscriptions, rule, subscription } from "./mock-api";
 
 const sub = subscription({ id: "bb000001", name: "original", rulesRevision: "" });
 
@@ -202,4 +202,53 @@ test("switching tabs preserves a modified group", async ({ page }) => {
   await page.getByRole("tab", { name: "Groups" }).click();
   await expect(page.locator("input.group-name")).toBeVisible();
   expect(await page.locator("input.group-name").inputValue()).toBe("changed");
+});
+
+test("an edit of a group itself does not check all rules again", async ({ page }) => {
+  const rules = Array.from({ length: 2000 }, (_, i) => rule(i));
+  await openApp(page, {
+    interfaces: [{ id: "eth0" }, { id: "eth1" }],
+    groups: [group({ name: "Long", rules }), group({ id: "abcdef13", rules: [rule(1)] })],
+  });
+  // Every rule that is read through the state proxies passes here.
+  await page.evaluate(() => {
+    const { get } = WeakMap.prototype;
+    (window as any).reads = 0;
+    WeakMap.prototype.get = function (key) {
+      (window as any).reads++;
+      return get.call(this, key);
+    };
+  });
+  const reads = async (edit: () => Promise<unknown>) => {
+    await page.evaluate(() => ((window as any).reads = 0));
+    await edit();
+    await page.waitForTimeout(300);
+    return page.evaluate(() => (window as any).reads as number);
+  };
+  const long = page.locator(".group").first();
+  const save = page.locator("#save-changes");
+  await reads(async () => {}); // The first check after loading.
+  for (const edit of [
+    () => long.locator(".group-name").fill("Renamed"),
+    () => long.locator("input[type=color]").fill("#ff0000", { force: true }),
+    () => long.locator(".enable-group").click(),
+    async () => {
+      await long.locator("[data-select-trigger]").click();
+      await page.getByRole("option", { name: "eth1" }).click();
+    },
+  ]) {
+    expect(await reads(edit)).toBeLessThan(rules.length);
+    await expect(save).not.toHaveClass(/inactive/);
+  }
+  // Nor does the next search read their texts again.
+  const search = page.locator("[data-page-search]:visible");
+  await reads(() => search.fill("rule1"));
+  await long.locator(".group-name").fill("Renamed again");
+  expect(await reads(() => search.fill("rule2"))).toBeLessThan(rules.length);
+  await search.fill("");
+
+  const short = page.locator(".group").last();
+  await short.locator("[data-collapsible-trigger]").click();
+  const pattern = short.locator(".pattern-input");
+  expect(await reads(() => pattern.fill("new.example"))).toBeGreaterThan(rules.length);
 });

@@ -42,7 +42,6 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   ruleChanged(index: number) {
     const item = this.data[index];
     if (item) this.#invalidByRules.delete(item.rules);
-    this.markDataRevision();
   }
 
   subscriptionUrlErrors = $derived.by(() => {
@@ -75,9 +74,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
 
   // Add and sync persist immediately, even when a deletion is pending.
   savedUrlInUse(url: string, exceptId?: string) {
-    return this.tracker
-      .originalItems(this.data)
-      .some((saved) => saved.id !== exceptId && saved.url === url);
+    return this.tracker.savedItems.some((saved) => saved.id !== exceptId && saved.url === url);
   }
 
   protected async fetchItems() {
@@ -90,9 +87,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
   }
 
   protected async persist(subscriptions: Subscription[]) {
-    const savedUrls = new Map(
-      this.tracker.originalItems(this.data).map((saved) => [saved.id, saved.url]),
-    );
+    const savedUrls = new Map(this.tracker.savedItems.map((saved) => [saved.id, saved.url]));
     const replaced = new Set(
       subscriptions
         .filter(({ id, url }) => savedUrls.has(id) && savedUrls.get(id) !== url)
@@ -189,8 +184,7 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       );
       this.revision = saved.revision;
       const item = saved.subscription ?? nextSubscription;
-      this.data.push(item);
-      this.tracker.acknowledgeNewItem(this.data, item, "end");
+      this.tracker.acknowledgeNewItem(item);
       this.open_state[item.id] = true;
       this.forceVisibleGroup(item.id);
     });
