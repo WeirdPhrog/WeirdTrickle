@@ -209,7 +209,33 @@ describe("GroupsStore mutations and validation", () => {
     store.removeItems(["g4", "g1", "missing"]);
     assert.deepStrictEqual(groupIds(store), ["g2", "g3"]);
     assert.deepStrictEqual(Object.keys(store.open_state), ["g2", "g3"]);
-    // Searching, checking and comparing again for each group would take seconds.
+  });
+
+  it("searches once after an edit, however many groups or rules it concerns", async () => {
+    const rules = ["a", "b", "c"].map((id) => makeRule(id));
+    const groups = () => ["g1", "g2", "g3", "g4"].map((id) => makeGroup(id, rules));
+    const added = () => [makeGroup("g5"), makeGroup("g6")];
+    type Store = ReturnType<typeof createStore>;
+    const edits: [string, (store: Store) => unknown][] = [
+      ["removeItems", (store) => store.removeItems(["g4", "g1", "g2"])],
+      ["addGroups", (store) => store.addGroups(added())],
+      ["overwriteGroups", (store) => store.overwriteGroups(added())],
+      ["addRulesToGroup", (store) => store.addRulesToGroup(0, [makeRule("d"), makeRule("e")])],
+      ["addRuleToGroup", (store) => store.addRuleToGroup(0, makeRule("d"))],
+      ["deleteRuleFromGroup", (store) => store.deleteRuleFromGroup(0, 1)],
+      ["changeRuleIndex", (store) => store.changeRuleIndex(0, 0, 1, 2)],
+      ["changeIndex", (store) => store.changeIndex(0, 2)],
+      ["sortGroupRules", (store) => store.sortGroupRules(0, "name", "desc")],
+      ["restoreGroupRulesOrder", (store) => store.restoreGroupRulesOrder(0, ["c", "b", "a"])],
+    ];
+    for (const [name, edit] of edits) {
+      const store = createStore(groups());
+      // Each search reads all rules. One for each group would take seconds.
+      const sizes: number[] = [];
+      store.performSearch = () => void sizes.push(store.data.length);
+      await edit(store);
+      assert.deepStrictEqual(sizes, [store.data.length], name);
+    }
   });
 
   it("changeIndex supports before/after and clamps target indexes", () => {
