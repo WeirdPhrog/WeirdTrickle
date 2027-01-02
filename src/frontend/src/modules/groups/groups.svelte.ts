@@ -21,19 +21,6 @@ export const GROUPS_STORE_CONTEXT = Symbol("groups-store");
 // Rule IDs are unique only within their group.
 export const ruleKey = (groupId: string, ruleId: string) => groupId + ":" + ruleId;
 
-export type GroupDragData = {
-  group_id: string;
-  group_index: number;
-  name: string;
-  color: string;
-  count: number;
-};
-
-export type GroupDropSlotData = {
-  group_index: number;
-  insert: "before" | "after";
-};
-
 /** One of several rules with the same type and pattern. */
 export type DuplicateRule = { group: Group; rule: Rule };
 
@@ -253,19 +240,6 @@ export class GroupsStore extends ListStore<Group> {
     this.markOrderChanged();
     void animateMove();
   }
-
-  canDropGroup = (source: GroupDragData, target: GroupDropSlotData) => {
-    const slot = target.group_index + (target.insert === "after" ? 1 : 0);
-    return source.group_index !== slot && source.group_index + 1 !== slot;
-  };
-
-  handleGroupSlotDrop = (source: GroupDragData, target: GroupDropSlotData) => {
-    if (!this.canDropGroup(source, target)) return;
-    const { group_index: from_index } = source;
-    const { group_index: to_index, insert } = target;
-    if (from_index === to_index && insert !== "after") return;
-    this.changeIndex(from_index, to_index, insert);
-  };
 
   async addGroup() {
     const group = defaultGroup();

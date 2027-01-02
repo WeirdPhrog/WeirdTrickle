@@ -9,17 +9,11 @@
   import SubscriptionFetchSettings from "./components/SubscriptionFetchSettings.svelte";
   import SubscriptionPanel from "./components/SubscriptionPanel.svelte";
   import AddSubscriptionDialog from "./dialogs/AddSubscriptionDialog.svelte";
-  import {
-    SUBSCRIPTIONS_STORE_CONTEXT,
-    SubscriptionsStore,
-    type SubscriptionDragData,
-    type SubscriptionDropSlotData,
-  } from "./subscriptions.svelte";
+  import { SUBSCRIPTIONS_STORE_CONTEXT, SubscriptionsStore } from "./subscriptions.svelte";
 
   import { droppable } from "../../lib/dnd";
   import type { SubscriptionRule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
-  import { observeScrollList } from "../../utils/overlay-scrollbar";
 
   type AddSubscriptionEvent = {
     url: string;
@@ -102,7 +96,6 @@
 
   <div
     class="subscription-list"
-    use:observeScrollList
     class:visible={store.isAllRendered}
     style={store.isAllRendered ? "" : "display: none;"}
     oninput={store.markDataRevision}
@@ -116,12 +109,10 @@
               class="subscription-drop-slot subscription-drop-slot--top"
               aria-hidden="true"
               use:droppable={{
-                data: { group_index: sub_index, insert: "before" } as SubscriptionDropSlotData,
+                data: { group_index: sub_index, insert: "before" },
                 scope: "subscription",
-                canDrop: (source: SubscriptionDragData, target: SubscriptionDropSlotData) =>
-                  source.group_index !== target.group_index,
-                dropEffect: "move",
-                onDrop: store.handleSubscriptionSlotDrop,
+                canDrop: store.canDropItem,
+                onDrop: store.dropItem,
               }}
             ></div>
           {/if}
@@ -138,11 +129,10 @@
             class="subscription-drop-slot subscription-drop-slot--bottom"
             aria-hidden="true"
             use:droppable={{
-              data: { group_index: sub_index, insert: "after" } as SubscriptionDropSlotData,
+              data: { group_index: sub_index, insert: "after" },
               scope: "subscription",
-              canDrop: () => true,
-              dropEffect: "move",
-              onDrop: store.handleSubscriptionSlotDrop,
+              canDrop: store.canDropItem,
+              onDrop: store.dropItem,
             }}
           ></div>
         </div>

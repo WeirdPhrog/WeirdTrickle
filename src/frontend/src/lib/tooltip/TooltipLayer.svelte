@@ -26,7 +26,9 @@
     padding: 0.2rem 0.5rem;
     border-radius: 0.5rem;
     font-size: smaller;
-    max-width: calc(100vw - 1rem);
+    /* Otherwise the former place would limit the width that is measured for the next one. */
+    width: max-content;
+    max-width: calc(100% - 1rem);
     box-sizing: border-box;
     overflow-wrap: anywhere;
     transition: opacity 0.1s ease-out;
