@@ -56,7 +56,9 @@ export async function show(anchor: HTMLElement, text: string) {
   let left = tRect.left + (tRect.width - mRect.width) / 2;
 
   if (top < PAD) top = tRect.bottom + 6;
-  left = Math.max(PAD, Math.min(left, globalThis.innerWidth - mRect.width - PAD));
+  // Unlike innerWidth, this leaves out the scrollbar.
+  const { width } = document.documentElement.getBoundingClientRect();
+  left = Math.max(PAD, Math.min(left, width - mRect.width - PAD));
 
   tooltip.x = left;
   tooltip.y = top;
