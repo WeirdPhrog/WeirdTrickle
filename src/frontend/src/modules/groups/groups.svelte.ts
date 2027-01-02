@@ -65,7 +65,7 @@ export class GroupsStore extends ListStore<Group> {
     super();
 
     $effect(() => {
-      void this.tracker.version;
+      void this.tracker.rulesVersion;
       const timer = setTimeout(this.refreshDuplicates, 120);
       return () => clearTimeout(timer);
     });

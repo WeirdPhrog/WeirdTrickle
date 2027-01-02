@@ -140,12 +140,63 @@ describe("ChangeTracker", () => {
     assert.strictEqual(tracker.isDirty, false);
   });
 
+  it("keeps tracking an object that is moved to another list", () => {
+    for (const take of [
+      (rules: RuleItem[]) => rules.splice(1, 1)[0],
+      (rules: RuleItem[]) => rules.pop()!,
+      (rules: RuleItem[]) => rules.reverse().shift()!,
+    ]) {
+      const tracker = new ChangeTracker(getComplexData());
+      const [first, second] = tracker.data;
+      const moved = take(first.rules);
+      moved.id = "changed";
+      second.rules.push(moved);
+      first.rules.push(second.rules.pop()!);
+      assert.strictEqual(tracker.isDirty, true);
+      first.rules[1].name = "New";
+      first.rules[1].name = "Test Rule";
+      assert.strictEqual(tracker.isDirty, true);
+      first.rules[1].id = "r2";
+      assert.strictEqual(tracker.isDirty, false);
+    }
+  });
+
   it("counts a new order as a change", () => {
     const tracker = new ChangeTracker(getComplexData());
     tracker.data.reverse();
     assert.strictEqual(tracker.isDirty, true);
     tracker.data.reverse();
     assert.strictEqual(tracker.isDirty, false);
+  });
+
+  it("tells edits of rules from those of other fields", () => {
+    const tracker = new ChangeTracker(getComplexData());
+    const changesRules = (edit: () => void) => {
+      const before = tracker.rulesVersion;
+      edit();
+      return tracker.rulesVersion !== before;
+    };
+    const [first, second] = tracker.data;
+    assert.strictEqual(
+      changesRules(() => (first.name = "New")),
+      false,
+    );
+    assert.strictEqual(tracker.isDirty, true);
+    for (const edit of [
+      () => (first.rules[0].rule = "new.example.com"),
+      () => (first.rules[0].enable = false),
+      () => first.rules.push(createItem({ id: "r3" })),
+      () => first.rules.reverse(),
+      () => (first.rules[0] = createItem({ id: "r4" })),
+      () => (first.rules.length = 1),
+      () => (second.rules = [createItem({ id: "r5" })]),
+      () => tracker.data.reverse(),
+      () => tracker.data.pop(),
+      () => tracker.acknowledgeUpdate(tracker.data[0], { rules: [] }),
+      () => tracker.acknowledgeNewItem({ id: "g3", name: "Group 3", rules: [createItem()] }),
+    ]) {
+      assert.strictEqual(changesRules(edit), true, String(edit));
+    }
   });
 
   describe("values that the server has stored already", () => {
@@ -181,9 +232,9 @@ describe("ChangeTracker", () => {
 
     it("adds an item without touching a pending deletion", () => {
       const tracker = new ChangeTracker(getComplexData());
-      const { version } = tracker;
+      const { rulesVersion } = tracker;
       tracker.acknowledgeNewItem({ id: "g3", name: "Group 3", rules: [createItem()] });
-      assert.notStrictEqual(tracker.version, version);
+      assert.notStrictEqual(tracker.rulesVersion, rulesVersion);
       assert.strictEqual(tracker.isDirty, false);
       tracker.data[2].rules[0].name = "Edited";
       assert.strictEqual(tracker.isDirty, true);

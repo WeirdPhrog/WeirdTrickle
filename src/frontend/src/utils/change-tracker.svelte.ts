@@ -23,6 +23,7 @@ export class ChangeTracker<T extends object> {
   #saved = new WeakMap<object, any>();
   #dirty = new Set<object>();
   #version = $state(0);
+  #rulesVersion = $state(0);
 
   #proxies = new WeakMap<object, any>();
   #targets = new WeakMap<object, object>();
@@ -33,9 +34,13 @@ export class ChangeTracker<T extends object> {
     this.data = this.#wrap(state);
   }
 
-  /** Changes with every edit. Read it to depend on the whole list. */
-  get version() {
-    return this.#version;
+  /**
+   * Changes with every edit that may concern rules, also when items are added,
+   * moved or removed, but not with other fields of an item like its name. Read
+   * it to depend on all rules.
+   */
+  get rulesVersion() {
+    return this.#rulesVersion;
   }
 
   get isDirty() {
@@ -95,12 +100,13 @@ export class ChangeTracker<T extends object> {
     for (const key in saved) this.#forget(saved[key]);
   }
 
-  #check(target: any) {
+  #check(target: any, field?: PropertyKey) {
     // An object without a saved version is new, which its array shows.
     const saved = this.#saved.get(target);
     if (saved && differs(target, saved)) this.#dirty.add(target);
     else this.#dirty.delete(target);
     this.#version += 1;
+    if (field === undefined || field === "rules" || !("rules" in target)) this.#rulesVersion += 1;
   }
 
   #unwrap(value: any): any {
@@ -120,19 +126,20 @@ export class ChangeTracker<T extends object> {
           return (...args: any[]) => {
             const result = (target as any)[key](...args.map((arg) => this.#unwrap(arg)));
             this.#check(target);
-            return result;
+            // Removed objects may be edited and inserted again.
+            return this.#wrap(result);
           };
         }
         return this.#wrap(target[key]);
       },
       set: (_, key, value) => {
         target[key] = this.#unwrap(value);
-        this.#check(target);
+        this.#check(target, key);
         return true;
       },
       deleteProperty: (_, key) => {
         delete target[key];
-        this.#check(target);
+        this.#check(target, key);
         return true;
       },
     });

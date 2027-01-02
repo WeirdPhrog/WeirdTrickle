@@ -99,7 +99,7 @@ export abstract class ListStore<T extends ListItem> {
     });
 
     $effect(() => {
-      void this.tracker.version;
+      void this.tracker.rulesVersion;
       const timer = setTimeout(() => this.checkRulesValidityState(), 10);
       return () => clearTimeout(timer);
     });
@@ -208,11 +208,11 @@ export abstract class ListStore<T extends ListItem> {
   }
 
   /**
-   * Lower-case texts of all rules, kept until the next edit: reading 100 000
+   * Lower-case texts of all rules, kept until one is edited: reading 100 000
    * rules through the state proxies for each typed letter would freeze a phone.
    */
   #ruleTexts = $derived.by(() => {
-    void this.tracker.version;
+    void this.tracker.rulesVersion;
     const items = this.data;
     return untrack(() =>
       items.map((item) =>

@@ -129,7 +129,7 @@ Defined in `models/rule.go`: `domain` (exact), `namespace` (domain + subdomains)
 **Location**: `src/frontend/`  
 **Stack**: Svelte 5, TypeScript, Vite, Prettier
 
-Page state lives in `src/modules`: `list-store.svelte.ts` (`ListStore`) holds the logic shared by Groups and Subscriptions (loading, change tracking, debounced search with forced visibility, progressive rendering, reordering, saving); `groups.svelte.ts` and `subscriptions.svelte.ts` add only page-specific behavior. Edit the lists only through `store.data`: this proxy of `ChangeTracker` notices every edit, and `tracker.version` changes with it. After adding, removing or moving something call `performSearch()`.
+Page state lives in `src/modules`: `list-store.svelte.ts` (`ListStore`) holds the logic shared by Groups and Subscriptions (loading, change tracking, debounced search with forced visibility, progressive rendering, reordering, saving); `groups.svelte.ts` and `subscriptions.svelte.ts` add only page-specific behavior. Edit the lists only through `store.data`: this proxy of `ChangeTracker` notices every edit, and `tracker.rulesVersion` changes with those that may concern rules. After adding, removing or moving something call `performSearch()`.
 
 ```sh
 cd src/frontend
