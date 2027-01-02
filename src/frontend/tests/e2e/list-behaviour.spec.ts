@@ -61,6 +61,84 @@ for (const kind of ["groups", "subscriptions"] as const) {
   });
 }
 
+for (const kind of ["groups", "subscriptions"] as const) {
+  test(`${kind}: refusing a deletion changes nothing and Escape clears the selection`, async ({
+    page,
+  }) => {
+    const questions: string[] = [];
+    page.on("dialog", async (dialog) => {
+      questions.push(dialog.message());
+      await dialog.dismiss();
+    });
+    const all = ["Alpha", "Beta", "Gamma"];
+    const items = all.map((name, i) => {
+      const fields = { id: `0000000${i}`, name };
+      return kind === "groups" ? group(fields) : subscription(fields);
+    });
+    await openApp(page, { [kind]: items });
+    if (kind === "subscriptions") await openSubscriptions(page);
+    const title = kind === "groups" ? "Delete Group" : "Delete Subscription";
+    await page.locator(`[data-value="${title}"] button`).first().click();
+    await expect.poll(() => questions.length).toBe(1);
+    expect(questions[0]).toContain(`Delete this ${kind.slice(0, -1)}?`);
+
+    for (const index of [0, 2]) {
+      await page.locator(".selection-frame").nth(index).hover();
+      await page.getByRole("button", { name: `Select item: ${all[index]}` }).click();
+    }
+    await page.getByRole("button", { name: "Delete selected", exact: true }).click();
+    await expect.poll(() => questions.length).toBe(2);
+    expect(questions[1]).toContain("Delete selected items? (2)");
+    expect(await names(page)).toEqual(all);
+    expect(await selected(page)).toEqual(["Alpha", "Gamma"]);
+    const save = page.locator(kind === "groups" ? "#save-changes" : "#save-subscriptions");
+    await expect(save).toHaveAccessibleName("No changes to save");
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+    expect(await selected(page)).toEqual([]);
+  });
+}
+
+for (const kind of ["groups", "subscriptions"] as const) {
+  test(`${kind}: no card is shown before all are ready`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const seen = ((window as any).seen = new Set<string>());
+      const look = () => {
+        const shown = (selector: string) =>
+          [...document.querySelectorAll(selector)].some((element) => element.checkVisibility());
+        const loading = shown('.placeholder [data-variant="loading"]');
+        if (loading) seen.add("loading");
+        if (loading && shown(".selection-frame")) seen.add("cards while loading");
+        if (loading && document.querySelector(".selection-frame")) seen.add("hidden cards");
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    const items = Array.from({ length: 40 }, (_, i) => {
+      const fields = { id: String(10000000 + i), name: `Card ${i}` };
+      return kind === "groups" ? group(fields) : subscription(fields);
+    });
+    await openApp(page, { [kind]: items });
+    if (kind === "subscriptions") await openSubscriptions(page);
+    await expect(page.locator(".selection-frame:visible")).toHaveCount(40);
+    const seen = await page.evaluate(() => [...(window as any).seen].sort());
+    expect(seen).toEqual(["hidden cards", "loading"]);
+  });
+}
+
+test("the bar of selected items keeps its width when the number gets longer", async ({ page }) => {
+  await openApp(page, { groups: cards(..."ABCDEFGHIJKL") });
+  await page.locator(".selection-frame").first().hover();
+  await page.getByRole("button", { name: "Select item: A", exact: true }).click();
+  const bar = page.getByRole("region", { name: "Bulk actions" });
+  const width = () => bar.evaluate((node) => (node as HTMLElement).offsetWidth);
+  const before = await width();
+  await bar.getByRole("button", { name: "Select all" }).click();
+  await expect(bar.getByRole("status")).toContainText("12 selected");
+  expect(await width()).toBe(before);
+});
+
 test("subscriptions are found by name, address and rule", async ({ page }) => {
   const item = (id: string, name: string, url: string, pattern: string) =>
     subscription({ id, name, url, rules: [{ ...subscription().rules[0], rule: pattern }] });

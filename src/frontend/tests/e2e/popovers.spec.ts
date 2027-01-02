@@ -25,6 +25,18 @@ for (const viewport of [
     await expect(triggers.last()).toContainText("eth0");
     await expect(triggers.first()).toBeFocused();
     await expect(page.locator("#save-subscriptions")).not.toHaveClass(/inactive/);
+
+    const interval = page.locator(".update-interval [data-select-trigger]");
+    await interval.first().click();
+    const list = page.getByRole("listbox");
+    // The last option must be over the next card, or the click proves nothing.
+    const next = (await page.locator(".subscription-panel").last().boundingBox())!;
+    const box = (await list.boundingBox())!;
+    expect(box.y + box.height).toBeGreaterThan(next.y);
+    await list.getByRole("option").last().click();
+    await expect(list).toHaveCount(0);
+    await expect(interval.first()).toContainText("week");
+    await expect(interval.last()).toContainText("day");
   });
 
   test(`interface list stays clickable over the next group (${viewport.width}px)`, async ({

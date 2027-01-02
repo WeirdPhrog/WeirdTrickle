@@ -28,7 +28,20 @@ test("groups can bypass VPN routing; subscriptions cannot", async ({ page }) => 
   await page.locator("#save-changes").click();
   await expect.poll(() => puts.at(-1)?.groups[0].interface).toBe("direct");
 
+  const corner = page.getByRole("button", { name: /^Select item/ });
+  const bulkInterface = page
+    .getByRole("region", { name: "Bulk actions" })
+    .getByRole("button", { name: "Interface", exact: true });
+  await corner.click();
+  await bulkInterface.click();
+  await expect.poll(optionLabels).toEqual(["No VPN", "wg1", "wg0", "blackhole"]);
+  await page.keyboard.press("Escape");
+
   await page.getByRole("tab", { name: "Subscriptions" }).click();
+  await corner.click();
+  await bulkInterface.click();
+  await expect.poll(optionLabels).toEqual(["wg1", "wg0", "blackhole"]);
+  await page.keyboard.press("Escape");
   await page.locator(".subscription-interface [data-select-trigger]").first().click();
   await expect.poll(optionLabels).toEqual(["wg1", "wg0", "blackhole"]);
   await expect(page.getByRole("option", { name: /^No VPN/ })).toHaveCount(0);
