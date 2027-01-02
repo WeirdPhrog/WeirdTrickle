@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { createEventDispatcher, getContext, tick } from "svelte";
+  import { createEventDispatcher, getContext, tick, untrack } from "svelte";
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
@@ -70,7 +70,7 @@
   let visibleRuleIndices = $derived(store.found?.get(group_index));
   let effectiveOpen = $derived(group ? (store.open_state[group.id] ?? false) : false);
   let invalidRule = $derived(group && store.firstInvalidRule.get(group.id));
-  let duplicateConflicts = $derived(group ? store.getDuplicateConflictsForGroup(group.id) : []);
+  let hasDuplicates = $derived(group && store.hasDuplicates(group.id));
 
   function toggleOpen() {
     if (!group) return;
@@ -176,58 +176,31 @@
     return group.rules.findIndex((rule) => rule.id === ruleId);
   }
 
-  function handleDuplicateConflictClick(groupId: string, ruleId: string) {
-    const highlighted = store.highlightRuleTemporarily(groupId, ruleId);
-    if (!highlighted) return;
-    store.requestRuleFocus(groupId, ruleId);
+  async function focusRule(ruleId: string) {
+    const position = findRulePosition(ruleId);
+    if (position >= 0) currentPage = Math.floor(position / PAGE_SIZE) + 1;
+    await tick();
+    requestAnimationFrame(() => {
+      const row = document.querySelector(
+        `.rule[data-group-uuid="${group.id}"][data-uuid="${ruleId}"]`,
+      );
+      if (ruleId === invalidRule) {
+        row?.querySelector<HTMLInputElement>(".pattern-input")?.focus({ preventScroll: true });
+      }
+      const target = row ?? document.querySelector(`.group[data-uuid="${group.id}"]`);
+      if (!target) return;
+      const { top, bottom } = target.getBoundingClientRect();
+      if (top < 0 || bottom > window.innerHeight) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
   }
 
   $effect(() => {
-    if (!group) return;
     const request = store.ruleFocusRequest;
-    if (!request || request.groupId !== group.id) return;
-
-    void (async () => {
-      const rulePosition = findRulePosition(request.ruleId);
-      if (rulePosition >= 0) {
-        currentPage = Math.floor(rulePosition / PAGE_SIZE) + 1;
-      }
-
-      store.open_state[group.id] = true;
-
-      await tick();
-
-      if (typeof window !== "undefined") {
-        requestAnimationFrame(() => {
-          const row = document.querySelector<HTMLElement>(
-            `.rule[data-group-uuid="${group.id}"][data-uuid="${request.ruleId}"]`,
-          );
-          if (row) {
-            if (request.ruleId === invalidRule) {
-              row.querySelector<HTMLInputElement>(".pattern-input")?.focus({ preventScroll: true });
-            }
-            const rect = row.getBoundingClientRect();
-            const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
-            if (!inView) {
-              row.scrollIntoView({ behavior: "smooth", block: "center" });
-            }
-          } else {
-            const targetGroup = document.querySelector<HTMLElement>(
-              `.group[data-uuid="${group.id}"]`,
-            );
-            if (targetGroup) {
-              const rect = targetGroup.getBoundingClientRect();
-              const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
-              if (!inView) {
-                targetGroup.scrollIntoView({ behavior: "smooth", block: "center" });
-              }
-            }
-          }
-        });
-      }
-
-      store.consumeRuleFocus(request.groupId, request.ruleId, request.nonce);
-    })();
+    if (!group || request?.groupId !== group.id) return;
+    store.ruleFocusRequest = null;
+    untrack(() => focusRule(request.ruleId));
   });
 
   $effect(() => {
@@ -312,14 +285,14 @@
                 placeholder={t("group name...")}
                 class="group-name"
                 class:search-text-hidden={hasGroupNameSearchHighlight}
-                class:has-warning={duplicateConflicts.length > 0}
+                class:has-warning={hasDuplicates}
                 bind:value={group.name}
                 onfocus={() => store.keepVisibleWhileEditing(group_index)}
               />
               {#if hasGroupNameSearchHighlight && groupNameHighlightParts}
                 <div
                   class="search-highlight-overlay group-name-search-overlay"
-                  class:has-warning={duplicateConflicts.length > 0}
+                  class:has-warning={hasDuplicates}
                   aria-hidden="true"
                 >
                   {#each groupNameHighlightParts as part}
@@ -332,12 +305,8 @@
                 </div>
               {/if}
             </div>
-            {#if duplicateConflicts.length > 0}
-              <GroupDuplicateMenu
-                conflicts={duplicateConflicts}
-                isRuleHighlighted={store.isRuleHighlighted}
-                onConflictClick={handleDuplicateConflictClick}
-              />
+            {#if hasDuplicates}
+              <GroupDuplicateMenu {store} groupId={group.id} />
             {/if}
           </div>
         </div>

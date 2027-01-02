@@ -9,20 +9,14 @@ import { fetcher } from "../../utils/fetcher";
 import { randomId } from "../../utils/ids";
 import { type SortDirection, type SortField } from "../../utils/rule-sorter";
 import {
-  cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
-  cloneGroupWithNewIds as cloneGroupWithNewIdsData,
-  prependGroups as prependGroupsData,
-  prependRules as prependRulesData,
+  prependGroups,
+  prependRules,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
   sortGroupRules as sortGroupRulesData,
 } from "./groups-data";
 import { captureRuleMove } from "./rule-motion";
 
 export const GROUPS_STORE_CONTEXT = Symbol("groups-store");
-
-const IMPORT_RULES_CHUNK_SIZE = 300 as const;
-const IMPORT_GROUPS_CLONE_CHUNK_SIZE = 20 as const;
-const IMPORT_GROUPS_INSERT_CHUNK_SIZE = 25 as const;
 
 // Rule IDs are unique only within their group.
 export const ruleKey = (groupId: string, ruleId: string) => groupId + ":" + ruleId;
@@ -40,29 +34,8 @@ export type GroupDropSlotData = {
   insert: "before" | "after";
 };
 
-export type GroupDuplicateConflict = {
-  ruleId: string;
-  ruleName: string;
-  rulePattern: string;
-  ruleType: string;
-  groupId: string;
-  groupName: string;
-  groupColor: string;
-  inCurrentGroup: boolean;
-  duplicateKey: string;
-  totalRulesWithSameKey: number;
-};
-
-export type RuleFocusRequest = {
-  groupId: string;
-  ruleId: string;
-  nonce: number;
-};
-
-type DuplicateComputationResult = {
-  duplicateRules: Set<string>;
-  duplicateConflictsByGroup: Map<string, GroupDuplicateConflict[]>;
-};
+/** One of several rules with the same type and pattern. */
+export type DuplicateRule = { group: Group; rule: Rule };
 
 export class GroupsStore extends ListStore<Group> {
   // Never drop a saved or imported rule when its pattern is cleared.
@@ -93,16 +66,11 @@ export class GroupsStore extends ListStore<Group> {
     return groups;
   }
 
-  // Imports yield between batches. Do not persist a partial draft.
-  importing = $state(false);
-  canSave = $derived(
-    this.ready && !this.importing && !this.saving && this.tracker.isDirty && this.valid_rules,
-  );
-
-  duplicateRules = $state<Set<string>>(new Set());
-  duplicateConflictsByGroup = $state<Map<string, GroupDuplicateConflict[]>>(new Map());
+  // For each group, all copies of each of its duplicate rules
+  #duplicates = $state.raw(new Map<string, Set<DuplicateRule[]>>());
+  #duplicateRules = $state.raw(new Set<string>());
   highlightedRuleKey = $state<string | null>(null);
-  ruleFocusRequest = $state<RuleFocusRequest | null>(null);
+  ruleFocusRequest = $state.raw<{ groupId: string; ruleId: string } | null>(null);
 
   protected readonly itemsName = "groups";
 
@@ -112,7 +80,7 @@ export class GroupsStore extends ListStore<Group> {
     $effect(() => {
       this.tracker;
       this.dataRevision;
-      const timer = setTimeout(this.refreshDuplicateRuleIds, 120);
+      const timer = setTimeout(this.refreshDuplicates, 120);
       return () => clearTimeout(timer);
     });
 
@@ -140,153 +108,60 @@ export class GroupsStore extends ListStore<Group> {
     return saved.groups ?? groups;
   }
 
-  #sortDuplicateConflicts(conflicts: GroupDuplicateConflict[]) {
-    conflicts.sort((a, b) => {
-      const byKey = a.duplicateKey.localeCompare(b.duplicateKey);
-      if (byKey !== 0) return byKey;
-
-      if (a.inCurrentGroup !== b.inCurrentGroup) {
-        return a.inCurrentGroup ? 1 : -1;
-      }
-      const byGroup = (a.groupName || "").localeCompare(b.groupName || "");
-      if (byGroup !== 0) return byGroup;
-      const byName = (a.ruleName || "").localeCompare(b.ruleName || "");
-      if (byName !== 0) return byName;
-      const byPattern = (a.rulePattern || "").localeCompare(b.rulePattern || "");
-      if (byPattern !== 0) return byPattern;
-      return a.ruleId.localeCompare(b.ruleId);
-    });
-  }
-
-  #computeDuplicates(): DuplicateComputationResult {
-    const duplicateRules = new Set<string>();
-    const rulesByKey = new Map<
-      string,
-      { rule: Rule; groupId: string; groupName: string; groupColor: string }[]
-    >();
-
+  refreshDuplicates = () => {
+    const rulesByPattern = new Map<string, DuplicateRule[]>();
     for (const group of this.data) {
       for (const rule of group.rules) {
         if (!rule.rule.trim()) continue;
-
-        const isDomain =
-          rule.type === "domain" || rule.type === "namespace" || rule.type === "wildcard";
-        const key = `${rule.type}:${isDomain ? rule.rule.toLowerCase() : rule.rule}`;
-        let rules = rulesByKey.get(key);
-        if (!rules) {
-          rules = [];
-          rulesByKey.set(key, rules);
-        }
-        rules.push({
-          rule,
-          groupId: group.id,
-          groupName: group.name,
-          groupColor: group.color || "#ffffff",
-        });
+        const key = `${rule.type}:${rule.rule.toLowerCase()}`;
+        const copies = rulesByPattern.get(key);
+        if (copies) copies.push({ group, rule });
+        else rulesByPattern.set(key, [{ group, rule }]);
       }
     }
 
-    const conflictsByKey = new Map<string, GroupDuplicateConflict[]>();
-    const duplicateKeysByGroup = new Map<string, Set<string>>();
-
-    for (const [key, rules] of rulesByKey) {
-      if (rules.length < 2) continue;
-
-      for (const entry of rules) {
-        duplicateRules.add(ruleKey(entry.groupId, entry.rule.id));
-        let keys = duplicateKeysByGroup.get(entry.groupId);
-        if (!keys) {
-          keys = new Set<string>();
-          duplicateKeysByGroup.set(entry.groupId, keys);
-        }
-        keys.add(key);
+    const duplicates = new Map<string, Set<DuplicateRule[]>>();
+    const duplicateRules = new Set<string>();
+    for (const copies of rulesByPattern.values()) {
+      if (copies.length < 2) continue;
+      for (const { group, rule } of copies) {
+        duplicateRules.add(ruleKey(group.id, rule.id));
+        duplicates.set(group.id, (duplicates.get(group.id) ?? new Set()).add(copies));
       }
-
-      conflictsByKey.set(
-        key,
-        rules.map((entry) => ({
-          ruleId: entry.rule.id,
-          ruleName: entry.rule.name,
-          rulePattern: entry.rule.rule,
-          ruleType: entry.rule.type,
-          groupId: entry.groupId,
-          groupName: entry.groupName,
-          groupColor: entry.groupColor,
-          inCurrentGroup: false,
-          duplicateKey: key,
-          totalRulesWithSameKey: rules.length,
-        })),
-      );
     }
-
-    const duplicateConflictsByGroup = new Map<string, GroupDuplicateConflict[]>();
-
-    for (const [groupId, keys] of duplicateKeysByGroup) {
-      const conflicts: GroupDuplicateConflict[] = [];
-      for (const key of keys) {
-        const sameKeyConflicts = conflictsByKey.get(key);
-        if (!sameKeyConflicts) continue;
-        for (const conflict of sameKeyConflicts) {
-          conflicts.push({
-            ...conflict,
-            inCurrentGroup: conflict.groupId === groupId,
-          });
-        }
-      }
-      this.#sortDuplicateConflicts(conflicts);
-      duplicateConflictsByGroup.set(groupId, conflicts);
-    }
-
-    return { duplicateRules, duplicateConflictsByGroup };
-  }
-
-  refreshDuplicateRuleIds = () => {
-    const { duplicateRules, duplicateConflictsByGroup } = this.#computeDuplicates();
-    this.duplicateRules = duplicateRules;
-    this.duplicateConflictsByGroup = duplicateConflictsByGroup;
-    if (this.highlightedRuleKey && !duplicateRules.has(this.highlightedRuleKey)) {
-      this.highlightedRuleKey = null;
-    }
+    this.#duplicates = duplicates;
+    this.#duplicateRules = duplicateRules;
   };
 
   isRuleDuplicate = (groupId: string, ruleId: string) =>
-    this.duplicateRules.has(ruleKey(groupId, ruleId));
+    this.#duplicateRules.has(ruleKey(groupId, ruleId));
 
-  highlightRuleTemporarily = (groupId: string, ruleId: string) => {
-    const key = ruleKey(groupId, ruleId);
-    if (!this.duplicateRules.has(key)) return false;
+  hasDuplicates = (groupId: string) => this.#duplicates.has(groupId);
+
+  // Sorted by pattern, with the copies in other groups first
+  getDuplicates = (groupId: string) =>
+    [...(this.#duplicates.get(groupId) ?? [])]
+      .sort(([a], [b]) => a.rule.rule.localeCompare(b.rule.rule))
+      .map((copies) =>
+        [...copies].sort((a, b) => Number(a.group.id === groupId) - Number(b.group.id === groupId)),
+      );
+
+  showDuplicate = (groupId: string, ruleId: string) => {
     // A new frame restarts the animation of a rule that is highlighted already.
     this.highlightedRuleKey = null;
-    requestAnimationFrame(() => (this.highlightedRuleKey = key));
-    return true;
+    requestAnimationFrame(() => (this.highlightedRuleKey = ruleKey(groupId, ruleId)));
+    this.requestRuleFocus(groupId, ruleId);
   };
 
   isRuleHighlighted = (groupId: string, ruleId: string) =>
     this.highlightedRuleKey === ruleKey(groupId, ruleId);
 
   requestRuleFocus = (groupId: string, ruleId: string) => {
-    const groupIndex = this.data.findIndex((group) => group.id === groupId);
-    if (groupIndex < 0) return false;
-
     this.forceVisibleRule(groupId, ruleId);
     this.performSearch();
-
     this.open_state[groupId] = true;
-
-    const nonce = (this.ruleFocusRequest?.nonce ?? 0) + 1;
-    this.ruleFocusRequest = { groupId, ruleId, nonce };
-    return true;
+    this.ruleFocusRequest = { groupId, ruleId };
   };
-
-  consumeRuleFocus = (groupId: string, ruleId: string, nonce: number) => {
-    const request = this.ruleFocusRequest;
-    if (!request) return;
-    if (request.groupId !== groupId || request.ruleId !== ruleId || request.nonce !== nonce) return;
-    this.ruleFocusRequest = null;
-  };
-
-  getDuplicateConflictsForGroup = (groupId: string): GroupDuplicateConflict[] =>
-    this.duplicateConflictsByGroup.get(groupId) ?? [];
 
   async addRuleToGroup(group_index: number, rule: Rule, focus = false) {
     const group = this.data[group_index];
@@ -294,7 +169,6 @@ export class GroupsStore extends ListStore<Group> {
     while (group.rules.some((item) => item.id === rule.id)) rule.id = randomId();
     group.rules.unshift(rule);
     if (!rule.rule && !rule.name) this.#placeholders.add(group.rules[0]);
-    if (this.invalidRule(group.rules[0])) this.valid_rules = false;
     this.forceVisibleRule(group.id, rule.id);
     this.markOrderChanged();
     if (!focus) return;
@@ -410,10 +284,6 @@ export class GroupsStore extends ListStore<Group> {
     if (confirm(t("Delete this group?"))) this.removeItems([this.data[index].id]);
   };
 
-  cloneGroupWithNewIds(group: Group): Group {
-    return cloneGroupWithNewIdsData(group);
-  }
-
   sortGroupRules(groupIndex: number, field: SortField, direction: SortDirection) {
     const group = this.data[groupIndex];
     if (!group) return false;
@@ -436,48 +306,24 @@ export class GroupsStore extends ListStore<Group> {
     return { groups: this.snapshotForSave() };
   }
 
-  async cloneGroupsWithNewIds(groups: Group[]) {
-    return cloneGroupsWithNewIdsData(
-      groups,
-      () => this.#yieldToMain(),
-      IMPORT_GROUPS_CLONE_CHUNK_SIZE,
-    );
-  }
-
-  async addGroups(groups: Group[]) {
+  addGroups(groups: Group[]) {
     if (!groups.length) return;
-    await prependGroupsData(
-      this.data,
-      this.open_state,
-      groups,
-      () => this.#yieldToMain(),
-      IMPORT_GROUPS_INSERT_CHUNK_SIZE,
-    );
+    prependGroups(this.data, this.open_state, groups);
     this.markOrderChanged();
   }
 
-  async overwriteGroups(groups: Group[]) {
+  overwriteGroups(groups: Group[]) {
     this.data.splice(0, this.data.length);
     this.open_state = {};
-    await this.addGroups(groups);
-    if (!groups.length) {
-      this.markOrderChanged();
-    }
+    this.addGroups(groups);
   }
 
-  async addRulesToGroup(groupIndex: number, rules: Rule[]) {
+  addRulesToGroup(groupIndex: number, rules: Rule[]) {
     const group = this.data[groupIndex];
     if (!group || !rules.length) return;
 
-    await prependRulesData(group, rules, () => this.#yieldToMain(), IMPORT_RULES_CHUNK_SIZE);
+    prependRules(group, rules);
     this.open_state[group.id] = true;
     this.markOrderChanged();
-  }
-
-  async #yieldToMain() {
-    if (typeof window === "undefined") return;
-    await new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 0);
-    });
   }
 }

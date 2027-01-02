@@ -7,7 +7,7 @@
   import { interfaceOptions, interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
   import { handleIntervalChange, intervals } from "../components/SubscriptionPanel.svelte";
-  import { normalizeSubscriptionUrl, validateSubscriptionUrl } from "../subscriptions.svelte";
+  import { isSubscriptionUrl } from "../subscriptions.svelte";
 
   import { Info, Link, LoaderCircle, Network, Refresh, Type } from "../../../components/ui/icons";
   import type { SubscriptionRule } from "../../../types";
@@ -24,7 +24,8 @@
   const dispatch = createEventDispatcher();
 
   let step = $state(1);
-  let url = $state("");
+  let typedUrl = $state("");
+  let url = $derived(typedUrl.trim());
   let name = $state("");
   let selectedInterface = $state("");
   let selectedInterval = $state(86400);
@@ -50,7 +51,7 @@
     pendingRequest?.abort();
     pendingRequest = null;
     step = 1;
-    url = "";
+    typedUrl = "";
     name = "";
     selectedInterface = interfaces.list[0]?.id || "";
     selectedInterval = 86400;
@@ -65,13 +66,9 @@
     dispatch("close");
   }
 
-  let normalizedUrl = $derived(normalizeSubscriptionUrl(url));
-  let existingNormalizedUrls = $derived(existingUrls.map(normalizeSubscriptionUrl));
-  let isDuplicate = $derived(existingNormalizedUrls.includes(normalizedUrl));
-  let pendingRemoval = $derived(
-    open && !!normalizedUrl && !isDuplicate && savedUrlInUse(normalizedUrl),
-  );
-  let isValidUrl = $derived(validateSubscriptionUrl(url) && !isDuplicate && !pendingRemoval);
+  let isDuplicate = $derived(existingUrls.includes(url));
+  let pendingRemoval = $derived(open && !!url && !isDuplicate && savedUrlInUse(url));
+  let isValidUrl = $derived(isSubscriptionUrl(url) && !isDuplicate && !pendingRemoval);
 
   let displayedError = $derived(
     isDuplicate
@@ -83,7 +80,7 @@
   let isErrorVisible = $derived(isDuplicate || pendingRemoval || fetchError);
   async function handleNext() {
     if (!open || isLoading) return;
-    if (!normalizedUrl || !isValidUrl) {
+    if (!isValidUrl) {
       error = t("Invalid URL");
       fetchError = true;
       setTimeout(() => {
@@ -98,9 +95,8 @@
     error = null;
     fetchError = false;
     try {
-      url = normalizedUrl;
       const res = await fetcher.get<{ rules: SubscriptionRule[] }>(
-        `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}`,
+        `/subscriptions/rules?url=${encodeURIComponent(url)}`,
         request.signal,
       );
       if (pendingRequest !== request) return;
@@ -128,7 +124,7 @@
   function handleAdd() {
     if (!open || isLoading || !isValidUrl || step !== 2 || rules.length === 0) return;
     dispatch("add", {
-      url: normalizedUrl,
+      url,
       name,
       rules,
       interface: selectedInterface,
@@ -172,7 +168,7 @@
             autocapitalize="none"
             autocorrect="off"
             spellcheck="false"
-            bind:value={url}
+            bind:value={typedUrl}
             disabled={isLoading}
             placeholder="https://example.com/list.txt"
             class:invalid={url !== "" && !isValidUrl}

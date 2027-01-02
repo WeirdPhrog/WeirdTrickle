@@ -49,7 +49,7 @@ describe("Groups data API", () => {
     const target: Group[] = [];
     const openState: Record<string, boolean> = { previous: true };
 
-    await prependGroups(target, openState, [makeGroup("g1"), makeGroup("g2")]);
+    prependGroups(target, openState, [makeGroup("g1"), makeGroup("g2")]);
 
     assert.deepStrictEqual(
       target.map((group) => group.id),
@@ -62,7 +62,7 @@ describe("Groups data API", () => {
     const group = makeGroup("g1");
     const rules = [makeRule("r1"), makeRule("r2"), makeRule("r3")];
 
-    await prependRules(group, rules);
+    prependRules(group, rules);
 
     assert.deepStrictEqual(
       group.rules.map((rule) => rule.id),
@@ -73,7 +73,7 @@ describe("Groups data API", () => {
   it("gives imported rules IDs that neither the group nor the import uses", async () => {
     const rule = makeRule("11111111");
     const group = makeGroup("a", [rule]);
-    await prependRules(group, [{ ...rule }, { ...rule }, { ...rule, id: "00000000" }]);
+    prependRules(group, [{ ...rule }, { ...rule }, { ...rule, id: "00000000" }]);
     const ids = new Set(group.rules.map((r) => r.id));
     assert.equal(ids.size, 4);
     assert(!ids.has("00000000"));
@@ -118,7 +118,7 @@ describe("Groups data API", () => {
   it("clones groups with fresh ids", async () => {
     const source = [makeGroup("g1", [makeRule("r1"), makeRule("r2")])];
 
-    const cloned = await cloneGroupsWithNewIds(source);
+    const cloned = cloneGroupsWithNewIds(source);
 
     assert.strictEqual(cloned.length, 1);
     assert.notStrictEqual(cloned[0].id, "g1");

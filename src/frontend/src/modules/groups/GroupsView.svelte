@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, setContext, tick } from "svelte";
+  import { onMount, setContext } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
@@ -21,6 +21,7 @@
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { toast } from "../../utils/events";
   import { observeScrollList } from "../../utils/overlay-scrollbar";
+  import { cloneGroupsWithNewIds } from "./groups-data";
 
   const store = new GroupsStore();
   setContext(GROUPS_STORE_CONTEXT, store);
@@ -120,49 +121,23 @@
     input.value = "";
   }
 
-  async function handleImportRules(event: CustomEvent<{ group_index: number; rules: Rule[] }>) {
+  function handleImportRules(event: CustomEvent<{ group_index: number; rules: Rule[] }>) {
     const { group_index, rules } = event.detail;
-    if (store.importing || !rules.length) return;
-
-    store.importing = true;
-    await tick();
-    try {
-      await store.addRulesToGroup(group_index, rules);
-      pendingToast = t("Imported rules: ") + rules.length;
-    } catch (error) {
-      console.error("Failed to import rules:", error);
-      toast.error(t("Failed to import rules"));
-    } finally {
-      store.importing = false;
-    }
+    if (!rules.length) return;
+    store.addRulesToGroup(group_index, rules);
+    pendingToast = t("Imported rules: ") + rules.length;
   }
 
-  async function handleImportConfig(payload: { groups: Group[]; replace: boolean }) {
-    if (store.importing || !payload.groups.length) return;
-
-    store.importing = true;
-    await tick();
-    try {
-      const cloned = await store.cloneGroupsWithNewIds(payload.groups);
-      if (payload.replace) {
-        await store.overwriteGroups(cloned);
-      } else {
-        await store.addGroups(cloned);
-      }
-      pendingToast = `${t("Config imported")}: ${cloned.length}`;
-    } catch (error) {
-      console.error("Failed to import config:", error);
-      toast.error(t("Failed to import config"));
-    } finally {
-      store.importing = false;
-      resetImportConfigModal();
-    }
+  function handleImportConfig(payload: { groups: Group[]; replace: boolean }) {
+    const groups = cloneGroupsWithNewIds(payload.groups);
+    if (payload.replace) store.overwriteGroups(groups);
+    else store.addGroups(groups);
+    pendingToast = `${t("Config imported")}: ${groups.length}`;
   }
 
   $effect(() => {
     const message = pendingToast;
     if (!message) return;
-    if (store.importing) return;
     if (!store.isAllRendered) return;
 
     let cancelled = false;
@@ -189,7 +164,7 @@
   });
 </script>
 
-<div class="groups-page" inert={store.importing}>
+<div class="groups-page">
   {#if store.ready}
     <PageControls
       actionsClass="group-controls-actions"
@@ -214,7 +189,7 @@
       {t("Failed to load groups")}
     </Placeholder>
     <button class="retry-load" onclick={store.mount}>{t("Retry")}</button>
-  {:else if store.importing || !store.isAllRendered}
+  {:else if !store.isAllRendered}
     <Placeholder variant="loading" minHeight="auto">
       {t("Loading groups...")}
     </Placeholder>
@@ -231,8 +206,8 @@
   <div
     class="group-list"
     use:observeScrollList
-    class:visible={store.isAllRendered && !store.importing}
-    style={store.isAllRendered && !store.importing ? "" : "display: none;"}
+    class:visible={store.isAllRendered}
+    style={store.isAllRendered ? "" : "display: none;"}
     oninput={store.markDataRevision}
     onchange={store.markDataRevision}
   >
@@ -298,7 +273,7 @@
   onimport={handleImportConfig}
 />
 
-{#if selectedItems.length && !store.importing}
+{#if selectedItems.length}
   <BulkActions
     count={selectedItems.length}
     totalCount={store.data.length}

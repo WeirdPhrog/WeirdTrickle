@@ -73,6 +73,8 @@
     hour12: false,
   });
   let currentPage = $state(1);
+  // The field shows it while it is edited. The subscription gets the address trimmed.
+  let typedUrl = $state<string | null>(null);
 
   let client_width = $state<number>(Infinity);
   let is_desktop = $derived(client_width > 668);
@@ -221,12 +223,18 @@
                   class="subscription-url-input"
                   class:invalid={Boolean(urlError)}
                   aria-invalid={Boolean(urlError)}
-                  bind:value={subscription.url}
+                  bind:value={
+                    () => typedUrl ?? subscription.url,
+                    (value) => {
+                      typedUrl = value;
+                      subscription.url = value.trim();
+                    }
+                  }
                   placeholder="https://example.com/list.txt"
                   aria-label={t("URL")}
                   title={subscription.url}
                   onfocus={() => store.keepVisibleWhileEditing(subscription_index)}
-                  onblur={() => store.normalizeSubscriptionUrl(subscription_index)}
+                  onblur={() => (typedUrl = null)}
                 />
               </label>
               <span class="update-line">

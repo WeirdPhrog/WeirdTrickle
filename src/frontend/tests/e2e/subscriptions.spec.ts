@@ -60,7 +60,7 @@ async function setupSubscriptions(page: Page, data: Subscription[]) {
 
     await route.fulfill({ json: { subscriptions } });
   });
-  await page.route("**/subscriptions/*/sync", async (route) => {
+  await page.route("**/subscriptions/*/sync?scoped=true", async (route) => {
     syncBody = route.request().postDataJSON();
     if (failSync) {
       await route.fulfill({ status: 502, json: { error: "source is unavailable" } });
@@ -135,7 +135,7 @@ test.describe("Subscriptions", () => {
     await page.getByRole("option", { name: "Domain", exact: true }).click();
     await expect(issue).toHaveCount(0);
     await expect(save).not.toHaveClass(/inactive/);
-    await page.route("**/subscriptions/*/sync", (route) =>
+    await page.route("**/subscriptions/*/sync?scoped=true", (route) =>
       route.fulfill({
         json: {
           rules: [{ ...item.rules[0], type: "subnet" }],
@@ -175,7 +175,7 @@ test.describe("Subscriptions", () => {
     await page.route("**/subscriptions/rules?url=**", (route) =>
       route.fulfill({ json: { rules: items[0].rules } }),
     );
-    await page.route("**/subscriptions", (route) =>
+    await page.route("**/subscriptions?scoped=true", (route) =>
       route.fulfill({ json: { subscription: route.request().postDataJSON() } }),
     );
     await page.locator('[data-value="Add Subscription"] button').click();
@@ -359,7 +359,7 @@ test.describe("Subscriptions", () => {
     let release = () => {};
     const syncStarted = new Promise<void>((started) => {
       const gate = new Promise<void>((open) => (release = open));
-      void page.route("**/subscriptions/*/sync", async (route) => {
+      void page.route("**/subscriptions/*/sync?scoped=true", async (route) => {
         started();
         await gate;
         await route.fallback();
@@ -400,7 +400,7 @@ test.describe("Subscriptions", () => {
   });
 
   test("prevents saving duplicate subscription URLs", async ({ page }) => {
-    await setupSubscriptions(page, [
+    const state = await setupSubscriptions(page, [
       makeSubscription("a1b2c3d4", "https://one.example/list.txt", "One"),
       makeSubscription("b1c2d3e4", "https://two.example/list.txt", "Two"),
     ]);
@@ -420,6 +420,9 @@ test.describe("Subscriptions", () => {
     await expect(page.locator(".subscription-panel .rule-issue")).toHaveCount(1);
     await expect(page.locator(".url-error")).toHaveCount(0);
     await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
+    await page.locator(".action.sync button").first().click();
+    await expect(page.locator(".toast")).toContainText("Invalid URL");
+    expect(state.syncBody).toBeNull();
   });
 
   test("syncs with the edited unsaved subscription URL", async ({ page }) => {

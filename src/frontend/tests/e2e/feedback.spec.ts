@@ -19,7 +19,9 @@ test.describe("Feedback Components", () => {
     await groupsPage.setRulePattern(0, 0, "p");
 
     // Mock slow save
+    let requests = 0;
     await page.route("**/groups?save=true", async (route) => {
+      requests++;
       // Wait a bit to ensure overlay appears
       await page.waitForTimeout(500);
       await route.fulfill({ status: 200, json: {} });
@@ -32,10 +34,17 @@ test.describe("Feedback Components", () => {
     const overlay = page.locator(".overlay");
     await expect(overlay).toBeVisible();
 
+    // Nothing can start a second request meanwhile
+    await expect(groupsPage.saveButton).toHaveClass(/inactive/);
+    await expect(groupsPage.saveButton).toHaveAccessibleName("saving changes...");
+    await page.keyboard.press("Control+s");
+
     await savePromise;
 
     // Check overlay hidden after finish
     await expect(overlay).toBeHidden();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(requests).toBe(1);
   });
 
   test("messages show whether something failed", async ({ page }) => {

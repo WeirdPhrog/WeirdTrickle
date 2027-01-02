@@ -1,7 +1,7 @@
 import fs from "fs";
 import { expect, test } from "@playwright/test";
 
-import { group, mockApi } from "./mock-api";
+import { group, mockApi, openApp } from "./mock-api";
 import { GroupsPage } from "./pages/GroupsPage";
 
 test.describe("Import/Export", () => {
@@ -94,4 +94,27 @@ test.describe("Import/Export", () => {
     await expect(page.locator(".group-wrapper")).toHaveCount(1);
     await expect(page.locator("input.group-name")).toHaveValue("Imported Group");
   });
+});
+
+test("an import adds groups at the top or replaces all", async ({ page }) => {
+  await openApp(page, { groups: [group({ name: "Old" })] });
+  const names = page.locator("input.group-name");
+  for (const { replace, name, expected } of [
+    { replace: false, name: "Added", expected: ["Added", "Old"] },
+    { replace: true, name: "New", expected: ["New"] },
+  ]) {
+    await page.locator(".group-controls input[type=file]").setInputFiles({
+      name: "groups.mtrickle",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ groups: [group({ name })] })),
+    });
+    const dialog = page.getByRole("dialog");
+    if (replace) await dialog.getByRole("switch").click();
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(page.getByText("Config imported: 1").last()).toBeVisible();
+    await expect(names).toHaveCount(expected.length);
+    for (const [i, value] of expected.entries()) await expect(names.nth(i)).toHaveValue(value);
+    // The dialog starts with adding again.
+    await expect(dialog).toHaveCount(0);
+  }
 });

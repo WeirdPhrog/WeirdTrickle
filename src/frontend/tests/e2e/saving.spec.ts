@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { group, openApp, openSubscriptions, subscription } from "./mock-api";
 
@@ -19,7 +19,7 @@ test("renaming a subscription must not resubmit stale rules", async ({ page }) =
 test("a rename after adding must preserve the order applied by POST", async ({ page }) => {
   const puts = await open(page, "rev1");
   const saved = [sub.id];
-  await page.route("**/subscriptions/rules?url=**", (route) =>
+  await page.route("**/subscriptions/rules?url=https%3A%2F%2Fnew.example%2Flist", (route) =>
     route.fulfill({ json: { rules: sub.rules } }),
   );
   const revisions: (string | null)[] = [];
@@ -31,13 +31,14 @@ test("a rename after adding must preserve the order applied by POST", async ({ p
     revisions.push(params.get("revision"));
     if (req.method() !== "POST") return route.fallback();
     const subscription = req.postDataJSON();
+    expect(subscription.url).toBe("https://new.example/list");
     saved.push(subscription.id);
     return route.fulfill({ json: { status: "ok", subscription, revision: "rev2" } });
   });
   await openSubscriptions(page);
   await expect(page.locator(".subscription-name")).toHaveValue("original");
   await page.locator('[data-value="Add Subscription"] button').click();
-  await page.locator("#sub-url").fill("https://new.example/list");
+  await page.locator("#sub-url").fill(" https://new.example/list ");
   const dialog = page.locator("[data-dialog-content]");
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await dialog.locator("#sub-name").fill("new");
@@ -50,6 +51,71 @@ test("a rename after adding must preserve the order applied by POST", async ({ p
   const order = puts[0].subscriptions.map((item: any) => item.id);
   expect(order).toEqual(saved);
   expect(revisions).toEqual(["rev1", "rev2"]);
+});
+
+test("spaces around the address in an older configuration are ignored", async ({ page }) => {
+  const address = "https://old.example/list";
+  const subscriptions = [{ ...sub, url: `  ${address} ` }];
+  const puts = await openApp(page, { subscriptions, revision: "rev1" });
+  const syncs: unknown[] = [];
+  await page.route(/\/sync(\?|$)/, (route) => {
+    syncs.push(route.request().postDataJSON());
+    return route.fulfill({ json: { rules: sub.rules, lastUpdate: 1800000000 } });
+  });
+  await openSubscriptions(page);
+  const save = page.locator("#save-subscriptions");
+  await expect(page.locator(".subscription-name")).toHaveValue("original");
+  await expect(save).toHaveClass(/inactive/);
+
+  await page.locator(".subscription-name").fill("renamed");
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  expect(puts[0].subscriptions[0].url).toBe(address);
+  expect(syncs).toEqual([]);
+
+  await page.locator(".action.sync button").click();
+  await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+  expect(syncs).toEqual([{ url: address }]);
+  await expect(save).toHaveClass(/inactive/);
+
+  await page.locator('[data-value="Add Subscription"] button').click();
+  await page.locator("#sub-url").fill(address);
+  await expect(page.getByText("Subscription already exists")).toBeVisible();
+});
+
+test("an address keeps the spaces inside it while it is typed", async ({ page }) => {
+  const puts = await open(page, "rev1");
+  const requests: (string | null)[] = [];
+  await page.route("**/subscriptions/rules?url=**", (route) => {
+    requests.push(new URL(route.request().url()).searchParams.get("url"));
+    return route.fulfill({ json: { rules: sub.rules } });
+  });
+  await page.route(/\/sync(\?|$)/, (route) => {
+    requests.push(route.request().postDataJSON().url);
+    return route.fulfill({ json: { rules: sub.rules, lastUpdate: 1800000000 } });
+  });
+  const type = async (field: Locator, address: string) => {
+    await field.fill("");
+    await field.pressSequentially(` ${address} tw`);
+    await field.press("Backspace");
+    await field.press("Backspace");
+    await field.pressSequentially("two ");
+  };
+  await openSubscriptions(page);
+  const url = page.locator(".subscription-url-input");
+  await type(url, "https://typed.example/one");
+  await page.keyboard.press("Control+s"); // The field keeps the focus.
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  expect(puts[0].subscriptions[0].url).toBe("https://typed.example/one two");
+  await page.locator(".subscription-name").focus();
+  await expect(url).toHaveValue("https://typed.example/one two");
+
+  await page.locator('[data-value="Add Subscription"] button').click();
+  await type(page.locator("#sub-url"), "https://added.example/one");
+  await page.locator("#sub-url").press("Enter");
+  await expect(page.locator("#sub-name")).toBeVisible();
+  // Saving a new address downloads its list.
+  expect(requests).toEqual(["https://typed.example/one two", "https://added.example/one two"]);
 });
 
 test("subscription saves use the latest revision and keep the draft on conflict", async ({

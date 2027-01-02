@@ -301,7 +301,7 @@ export class ChangeTracker<T extends object> {
 
     if (Array.isArray(this.state) && Array.isArray(newData)) {
       this.state.length = 0;
-      this.state.push(...newData);
+      for (const item of newData) this.state.push(item);
     } else {
       const s = this.state as any;
       Object.keys(s).forEach((k) => delete s[k]);

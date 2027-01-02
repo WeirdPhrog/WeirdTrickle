@@ -108,7 +108,6 @@ const createStore = (groups: Group[] = []) => {
   const store = new GroupsStore();
   store.data.splice(0, store.data.length, ...structuredClone(groups));
   store.dataRevision = 0;
-  store.valid_rules = true;
   store.open_state = {};
   for (const group of store.data) {
     store.open_state[group.id] = false;
@@ -137,15 +136,15 @@ describe("GroupsStore mutations and validation", () => {
       type,
     }));
     const store = createStore([makeGroup("first", rules)]);
-    store.refreshDuplicateRuleIds();
-    assert.strictEqual(store.getDuplicateConflictsForGroup("first").length, 0);
+    store.refreshDuplicates();
+    assert.strictEqual(store.hasDuplicates("first"), false);
     store.data.push(
       makeGroup(
         "second",
         rules.map((r) => ({ ...r, rule: "mixed.EXAMPLE" })),
       ),
     );
-    store.refreshDuplicateRuleIds();
+    store.refreshDuplicates();
     for (const rule of store.data[0].rules) {
       assert.strictEqual(store.isRuleDuplicate("first", rule.id), true);
       assert.strictEqual(store.isRuleDuplicate("second", rule.id), true);
@@ -158,13 +157,13 @@ describe("GroupsStore mutations and validation", () => {
 
     await withPatchedGlobal("document", { querySelector: () => null }, () => {
       store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, false);
+      assert.strictEqual(store.firstInvalidRule.size > 0, true);
     });
 
     store.data[0].rules[0].rule = "valid.example.com";
     await withPatchedGlobal("document", { querySelector: () => ({}) }, () => {
       store.checkRulesValidityState();
-      assert.strictEqual(store.valid_rules, true);
+      assert.strictEqual(store.firstInvalidRule.size > 0, false);
     });
   });
 
@@ -257,7 +256,7 @@ describe("GroupsStore mutations and validation", () => {
     await store.addRuleToGroup(0, { ...makeRule("r2", "", ""), type: "namespace" }, false);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r1"]);
     store.checkRulesValidityState();
-    assert.strictEqual(store.valid_rules, true);
+    assert.strictEqual(store.firstInvalidRule.size > 0, false);
     assert.deepStrictEqual(
       store.toConfigPayload().groups[0].rules.map((r) => r.id),
       ["r1"],
@@ -265,7 +264,7 @@ describe("GroupsStore mutations and validation", () => {
     store.data[0].rules[0].name = "keep";
     store.data[0].rules[1].rule = "";
     store.checkRulesValidityState();
-    assert.strictEqual(store.valid_rules, false);
+    assert.strictEqual(store.firstInvalidRule.size > 0, true);
     assert.strictEqual(store.toConfigPayload().groups[0].rules.length, 2);
     assert.strictEqual(store.dataRevision, 1);
 
@@ -338,33 +337,45 @@ describe("GroupsStore mutations and validation", () => {
   it("addGroups prepends in source order and overwriteGroups resets state", async () => {
     const store = createStore([makeGroup("base")]);
 
-    await store.addGroups([]);
-    assert.deepStrictEqual(groupIds(store), ["base"]);
-    assert.strictEqual(store.dataRevision, 0);
-
-    await store.addGroups([makeGroup("g1"), makeGroup("g2")]);
+    store.addGroups([makeGroup("g1"), makeGroup("g2")]);
     assert.deepStrictEqual(groupIds(store), ["g1", "g2", "base"]);
     assert.strictEqual(store.open_state.g1, undefined);
     assert.strictEqual(store.open_state.g2, undefined);
 
-    await store.overwriteGroups([makeGroup("new1")]);
+    store.overwriteGroups([makeGroup("new1")]);
     assert.deepStrictEqual(groupIds(store), ["new1"]);
-    assert.strictEqual("g1" in store.open_state, false);
-    assert.strictEqual(store.open_state.new1, true);
+    assert.deepStrictEqual(store.open_state, { new1: true });
+
+    // An ID that is in use gets replaced.
+    store.addGroups([makeGroup("new1")]);
+    assert.strictEqual(new Set(groupIds(store)).size, 2);
+    assert.strictEqual(groupIds(store)[1], "new1");
+  });
+
+  it("imports more groups than a function takes arguments", () => {
+    const store = createStore([makeGroup("base")]);
+    const many = (name: string) => Array.from({ length: 200_000 }, (_, i) => makeGroup(name + i));
+    store.addGroups(many("added"));
+    assert.strictEqual(store.data.length, 200_001);
+    assert.strictEqual(store.data[199_999].id, "added199999");
+    assert.strictEqual(store.data[200_000].id, "base");
+    store.overwriteGroups(many("replaced"));
+    assert.strictEqual(store.data.length, 200_000);
+    assert.strictEqual(store.data[0].id, "replaced0");
   });
 
   it("addRulesToGroup prepends rules and no-ops for empty or invalid target", async () => {
     const store = createStore([makeGroup("g1", [makeRule("r1")])]);
 
-    await store.addRulesToGroup(0, []);
+    store.addRulesToGroup(0, []);
     assert.deepStrictEqual(ruleIds(store, 0), ["r1"]);
     assert.strictEqual(store.dataRevision, 0);
 
-    await store.addRulesToGroup(0, [makeRule("r2"), makeRule("r3")]);
+    store.addRulesToGroup(0, [makeRule("r2"), makeRule("r3")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
     assert.strictEqual(store.dataRevision, 1);
 
-    await store.addRulesToGroup(99, [makeRule("r4")]);
+    store.addRulesToGroup(99, [makeRule("r4")]);
     assert.deepStrictEqual(ruleIds(store, 0), ["r2", "r3", "r1"]);
     assert.strictEqual(store.dataRevision, 1);
   });

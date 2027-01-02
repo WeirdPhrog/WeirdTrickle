@@ -2,120 +2,34 @@ import { type Group, type Rule } from "../../types";
 import { randomId, reserveId } from "../../utils/ids";
 import { sortRules, type SortDirection, type SortField } from "../../utils/rule-sorter";
 
-export type YieldToMain = () => Promise<void>;
-
-export function cloneGroupWithNewIds(group: Group): Group {
-  const ids = new Set<string>();
-  return {
-    ...group,
-    id: randomId(),
-    rules: group.rules.map((rule) => ({
-      ...rule,
-      id: reserveId(ids),
-    })),
-  };
+export function cloneGroupsWithNewIds(groups: Group[]): Group[] {
+  return groups.map((group) => {
+    const ids = new Set<string>();
+    const rules = group.rules.map((rule) => ({ ...rule, id: reserveId(ids) }));
+    return { ...group, id: randomId(), rules };
+  });
 }
 
-export async function cloneGroupsWithNewIds(
-  groups: Group[],
-  yieldToMain?: YieldToMain,
-  chunkSize = 20,
-) {
-  const cloned: Group[] = [];
-  const groupIds = new Set<string>();
-  const now =
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? () => performance.now()
-      : () => Date.now();
-  let lastYieldAt = now();
-  const maybeYield = async (force = false) => {
-    if (!yieldToMain) return;
-    if (force || now() - lastYieldAt > 8) {
-      await yieldToMain();
-      lastYieldAt = now();
-    }
-  };
-
-  for (let i = 0; i < groups.length; i += chunkSize) {
-    const end = Math.min(i + chunkSize, groups.length);
-    for (let index = i; index < end; index++) {
-      const source = groups[index];
-      const clonedRules: Rule[] = [];
-      const ruleIds = new Set<string>();
-
-      for (let ruleIndex = 0; ruleIndex < source.rules.length; ruleIndex++) {
-        clonedRules.push({
-          ...source.rules[ruleIndex],
-          id: reserveId(ruleIds),
-        });
-        if (ruleIndex < source.rules.length - 1) {
-          await maybeYield();
-        }
-      }
-
-      cloned.push({
-        ...source,
-        id: reserveId(groupIds),
-        rules: clonedRules,
-      });
-
-      if (index < groups.length - 1) {
-        await maybeYield();
-      }
-    }
-    if (end < groups.length) {
-      await maybeYield(true);
-    }
-  }
-
-  return cloned;
-}
-
-export async function prependGroups(
+export function prependGroups(
   target: Group[],
   openState: Record<string, boolean>,
   groups: Group[],
-  yieldToMain?: YieldToMain,
-  chunkSize = 25,
 ) {
   const used = new Set(target.map((g) => g.id));
   for (const group of groups) group.id = reserveId(used, group.id);
   if (groups.length === 1) openState[groups[0].id] = true;
-  for (let end = groups.length; end > 0; end -= chunkSize) {
-    const start = Math.max(0, end - chunkSize);
-    const chunk = groups.slice(start, end);
-
-    target.unshift(...chunk);
-
-    if (yieldToMain && start > 0) {
-      await yieldToMain();
-    }
-  }
+  replaceItems(target, groups.concat(target));
 }
 
-export async function prependRules(
-  group: Group,
-  rules: Rule[],
-  yieldToMain?: YieldToMain,
-  chunkSize = 300,
-) {
+export function prependRules(group: Group, rules: Rule[]) {
   const used = new Set(group.rules.map((r) => r.id));
   for (const rule of rules) rule.id = reserveId(used, rule.id);
-  for (let end = rules.length; end > 0; end -= chunkSize) {
-    const start = Math.max(0, end - chunkSize);
-    const chunk = rules.slice(start, end);
-
-    group.rules.unshift(...chunk);
-
-    if (yieldToMain && start > 0) {
-      await yieldToMain();
-    }
-  }
+  replaceItems(group.rules, rules.concat(group.rules));
 }
 
 export function sortGroupRules(group: Group, field: SortField, direction: SortDirection) {
   const sorted = sortRules(group.rules, field, direction);
-  replaceRules(group.rules, sorted);
+  replaceItems(group.rules, sorted);
 }
 
 export function restoreGroupRulesOrder(group: Group, ruleIds: string[]) {
@@ -129,14 +43,15 @@ export function restoreGroupRulesOrder(group: Group, ruleIds: string[]) {
   const orderedRuleIds = new Set(orderedRules.map((rule) => rule.id));
   const remainingRules = group.rules.filter((rule) => !orderedRuleIds.has(rule.id));
 
-  replaceRules(group.rules, orderedRules.concat(remainingRules));
+  replaceItems(group.rules, orderedRules.concat(remainingRules));
   return true;
 }
 
-function replaceRules(target: Rule[], rules: Rule[]) {
+function replaceItems<T>(target: T[], items: T[]) {
   // Keep the tracked array, without exceeding JavaScript's argument limit.
+  // unshift() would move every old element again for each chunk.
   target.splice(0, target.length);
-  for (let i = 0; i < rules.length; i += 300) {
-    target.push(...rules.slice(i, i + 300));
+  for (let i = 0; i < items.length; i += 300) {
+    target.push(...items.slice(i, i + 300));
   }
 }
