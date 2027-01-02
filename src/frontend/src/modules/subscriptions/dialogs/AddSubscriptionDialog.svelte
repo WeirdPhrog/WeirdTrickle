@@ -24,7 +24,8 @@
   const dispatch = createEventDispatcher();
 
   let step = $state(1);
-  let url = $state("");
+  let typedUrl = $state("");
+  let url = $derived(typedUrl.trim());
   let name = $state("");
   let selectedInterface = $state("");
   let selectedInterval = $state(86400);
@@ -50,7 +51,7 @@
     pendingRequest?.abort();
     pendingRequest = null;
     step = 1;
-    url = "";
+    typedUrl = "";
     name = "";
     selectedInterface = interfaces.list[0]?.id || "";
     selectedInterval = 86400;
@@ -167,7 +168,7 @@
             autocapitalize="none"
             autocorrect="off"
             spellcheck="false"
-            bind:value={() => url, (value) => (url = value.trim())}
+            bind:value={typedUrl}
             disabled={isLoading}
             placeholder="https://example.com/list.txt"
             class:invalid={url !== "" && !isValidUrl}

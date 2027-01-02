@@ -97,7 +97,8 @@ export class SubscriptionsStore extends ListStore<Subscription> {
       "/subscriptions",
     );
     this.revision = response.revision;
-    return response.subscriptions;
+    // An older or hand-edited configuration may have spaces around an address.
+    return response.subscriptions.map((item) => ({ ...item, url: item.url.trim() }));
   }
 
   protected async persist(subscriptions: Subscription[]) {
