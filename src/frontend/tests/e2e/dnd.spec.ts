@@ -154,29 +154,6 @@ test.describe("Drag and Drop", () => {
     await expect(rules.nth(0)).toHaveValue("Moving rule");
     await expect(rules.nth(1)).toHaveValue("Existing rule");
   });
-
-  test("should highlight only group slots that change the order", async ({ page }) => {
-    for (let i = 0; i < 3; i++) await groupsPage.createGroup();
-    const groups = page.locator(".group-wrapper");
-    // Wait for the newly inserted panels to finish moving before measuring the drop slots.
-    await groups.nth(2).locator(".group-grip").hover({ trial: true });
-    const grip = await groups.nth(1).locator(".group-grip").boundingBox();
-    if (!grip) throw new Error("Grip not found");
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-    await page.mouse.down();
-    const visitSlot = async (index: number, allowed: boolean) => {
-      const slot = groups.nth(index).locator(".group-drop-slot--bottom");
-      const box = await slot.boundingBox();
-      if (!box) throw new Error("Slot not found");
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 10 });
-      await expect(slot).toHaveAttribute("data-drop", allowed ? "allowed" : "denied");
-      await expect(page.locator(".group-drop-slot.dragover")).toHaveCount(allowed ? 1 : 0);
-    };
-    await visitSlot(2, true);
-    await visitSlot(1, false);
-    await visitSlot(0, false);
-    await page.mouse.up();
-  });
 });
 
 test("moving a same-ID rule between groups keeps the list editable and saveable", async ({
@@ -405,6 +382,29 @@ test("a wide page drags only by the grips, a narrow one by the whole rule", asyn
 });
 
 for (const kind of ["group", "subscription"]) {
+  test(`only slots that would move a ${kind} are marked`, async ({ page }) => {
+    const ids = ["aaaaaaaa", "bbbbbbbb", "cccccccc"];
+    await openApp(page, {
+      groups: ids.map((id) => group({ id })),
+      subscriptions: ids.map((id) => subscription({ id })),
+    });
+    if (kind === "subscription") await openSubscriptions(page);
+    const cards = page.locator(`.${kind}-wrapper:visible`);
+    await expect(cards).toHaveCount(3);
+    const slots = page.locator(`.${kind}-drop-slot:visible`);
+    await expect(slots).toHaveCount(4);
+
+    await startDrag(page, cards.nth(1).locator(`.${kind}-grip`));
+    // The second and the third slot are beside the card itself.
+    for (const [index, moves] of [true, false, false, true].entries()) {
+      const slot = slots.nth(index);
+      await pointAt(page, slot);
+      await expect(slot).toHaveAttribute("data-drop", moves ? "allowed" : "denied");
+      await expect(page.locator(".dragover")).toHaveCount(moves ? 1 : 0);
+    }
+    await page.mouse.up();
+  });
+
   test(`a ${kind} goes to the slot between two others`, async ({ page }) => {
     const ids = ["aaaaaaaa", "bbbbbbbb", "cccccccc"];
     await openApp(page, {
