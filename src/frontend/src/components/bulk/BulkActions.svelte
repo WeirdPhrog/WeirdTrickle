@@ -27,6 +27,7 @@
 
   let { store, includeDirect = false }: Props = $props();
 
+  let bar = $state<HTMLElement>();
   const items = $derived(store.selectedItems);
   const currentInterface = $derived(commonValue(items.map((item) => item.interface)));
   const currentEnabled = $derived(commonValue(items.map((item) => item.enable)));
@@ -53,6 +54,7 @@
     if (
       event.key === "Escape" &&
       !event.defaultPrevented &&
+      bar?.closest('[data-tabs-content][data-state="active"]') &&
       !document.querySelector(
         '[data-select-content], [data-dropdown-menu-content], [data-popover-content], [role="dialog"]',
       )
@@ -62,6 +64,7 @@
 />
 
 <div
+  bind:this={bar}
   class="bulk-actions"
   role="region"
   aria-label={t("Bulk actions")}

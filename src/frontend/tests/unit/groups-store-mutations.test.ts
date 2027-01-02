@@ -207,6 +207,7 @@ describe("GroupsStore mutations and validation", () => {
   it("deleteItems removes several groups and asks once", async () => {
     const store = createStore(["g1", "g2", "g3", "g4"].map((id) => makeGroup(id)));
     for (const id of groupIds(store)) store.open_state[id] = true;
+    for (const id of ["g1", "g3", "g4"]) store.toggleSelection(id);
     const questions: string[] = [];
     const confirm = (question: string) => Boolean(questions.push(question));
     await withPatchedGlobal("confirm", confirm, () => store.deleteItems(["g4", "g1"]));
@@ -214,6 +215,8 @@ describe("GroupsStore mutations and validation", () => {
     assert.deepStrictEqual(Object.keys(store.open_state), ["g2", "g3"]);
     assert.strictEqual(questions.length, 1);
     assert.match(questions[0], /\(2\)/);
+    // A later item with the ID of a deleted one is not selected.
+    assert.deepStrictEqual([...store.selectedIds], ["g3"]);
   });
 
   it("searches once after an edit, however many groups or rules it concerns", async () => {
@@ -354,8 +357,11 @@ describe("GroupsStore mutations and validation", () => {
     assert.strictEqual(store.open_state.g1, undefined);
     assert.strictEqual(store.open_state.g2, undefined);
 
+    store.toggleSelection("new1");
+    store.toggleSelection("base");
     store.overwriteGroups([makeGroup("new1")]);
     assert.deepStrictEqual(groupIds(store), ["new1"]);
+    assert.strictEqual(store.selectedIds.size, 0);
     assert.deepStrictEqual(store.open_state, { new1: true });
 
     // An ID that is in use gets replaced.

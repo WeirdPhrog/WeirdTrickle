@@ -283,6 +283,7 @@ export class GroupsStore extends ListStore<Group> {
   overwriteGroups(groups: Group[]) {
     this.data.splice(0, this.data.length);
     this.open_state = {};
+    this.clearSelection();
     this.addGroups(groups);
   }
 

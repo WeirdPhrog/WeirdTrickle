@@ -47,6 +47,8 @@ export abstract class ListStore<T extends ListItem> {
   found = $state.raw<Map<number, number[] | null> | null>(null);
   firstVisibleIndex = $derived(this.found ? (this.found.keys().next().value ?? -1) : 0);
   noVisibleItems = $derived(this.found?.size === 0);
+  /** The query has changed since the last search, which waits for the end of typing. */
+  #searchPending = false;
 
   selectedIds = $state.raw(new Set<string>());
   selectedItems = $derived(this.data.filter((item) => this.selectedIds.has(item.id)));
@@ -116,11 +118,12 @@ export abstract class ListStore<T extends ListItem> {
       this.forcedItemIds.clear();
       this.keptItemIds.clear();
       this.forcedRuleIdsByItem.clear();
+      this.#searchPending = Boolean(query);
       if (!query) {
         this.found = null;
         return;
       }
-      const timer = setTimeout(() => this.performSearch(), SEARCH_DEBOUNCE_MS);
+      const timer = setTimeout(() => this.#finishSearch(), SEARCH_DEBOUNCE_MS);
       return () => clearTimeout(timer);
     });
 
@@ -236,6 +239,11 @@ export abstract class ListStore<T extends ListItem> {
       if (rules.length || this.keptItemIds.has(item.id)) found.set(index, rules);
     }
     this.found = found;
+    this.#searchPending = false;
+  }
+
+  #finishSearch() {
+    if (this.#searchPending) this.performSearch();
   }
 
   forceVisibleGroup(groupId: string) {
@@ -300,6 +308,7 @@ export abstract class ListStore<T extends ListItem> {
 
   /** Selects all items, or those that the current search shows. */
   selectVisible() {
+    this.#finishSearch();
     const visible = this.data.filter((_, i) => this.isVisible(i));
     this.selectedIds = new Set(visible.map((item) => item.id));
   }
@@ -322,6 +331,7 @@ export abstract class ListStore<T extends ListItem> {
       this.data.splice(i, 1);
       delete this.open_state[id];
     }
+    this.selectedIds = new Set([...this.selectedIds].filter((id) => !remove.has(id)));
     this.performSearch();
   }
 }

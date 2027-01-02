@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { mockApi } from "./mock-api";
+import { group, mockApi, openApp, openSubscriptions, subscription } from "./mock-api";
 
 for (const kind of ["groups", "subscriptions"] as const) {
   test(`${kind}: corner selection, bulk interface, clear and delete`, async ({ page, context }) => {
@@ -221,3 +221,87 @@ for (const kind of ["groups", "subscriptions"] as const) {
     expect(deleted).toEqual([]);
   });
 }
+
+for (const kind of ["groups", "subscriptions"] as const) {
+  const make = kind === "groups" ? group : subscription;
+  const saveButton = kind === "groups" ? "#save-changes" : "#save-subscriptions";
+
+  test(`${kind}: everything is selected by the query as it is typed`, async ({ page }) => {
+    const names = ["Other 0", "Match 1", "Other 2", "Match 3"];
+    const puts = await openApp(page, {
+      interfaces: [{ id: "eth0" }, { id: "wg0" }],
+      [kind]: names.map((name, i) => make({ id: `1000000${i}`, name, rules: [] })),
+    });
+    if (kind === "subscriptions") await openSubscriptions(page);
+    const selected = page.locator(".selection-frame.selected");
+    const selectedNames = () =>
+      selected
+        .locator("input.group-name, input.subscription-name")
+        .evaluateAll((inputs: HTMLInputElement[]) => inputs.map((input) => input.value));
+    const bar = page.getByRole("region", { name: "Bulk actions" });
+    /** Types a query and selects everything before the search starts. */
+    const typeAndSelect = (query: string) =>
+      page.evaluate(async (query) => {
+        const visible = (el: Element) => el.getClientRects().length > 0;
+        const input = [...document.querySelectorAll<HTMLInputElement>("[data-page-search]")].find(
+          visible,
+        )!;
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        [...document.querySelectorAll<HTMLElement>(".bulk-actions button")]
+          .find((button) => button.textContent!.includes("Select all"))!
+          .click();
+      }, query);
+
+    await page.locator(".selection-frame .selection-tail").first().click();
+    await expect(bar).toBeVisible();
+    await typeAndSelect("match"); // Nothing has been found yet.
+    await expect.poll(selectedNames).toEqual(["Match 1", "Match 3"]);
+    await typeAndSelect("other"); // The former results are still shown.
+    await expect.poll(selectedNames).toEqual(["Other 0", "Other 2"]);
+    await expect(bar.getByRole("status")).toContainText("2 selected");
+
+    await typeAndSelect("match");
+    await expect(page.locator(".selection-frame:visible")).toHaveCount(2);
+    await bar.getByRole("button", { name: "Interface", exact: true }).click();
+    await page.getByRole("option", { name: "wg0" }).click();
+    await page.locator(saveButton).click();
+    await expect.poll(() => puts).toHaveLength(1);
+    expect(puts[0][kind].map((item: { interface: string }) => item.interface)).toEqual([
+      "eth0",
+      "wg0",
+      "eth0",
+      "wg0",
+    ]);
+    await typeAndSelect("");
+    await expect.poll(selectedNames).toEqual(names);
+  });
+}
+
+test("Escape clears the selection of the open page only", async ({ page }) => {
+  await openApp(page, {
+    groups: [group({ id: "10000001" }), group({ id: "10000002" })],
+    subscriptions: [subscription()],
+  });
+  const selected = page.locator(".selection-frame.selected:visible");
+  const tails = page.locator(".selection-tail:visible");
+  await expect(tails).toHaveCount(2);
+  await tails.first().click();
+  await tails.last().click();
+  await openSubscriptions(page);
+  await expect(tails).toHaveCount(1);
+  await tails.first().click();
+  await expect(selected).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(selected).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "Groups" }).click();
+  await expect(selected).toHaveCount(2);
+  await openSubscriptions(page);
+  await page.keyboard.press("Escape"); // Nothing is selected here.
+  await page.getByRole("tab", { name: "Groups" }).click();
+  await expect(selected).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(selected).toHaveCount(0);
+});
