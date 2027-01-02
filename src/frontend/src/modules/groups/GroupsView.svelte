@@ -18,10 +18,8 @@
   const store = new GroupsStore();
   setContext(GROUPS_STORE_CONTEXT, store);
 
-  let importRulesModal = $state<{ open: boolean; groupIndex: number | null }>({
-    open: false,
-    groupIndex: null,
-  });
+  /** Index of the group that gets the rules, while the dialog is open. */
+  let importRulesInto = $state<number | null>(null);
 
   let importConfigModal = $state<{ open: boolean; fileName: string }>({
     open: false,
@@ -34,14 +32,6 @@
   function resetImportConfigModal() {
     importConfigModal = { open: false, fileName: "" };
     importedGroups = [];
-  }
-
-  function openImportRulesModal(groupIndex: number) {
-    importRulesModal = { open: true, groupIndex };
-  }
-
-  function closeImportRulesModal() {
-    importRulesModal = { open: false, groupIndex: null };
   }
 
   function exportConfig() {
@@ -96,10 +86,9 @@
     input.value = "";
   }
 
-  function handleImportRules(event: CustomEvent<{ group_index: number; rules: Rule[] }>) {
-    const { group_index, rules } = event.detail;
-    if (!rules.length) return;
-    store.addRulesToGroup(group_index, rules);
+  function handleImportRules(rules: Rule[]) {
+    if (importRulesInto === null) return;
+    store.addRulesToGroup(importRulesInto, rules);
     pendingToast = t("Imported rules: ") + rules.length;
   }
 
@@ -180,16 +169,15 @@
 
   <CardList {store} kind="group">
     {#snippet card(index)}
-      <GroupPanel group_index={index} on:importRules={() => openImportRulesModal(index)} />
+      <GroupPanel group_index={index} onimportRules={() => (importRulesInto = index)} />
     {/snippet}
   </CardList>
 </div>
 
 <ImportRulesDialog
-  open={importRulesModal.open}
-  group_index={importRulesModal.groupIndex}
-  on:close={closeImportRulesModal}
-  on:import={handleImportRules}
+  open={importRulesInto !== null}
+  onclose={() => (importRulesInto = null)}
+  onimport={handleImportRules}
 />
 
 <ImportConfigDialog

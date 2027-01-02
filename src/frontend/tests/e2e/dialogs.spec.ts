@@ -166,6 +166,44 @@ test("a subscription can be added with the keyboard alone", async ({ page }) => 
   expect(added[0].rules).toHaveLength(3);
 });
 
+test("after a failed download the address can be corrected at once", async ({ page }) => {
+  await page.clock.install();
+  const answers: { rules: unknown[] | null } = { rules: null };
+  const { dialog, urls } = await openAddDialog(page, answers);
+  const error = dialog.locator(".helper-text.visible");
+  await page.keyboard.type("https://new.example/lis");
+  await page.keyboard.press("Enter");
+  await expect(error).toHaveText("Failed to fetch rules");
+  // The message waits for an edit or another attempt.
+  await page.clock.fastForward(60_000);
+  await expect(error).toBeVisible();
+  const next = dialog.getByRole("button", { name: "Next", exact: true });
+  await expect(next).toHaveClass(/fail/);
+  let answer = () => {};
+  await page.route(
+    "**/subscriptions/rules?url=**",
+    async (route) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      await route.fallback();
+    },
+    { times: 1 },
+  );
+  await page.keyboard.press("Enter");
+  await expect(next).toBeDisabled();
+  await expect(error).toHaveCount(0);
+  await page.keyboard.type("ignored");
+  await page.keyboard.press("Enter");
+  answer();
+  await expect(error).toBeVisible();
+  expect(urls).toHaveLength(2);
+  answers.rules = [rule(1)];
+  await page.keyboard.type("t");
+  await expect(error).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(dialog.locator("#sub-name")).toBeFocused();
+  expect(urls.at(-1)).toBe("https://new.example/list");
+});
+
 test("a closed dialog for a new subscription starts afresh", async ({ page }) => {
   const answers: { rules: unknown[] | null } = { rules: null };
   const { dialog, added } = await openAddDialog(page, answers);

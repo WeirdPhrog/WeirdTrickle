@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createEventDispatcher, tick } from "svelte";
+  import { tick } from "svelte";
   import { slide } from "svelte/transition";
 
   import Button from "../../../components/ui/Button.svelte";
@@ -17,9 +17,13 @@
     VALIDATOR_MAP,
   } from "../../../utils/rule-validators";
 
-  let { open = $bindable(false), group_index = null } = $props();
+  type Props = {
+    open: boolean;
+    onclose: () => void;
+    onimport: (rules: Rule[]) => void;
+  };
 
-  const dispatch = createEventDispatcher();
+  let { open, onclose, onimport }: Props = $props();
 
   let import_rules_text = $state("");
   let triedSubmit = $state(false);
@@ -151,7 +155,6 @@
   function submit() {
     if (!open) return;
     triedSubmit = true;
-    if (group_index === null) return;
 
     const rules: Rule[] = [];
     const seen = new Set<string>();
@@ -161,7 +164,7 @@
       rules.push({ ...defaultRule(), rule: text, type });
     }
     if (!rules.length) return;
-    dispatch("import", { group_index, rules });
+    onimport(rules);
     close();
   }
 
@@ -170,7 +173,7 @@
     triedSubmit = false;
     isEditing = true;
     selectedRuleType = "auto";
-    dispatch("close");
+    onclose();
   }
 
   async function switchToEdit() {
@@ -184,13 +187,12 @@
 
 <GenericDialog
   {open}
-  {triedSubmit}
   title={t("Import Rule List")}
   maxWidth={550}
-  on:close={close}
-  on:submit={submit}
+  onclose={close}
+  onsubmit={submit}
 >
-  <div slot="body" class="dialog-body import-rules-body">
+  <div class="dialog-body import-rules-body">
     <div
       class="editor-container"
       style={`--editor-height: ${editorHeight}px; --editor-min-height: ${editorMinHeight}px; --editor-max-height: ${editorMaxHeight}px`}
@@ -258,10 +260,12 @@
     {/if}
   </div>
 
-  <div slot="actions" class="rule-type-select">
-    <Select options={RULE_TYPE_SELECT} bind:selected={selectedRuleType} />
-    <Button type="submit" style="color: var(--text); font-size: 1rem;">{t("Import")}</Button>
-  </div>
+  {#snippet actions()}
+    <div class="rule-type-select">
+      <Select options={RULE_TYPE_SELECT} bind:selected={selectedRuleType} />
+      <Button type="submit" style="color: var(--text); font-size: 1rem;">{t("Import")}</Button>
+    </div>
+  {/snippet}
 </GenericDialog>
 
 <style>

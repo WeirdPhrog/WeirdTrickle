@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { createEventDispatcher, getContext, tick, untrack } from "svelte";
+  import { getContext, tick, untrack } from "svelte";
   import { slide } from "svelte/transition";
 
   import Pagination from "../../../components/Pagination.svelte";
@@ -38,15 +38,15 @@
 
   type Props = {
     group_index: number;
+    onimportRules: () => void;
   };
 
-  let { group_index }: Props = $props();
+  let { group_index, onimportRules }: Props = $props();
 
   const store = getContext<GroupsStore>(GROUPS_STORE_CONTEXT);
   if (!store) {
     throw new Error("GroupsStore context is missing");
   }
-  const dispatch = createEventDispatcher();
 
   const PAGE_SIZE = 50;
   let currentPage = $state(1);
@@ -308,7 +308,7 @@
               </Button>
             </Tooltip>
             <Tooltip value={t("Import Rule List")}>
-              <Button small onclick={() => dispatch("importRules")}>
+              <Button small onclick={onimportRules}>
                 <ImportList size={20} />
               </Button>
             </Tooltip>
@@ -329,7 +329,7 @@
                 </Button>
               {/snippet}
               {#snippet item2()}
-                <Button general onclick={() => dispatch("importRules")}>
+                <Button general onclick={onimportRules}>
                   <div class="dd-icon"><ImportList size={20} /></div>
                   <div class="dd-label">{t("Import Rule List")}</div>
                 </Button>
